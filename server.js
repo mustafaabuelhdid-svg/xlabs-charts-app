@@ -1,0 +1,171 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+const PORT = Number(process.env.PORT || 3000);
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
+db.exec(`
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, role TEXT NOT NULL DEFAULT 'viewer', pass TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
+`);
+
+// ---------- helpers ----------
+const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
+const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
+const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
+const readBody = (req) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > 2_000_000) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
+const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((p) => p.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
+
+// ---------- bootstrap admin + seed ----------
+function bootstrap() {
+  if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) {
+    const email = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
+    const pw = process.env.ADMIN_PASSWORD || '';
+    if (email && pw.length >= 8) { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, (process.env.ADMIN_NAME || 'Admin').trim().slice(0, 80), 'admin', hashPass(pw)); console.log('Created admin', email); }
+    else console.warn('No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart to create the first admin.');
+  }
+  const seedDir = path.join(__dirname, 'seed');
+  // Import any seed report whose date is not in the DB yet (new files arrive with each daily git push).
+  if (fs.existsSync(seedDir)) {
+    const have = new Set(db.prepare('SELECT date FROM reports').all().map((r) => r.date));
+    for (const f of fs.readdirSync(seedDir).filter((x) => x.endsWith('.json')).sort()) {
+      try { const r = JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')); if (!have.has(r.date)) { saveReport(r); console.log('Imported report', r.date); } } catch (e) { console.error('Bad seed file', f, e.message); }
+    }
+  }
+  if (db.prepare('SELECT COUNT(*) c FROM charts').get().c === 0) {
+    const add = (title, cfg) => db.prepare('INSERT INTO charts(title,config,position) VALUES(?,?,?)').run(title, JSON.stringify(cfg), db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM charts').get().p);
+    add('شحنة النهاردة', { type: 'kpi', source: 'totals', metric: 'shipments', width: 'quarter' });
+    add('عداد', { type: 'kpi', source: 'totals', metric: 'meters', width: 'quarter' });
+    add('% شحنات عليها مشكلة', { type: 'kpi', source: 'totals', metric: 'problemPct', width: 'quarter' });
+    add('عداد عليه مشكلة', { type: 'kpi', source: 'totals', metric: 'problemMeters', width: 'quarter' });
+    add('تحليل مشاكل العدادات والشحنات', { type: 'pie', source: 'types', metric: 'shipments', width: 'full' });
+    add('أكتر العمارات', { type: 'hbar', source: 'buildings', metric: 'shipments', width: 'half' });
+    add('الشحنات على مدار اليوم', { type: 'line', source: 'hours', metric: 'shipments', width: 'half' });
+    add('نسبة المشاكل يوم بيوم', { type: 'line', source: 'history', metric: 'problemPct', width: 'full' });
+  }
+}
+function saveReport(r) {
+  if (!r || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '') || !r.totals || !Array.isArray(r.types)) throw new Error('invalid report: need date (YYYY-MM-DD), totals, types');
+  db.prepare('INSERT INTO reports(date,json,updated) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(date) DO UPDATE SET json=excluded.json, updated=CURRENT_TIMESTAMP').run(r.date, JSON.stringify(r));
+}
+
+// ---------- data resolution ----------
+const METRICS = { shipments: 'عدد الشحنات', meters: 'عدد العدادات', problem: 'شحنات فيها مشاكل' };
+function allReports() { return db.prepare('SELECT date,json FROM reports ORDER BY date').all().map((r) => JSON.parse(r.json)); }
+function resolveChart(row, reports, date) {
+  const cfg = JSON.parse(row.config);
+  const rep = reports.find((r) => r.date === date) || reports[reports.length - 1];
+  const out = { id: row.id, title: row.title, position: row.position, config: cfg, labels: [], values: [], value: null };
+  if (!rep) return out;
+  const m = cfg.metric || 'shipments';
+  if (cfg.source === 'custom') { out.labels = (cfg.custom || []).map((x) => String(x.label)); out.values = (cfg.custom || []).map((x) => Number(x.value) || 0); }
+  else if (cfg.source === 'types') { out.raws = []; out.pairs = []; for (const t of rep.types) { out.labels.push(t.label); out.raws.push(t.raw || t.label); out.values.push(t[m === 'meters' ? 'meters' : 'shipments']); out.pairs.push({ meters: t.meters, shipments: t.shipments }); } }
+  else if (cfg.source === 'buildings') { for (const b of rep.buildings) { out.labels.push(b.code); out.values.push(m === 'meters' ? b.meters : m === 'problem' ? b.problem : b.shipments); } }
+  else if (cfg.source === 'hours') { for (const h of rep.hours.filter((x) => x.shipments > 0)) { out.labels.push(String(h.h).padStart(2, '0') + ':00'); out.values.push(m === 'problem' ? h.problem : h.shipments); } }
+  else if (cfg.source === 'history') {
+    for (const r of reports) { out.labels.push(r.date); const t = r.totals; out.values.push(m === 'meters' ? t.meters : m === 'shipments' ? t.shipments : Math.round((t.problemShipments / t.shipments) * 1000) / 10); }
+  } else if (cfg.source === 'totals') {
+    const t = rep.totals; const map = { shipments: t.shipments, meters: t.meters, problemShipments: t.problemShipments, problemMeters: t.problemMeters, naShipments: t.naShipments, naMeters: t.naMeters, amount: t.amount, problemAmount: t.problemAmount, problemPct: Math.round((t.problemShipments / t.shipments) * 1000) / 10 };
+    out.value = map[m] ?? 0; out.suffix = m === 'problemPct' ? '%' : '';
+  }
+  if (cfg.limit && out.labels.length > cfg.limit) { out.labels = out.labels.slice(0, cfg.limit); out.values = out.values.slice(0, cfg.limit); if (out.raws) out.raws = out.raws.slice(0, cfg.limit); if (out.pairs) out.pairs = out.pairs.slice(0, cfg.limit); }
+  // rows: what the pie+table composition needs (original key, arabic meaning, value, and both counts when known)
+  out.rows = out.labels.map((l, i) => Object.assign({ label: l, raw: (out.raws && out.raws[i]) || l, value: out.values[i] }, out.pairs ? out.pairs[i] : {}));
+  if (rep.totals) out.meta = rep.totals;
+  return out;
+}
+const CHART_TYPES = ['kpi', 'hbar', 'bar', 'line', 'donut', 'pie'];
+const SOURCES = ['totals', 'types', 'buildings', 'hours', 'history', 'custom'];
+function cleanChart(b) {
+  const title = String(b.title || '').trim().slice(0, 120); if (!title) throw new Error('title required');
+  const c = b.config || {};
+  if (!CHART_TYPES.includes(c.type)) throw new Error('bad chart type'); if (!SOURCES.includes(c.source)) throw new Error('bad source');
+  const cfg = { type: c.type, source: c.source, metric: String(c.metric || 'shipments').slice(0, 40), width: ['quarter', 'half', 'full'].includes(c.width) ? c.width : 'half' };
+  if (c.limit) cfg.limit = Math.max(1, Math.min(50, Number(c.limit) | 0));
+  if (c.source === 'custom') cfg.custom = (Array.isArray(c.custom) ? c.custom : []).slice(0, 200).map((x) => ({ label: String(x.label).slice(0, 80), value: Number(x.value) || 0 }));
+  return { title, cfg };
+}
+
+// ---------- auth ----------
+const attempts = new Map();
+function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
+function currentUser(req) {
+  const tok = parseCookies(req).sid; if (!tok) return null;
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
+  return row;
+}
+function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } }
+
+// ---------- routes ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
+  if (p === '/healthz') return json(res, 200, { ok: true });
+  if (p.startsWith('/api/')) {
+    if (method !== 'GET' && !sameOrigin(req) && !req.headers.authorization) return json(res, 403, { error: 'bad origin' });
+    try {
+      // machine ingest: Bearer INGEST_TOKEN
+      if (p === '/api/ingest' && method === 'POST') {
+        const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const want = process.env.INGEST_TOKEN || '';
+        if (!want || tok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(want))) return json(res, 401, { error: 'unauthorized' });
+        const body = await readBody(req); saveReport(body); return json(res, 200, { ok: true, date: body.date });
+      }
+      if (p === '/api/login' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
+        const { email, password } = await readBody(req);
+        const lg = String(email || '').trim(); const u = db.prepare('SELECT * FROM users WHERE email=?').get(lg.toLowerCase()) || (lg ? db.prepare('SELECT * FROM users WHERE name=?').get(lg) : undefined);
+        if (!u || !checkPass(String(password || ''), u.pass)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
+        const token = crypto.randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, u.id, Date.now() + 14 * 86400_000);
+        return json(res, 200, { ok: true }, { 'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${14 * 86400}${isHttps(req) ? '; Secure' : ''}` });
+      }
+      const user = currentUser(req);
+      if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
+      if (!user) return json(res, 401, { error: 'login required' });
+      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role } });
+      if (p === '/api/dashboard' && method === 'GET') {
+        const reports = allReports(); const dates = reports.map((r) => r.date); const date = url.searchParams.get('date') || dates[dates.length - 1];
+        const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => resolveChart(r, reports, date));
+        const rep = reports.find((r) => r.date === date);
+        return json(res, 200, { date, dates, charts, types: rep ? rep.types : [] });
+      }
+      // ----- admin only below -----
+      if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created FROM users ORDER BY id').all() });
+      if (p === '/api/users' && method === 'POST') {
+        const b = await readBody(req); const email = String(b.email || '').toLowerCase().trim(); const pw = String(b.password || '');
+        if (!/^\S+@\S+\.\S+$/.test(email) || pw.length < 8) return json(res, 400, { error: 'إيميل صحيح وباسورد 8 حروف على الأقل' });
+        const role = b.role === 'admin' ? 'admin' : 'viewer';
+        const nm = String(b.name || '').trim().slice(0, 80); if (nm && db.prepare('SELECT 1 FROM users WHERE name=? OR email=?').get(nm, nm.toLowerCase())) return json(res, 400, { error: 'الاسم ده مستخدم' });
+        try { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, String(b.name || '').slice(0, 80), role, hashPass(pw)); } catch { return json(res, 400, { error: 'الإيميل موجود' }); }
+        return json(res, 200, { ok: true });
+      }
+      m = p.match(/^\/api\/users\/(\d+)$/);
+      if (m && method === 'PUT') {
+        const b = await readBody(req); const id = Number(m[1]);
+        if (b.password) { if (String(b.password).length < 8) return json(res, 400, { error: 'الباسورد 8 حروف على الأقل' }); db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(String(b.password)), id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); }
+        if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); }
+        return json(res, 200, { ok: true });
+      }
+      if (m && method === 'DELETE') { const id = Number(m[1]); if (id === user.id) return json(res, 400, { error: 'مينفعش تمسح نفسك' }); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); db.prepare('DELETE FROM users WHERE id=?').run(id); return json(res, 200, { ok: true }); }
+      return json(res, 404, { error: 'not found' });
+    } catch (e) { return json(res, 400, { error: String(e.message || e) }); }
+  }
+  // static
+  const file = p === '/' ? '/index.html' : p; const full = path.join(__dirname, 'public', path.normalize(file).replace(/^(\.\.[\/\\])+/, ''));
+  if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); return res.end('not found'); }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
+  fs.createReadStream(full).pipe(res);
+}
+bootstrap();
+setInterval(() => db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()), 3600_000).unref();
+http.createServer((req, res) => { handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));

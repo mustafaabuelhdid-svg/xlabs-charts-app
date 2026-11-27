@@ -1,0 +1,91 @@
+/* ============================================================
+   XLabs Technology — design tokens
+   Every color, font, space and radius in the app comes from here.
+   ============================================================ */
+:root{
+  /* brand */
+  --c-navy:#092b59;
+  --c-navy-deep:#061d3c;
+  --c-navy-soft:#0d3a6d;
+  --c-royal:#0b43d8;
+  --c-steel:#2a8ea6;
+  --c-cyan:#5cb8cc;
+  --c-sky:#8fd0dd;
+
+  /* surfaces */
+  --c-page:#f2f6f9;
+  --c-surface:#ffffff;
+  --c-surface-alt:#f4f8fc;
+  --c-surface-sunken:#e8eef6;
+
+  /* text */
+  --c-ink:#0a2c5c;
+  --c-ink-soft:#4a5f80;
+  --c-ink-muted:#7b8ea8;
+  --c-on-dark:#ffffff;
+  --c-on-dark-soft:#cfe0f3;
+
+  /* lines + states */
+  --c-line:#dbe4ee;
+  --c-line-strong:#c6d4e4;
+  --c-danger:#b3261e;
+  --c-ok:#bce1ad;
+  --c-ok-ink:#25412a;
+  --c-beige:#dfdeda;
+  --c-grid:#e3eaf2;
+  --c-focus:#dbe9f9;
+  --c-logo-bg:transparent;
+  --c-topbar:#ffffff;
+  --c-btn-hover:#f4f8fc;
+  --c-pie-ink:#0a2c5c;
+  --c-danger-line:#e6c3c0;
+  --c-danger-bg:#fdf3f2;
+  color-scheme:light;
+
+  /* typography — one family, two roles */
+  --f-head:'Cairo','Segoe UI',Tahoma,system-ui,sans-serif;
+  --f-body:'Cairo','Segoe UI',Tahoma,system-ui,sans-serif;
+  --fs-hero:clamp(1.25rem,2.4vw,2rem);
+  --fs-h3:0.9375rem;
+  --fs-body:0.875rem;
+  --fs-small:0.8125rem;
+  --fs-tiny:0.75rem;
+  --fs-kpi:clamp(1.5rem,2.4vw,2.125rem);
+  --lh:1.55;
+
+  /* spacing scale (4px base) */
+  --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:20px;
+  --s-6:24px; --s-7:32px; --s-8:40px; --s-9:56px;
+
+  /* radii */
+  --r-sm:8px; --r-md:12px; --r-lg:16px; --r-pill:999px;
+
+  /* elevation */
+  --sh-card:0 2px 10px rgba(9,43,89,.06);
+  --sh-bar:0 1px 0 var(--c-line), 0 6px 18px rgba(9,43,89,.05);
+  --sh-pop:0 18px 50px rgba(9,43,89,.14);
+
+  /* layout */
+  --w-page:1280px;
+  --h-control:44px;
+  --bar-h:64px;
+  --grad-navy:linear-gradient(100deg,var(--c-navy) 0%,var(--c-navy-soft) 55%,#114a8c 100%);
+  --grad-royal:linear-gradient(100deg,#0b3d78 0%,var(--c-royal) 100%);
+  --grad-bar:linear-gradient(90deg,var(--c-navy),var(--c-royal));
+}
+
+/* dark mode: same tokens, navy-night surfaces */
+:root[data-theme="dark"]{
+  --c-page:#071426; --c-surface:#0e2240; --c-surface-alt:#12294b; --c-surface-sunken:#0a1c35;
+  --c-ink:#e8f0fb; --c-ink-soft:#a9bddb; --c-ink-muted:#7f97b8;
+  --c-line:#1d3a63; --c-line-strong:#2a4d7f;
+  --c-navy:#123a74; --c-navy-deep:#0a2347; --c-navy-soft:#16478c; --c-royal:#2f6df0;
+  --c-topbar:#0b1d38; --c-grid:#1d3a63; --c-focus:#1b3c6b; --c-btn-hover:#16305a;
+  --c-logo-bg:#ffffff; --c-pie-ink:#e8f0fb;
+  --c-ok:#2c4b3a; --c-ok-ink:#d4efc8; --c-beige:#14294a;
+  --c-danger:#ff8f86; --c-danger-line:#6b2f2c; --c-danger-bg:#2a1515;
+  --sh-card:0 2px 12px rgba(0,0,0,.35); --sh-pop:0 18px 50px rgba(0,0,0,.5);
+  --sh-bar:0 1px 0 var(--c-line), 0 6px 18px rgba(0,0,0,.35);
+  --grad-navy:linear-gradient(100deg,#0f2f5c 0%,#14407a 55%,#1a5097 100%);
+  color-scheme:dark;
+}
