@@ -63,7 +63,7 @@ main.page{max-width:var(--w-page);margin:0 auto;padding:var(--s-6) var(--s-5) va
 .card{
   background:var(--c-surface);border:1px solid var(--c-line);border-radius:var(--r-md);
   box-shadow:var(--sh-card);overflow:hidden;min-width:0;
-  animation:rise .45s cubic-bezier(.2,.8,.2,1) both;
+  animation:rise .5s cubic-bezier(.2,.8,.2,1) backwards;animation-delay:calc(var(--i,0)*70ms);
 }
 .cardhead{
   display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);
@@ -248,3 +248,83 @@ body.noscroll{overflow:hidden}
 .keybox{margin-top:var(--s-3)}
 .keybox input{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;direction:ltr;text-align:left}
 .muted{color:var(--c-ink-soft)}
+
+/* ============================================================
+   Motion: transform/opacity only, honours reduced-motion
+   ============================================================ */
+@media (prefers-reduced-motion:no-preference){
+  :root{--ease:cubic-bezier(.2,.8,.2,1)}
+  html.theming *,html.theming *::before,html.theming *::after{transition:background-color .3s,color .3s,border-color .3s,fill .3s!important}
+
+  /* login */
+  .loginwrap{overflow:hidden}
+  .loginwrap::before,.loginwrap::after{content:"";position:absolute;width:70vmax;height:70vmax;border-radius:50%;pointer-events:none;will-change:transform}
+  .loginwrap::before{top:-30vmax;inset-inline-start:-25vmax;background:radial-gradient(closest-side,color-mix(in srgb,var(--c-royal) 20%,transparent),transparent);animation:drift1 22s ease-in-out infinite alternate}
+  .loginwrap::after{bottom:-35vmax;inset-inline-end:-25vmax;background:radial-gradient(closest-side,color-mix(in srgb,var(--c-navy) 18%,transparent),transparent);animation:drift2 26s ease-in-out infinite alternate}
+  form.login{position:relative;z-index:1;animation:loginIn .7s var(--ease) backwards}
+  form.login>*{animation:fadeUp .55s var(--ease) backwards}
+  form.login>:nth-child(1){animation-delay:.18s}
+  form.login>:nth-child(2){animation-delay:.26s}
+  form.login>:nth-child(3){animation-delay:.34s}
+  form.login>:nth-child(4){animation-delay:.42s}
+  form.login>:nth-child(5){animation-delay:.5s}
+  form.login>:nth-child(6){animation-delay:.58s}
+  form.login .logo-img{animation:logoIn .9s var(--ease) .1s backwards}
+  form.login.shake{animation:shake .4s ease}
+  .btn.primary{position:relative;overflow:hidden}
+  .btn.primary::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.28) 50%,transparent 65%);transform:translateX(-120%);pointer-events:none}
+  .btn.primary:hover::after{transform:translateX(120%);transition:transform .7s var(--ease)}
+
+  /* press + focus feedback */
+  .btn{transition:background .15s,border-color .15s,color .15s,box-shadow .15s,transform .15s var(--ease)}
+  .btn:active{transform:scale(.97)}
+  input,select{transition:border-color .15s,box-shadow .15s,transform .2s var(--ease)}
+  input:focus,select:focus{transform:translateY(-1px)}
+
+  /* app entrance */
+  .topbar.enter{animation:barIn .5s var(--ease) backwards}
+  .topbar.enter .nav .btn{animation:fadeUp .45s var(--ease) backwards}
+  .topbar.enter .nav .btn:nth-child(2){animation-delay:.07s}
+  .topbar.enter .nav .btn:nth-child(3){animation-delay:.14s}
+  .hero{animation:fadeUp .55s var(--ease) backwards}
+  .toolbar{animation:fadeUp .55s var(--ease) .08s backwards}
+
+  /* pie */
+  svg.pie{animation:pieIn .8s var(--ease) .15s backwards}
+  svg.pie path{transform-box:view-box;transform-origin:200px 165px;transition:transform .2s var(--ease),filter .15s}
+  .legend span,.tbl tbody tr.click td{transition:background .15s,color .15s}
+
+  /* drill-down */
+  .overlay{animation:fadeIn .2s ease backwards}
+  .overlay .modal{animation:modalIn .3s var(--ease) backwards}
+  .overlay.out{animation:fadeOut .18s ease forwards;pointer-events:none}
+  .overlay.out .modal{animation:modalOut .18s ease forwards}
+  .tbl.drill tbody tr:nth-child(-n+14){animation:fadeUp .35s var(--ease) backwards;animation-delay:calc(var(--r,0)*1ms)}
+  .tbl.drill tbody tr:nth-child(2){--r:30}.tbl.drill tbody tr:nth-child(3){--r:60}.tbl.drill tbody tr:nth-child(4){--r:90}
+  .tbl.drill tbody tr:nth-child(5){--r:120}.tbl.drill tbody tr:nth-child(6){--r:150}.tbl.drill tbody tr:nth-child(7){--r:180}
+  .tbl.drill tbody tr:nth-child(n+8){--r:210}
+}
+/* hover lift only with a real pointer, never on touch */
+@media (prefers-reduced-motion:no-preference) and (hover:hover){
+  .card{transition:transform .25s var(--ease),box-shadow .25s}
+  .card:hover{transform:translateY(-2px);box-shadow:0 10px 28px rgba(9,43,89,.12)}
+  svg.pie path.click:hover,svg.pie path.click:focus-visible{transform:scale(1.035)}
+}
+@media (prefers-reduced-motion:no-preference) and (max-width:640px){
+  .overlay .modal{animation:sheetIn .32s var(--ease) backwards}
+  .overlay.out .modal{animation:sheetOut .2s ease forwards}
+}
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes fadeOut{to{opacity:0}}
+@keyframes loginIn{from{opacity:0;transform:translateY(24px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes logoIn{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:none}}
+@keyframes barIn{from{transform:translateY(-100%)}to{transform:none}}
+@keyframes pieIn{from{opacity:0;transform:scale(.88) rotate(-12deg)}to{opacity:1;transform:none}}
+@keyframes modalIn{from{opacity:0;transform:translateY(18px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes modalOut{to{opacity:0;transform:translateY(10px) scale(.98)}}
+@keyframes sheetIn{from{transform:translateY(100%)}to{transform:none}}
+@keyframes sheetOut{to{transform:translateY(100%)}}
+@keyframes shake{20%{transform:translateX(-8px)}40%{transform:translateX(7px)}60%{transform:translateX(-5px)}80%{transform:translateX(3px)}}
+@keyframes drift1{to{transform:translate3d(14vmax,10vmax,0) scale(1.1)}}
+@keyframes drift2{to{transform:translate3d(-12vmax,-9vmax,0) scale(1.15)}}

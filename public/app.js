@@ -137,7 +137,7 @@ function drill(r) {
   const open = () => openDrill(r);
   return { class: 'click', tabindex: '0', role: 'button', title: 'اضغط لعرض التفاصيل', onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } };
 }
-function closeDrill() { const m = document.getElementById('drill'); if (m) { m.remove(); document.body.classList.remove('noscroll'); if (m._back) m._back.focus?.(); } }
+function closeDrill() { const m = document.getElementById('drill'); if (m) { m.removeAttribute('id'); m.classList.add('out'); document.body.classList.remove('noscroll'); setTimeout(() => m.remove(), reduced ? 0 : 180); if (m._back) m._back.focus?.(); } }
 async function openDrill(r) {
   closeDrill();
   const body = h('div', { class: 'modal-body' }, h('p', { class: 'muted' }, 'جاري التحميل…'));
@@ -239,19 +239,19 @@ function chartPie(c) {
 }
 
 const RENDER = { kpi: chartKpi, hbar: chartHBar, bar: chartBar, line: chartLine, donut: chartDonut, pie: chartPie };
-function chartCard(c) {
+function chartCard(c, i) {
   const out = (RENDER[c.config.type] || chartHBar)(c);
   const boxed = out && !out.nodeType && (out.body || out.head);
   const body = boxed ? out.body : out;
   const extra = boxed ? out.head : null;
   const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title), extra ? h('span', { class: 'meta' }, extra) : null);
-  return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}` }, head, h('div', { class: 'cardbody' }, body));
+  return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}`, style: `--i:${Math.min(i || 0, 8)}` }, head, h('div', { class: 'cardbody' }, body));
 }
 
 /* ---------- views ---------- */
 const theme = {
   get: () => document.documentElement.dataset.theme || 'light',
-  set(v) { document.documentElement.dataset.theme = v; try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
+  set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'الوضع الداكن / الفاتح', 'aria-label': 'تبديل الوضع', onclick: (e) => { theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
 const state = { me: null, tab: 'dash', date: null };
@@ -266,10 +266,11 @@ function renderLogin() {
   const user = h('input', { type: 'text', placeholder: 'الاسم أو الإيميل', autocomplete: 'username', required: true });
   const pw = h('input', { type: 'password', placeholder: 'الباسورد', autocomplete: 'current-password', required: true });
   const submit = async (e) => {
-    e.preventDefault(); err.textContent = '';
+    e.preventDefault(); err.textContent = ''; const f = e.currentTarget;
     try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); await boot(); }
-    catch (x) { err.textContent = x.message; }
+    catch (x) { err.textContent = x.message; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); }
   };
+  state.entered = false;
   $app.replaceChildren(h('div', { class: 'loginwrap' }, h('div', { style: 'position:absolute;top:16px;inset-inline-end:16px' }, themeBtn()),
     h('form', { class: 'login', onsubmit: submit },
       h('div', { class: 'brand' }, logo()),
@@ -303,7 +304,7 @@ function shell(content) {
   const tabs = [['dash', 'اللوحة'], ['history', 'السجل']];
   if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']);
   return [
-    h('header', { class: 'topbar' },
+    h('header', { class: 'topbar' + (state.entered ? '' : ' enter') },
       h('div', { class: 'brand' }, logo()),
       h('nav', { class: 'nav' }, tabs.map(([k, l]) => h('button', { class: 'btn' + (state.tab === k ? ' on' : ''), onclick: () => { state.tab = k; render(); } }, l))),
       themeBtn(),
@@ -314,7 +315,7 @@ function shell(content) {
 
 async function render() {
   const view = { dash: viewDash, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
-  try { $app.replaceChildren(...shell(await view())); }
+  try { $app.replaceChildren(...shell(await view())); state.entered = true; }
   catch (e) {
     if (e.status === 401) { state.me = null; renderLogin(); } else if (e.status === 403 && /الباسورد/.test(e.message)) renderForceChange();
     else $app.replaceChildren(...shell(h('p', { class: 'err' }, e.message)));
@@ -331,7 +332,7 @@ async function viewDash() {
     h('div', { class: 'sub' }, `تقرير يوم ${d.date}`));
   const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), sel);
   const body = d.charts.length
-    ? h('div', { class: 'grid' }, d.charts.map(chartCard))
+    ? h('div', { class: 'grid' }, d.charts.map((c, i) => chartCard(c, i)))
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   return [hero, toolbar, body];
 }
