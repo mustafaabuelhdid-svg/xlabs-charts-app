@@ -239,7 +239,7 @@ async function handle(req, res) {
         const rows = db.prepare(`SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=?${all ? '' : ' AND problem=?'} ORDER BY (serial IS NULL OR serial=''), serial, id`).all(...(all ? [d] : [d, pr]));
         const total = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(d).c;
         if (url.searchParams.get('format') === 'csv') {
-          const lines = [['Shipment ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Problem', 'Shipment Date'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, enProblem(r.problem), r.sdate])];
+          const lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Problem', 'Date'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, enProblem(r.problem), r.sdate])];
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${all ? 'all-shipments' : 'problem'}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
