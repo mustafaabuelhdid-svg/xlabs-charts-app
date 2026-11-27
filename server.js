@@ -98,7 +98,24 @@ function saveReport(r) {
 
 // ---------- data resolution ----------
 const METRICS = { shipments: 'عدد الشحنات', meters: 'عدد العدادات', problem: 'شحنات فيها مشاكل' };
-function allReports() { return db.prepare('SELECT date,json FROM reports ORDER BY date').all().map((r) => JSON.parse(r.json)); }
+// Unify problem categories (applied on read, so old and new reports both show the merged names).
+const TYPE_MERGE = {
+  'لا يوجد عداد': { key: 'لا يوجد عداد', label: 'لا يوجد عداد' }, 'مفكوك': { key: 'لا يوجد عداد', label: 'لا يوجد عداد' }, 'مش موجود': { key: 'لا يوجد عداد', label: 'لا يوجد عداد' },
+  'كابل': { key: 'مشاكل سلك', label: 'مشاكل سلك' }, 'مشكله في سلك العداد': { key: 'مشاكل سلك', label: 'مشاكل سلك' }, 'مشكلة في سلك العداد': { key: 'مشاكل سلك', label: 'مشاكل سلك' }, 'مشكله في السلك': { key: 'مشاكل سلك', label: 'مشاكل سلك' }, 'مشكلة في السلك': { key: 'مشاكل سلك', label: 'مشاكل سلك' },
+};
+function mergeTypes(rep) {
+  if (!rep || !Array.isArray(rep.types)) return rep;
+  const out = []; const idx = new Map();
+  for (const t of rep.types) {
+    const k = String(t.raw || t.key || '').trim(); const mp = TYPE_MERGE[k] || TYPE_MERGE[String(t.key || '').trim()];
+    if (!mp) { out.push(t); continue; }
+    if (idx.has(mp.key)) { const e = out[idx.get(mp.key)]; e.meters += t.meters || 0; e.shipments += t.shipments || 0; }
+    else { idx.set(mp.key, out.length); out.push(Object.assign({}, t, { key: mp.key, raw: mp.key, label: mp.label, meters: t.meters || 0, shipments: t.shipments || 0 })); }
+  }
+  out.sort((a, b) => (b.shipments - a.shipments) || 0);
+  return Object.assign({}, rep, { types: out });
+}
+function allReports() { return db.prepare('SELECT date,json FROM reports ORDER BY date').all().map((r) => mergeTypes(JSON.parse(r.json))); }
 function resolveChart(row, reports, date) {
   const cfg = JSON.parse(row.config);
   const rep = reports.find((r) => r.date === date) || reports[reports.length - 1];
@@ -189,7 +206,7 @@ async function handle(req, res) {
         const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);
         if (!row) return json(res, 404, { error: 'مفيش تقرير بالتاريخ ده' });
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="report-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
-        return res.end(reportCsv(JSON.parse(row.json)));
+        return res.end(reportCsv(mergeTypes(JSON.parse(row.json))));
       }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
