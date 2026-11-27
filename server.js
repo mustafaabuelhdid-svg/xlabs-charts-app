@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT 
 CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS shipments(date TEXT NOT NULL, id TEXT, amount REAL, serial TEXT, unit TEXT, problem TEXT, sdate TEXT);
 CREATE INDEX IF NOT EXISTS shipments_dp ON shipments(date, problem);
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
 `);
 
@@ -26,7 +27,7 @@ try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0');
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
 const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
-const readBody = (req) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > 2_000_000) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
+const readBody = (req, max = 2_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
 const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((p) => p.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
 
@@ -199,6 +200,17 @@ async function handle(req, res) {
         if (!want || tok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(want))) return json(res, 401, { error: 'unauthorized' });
         const body = await readBody(req); const isNew = !db.prepare('SELECT 1 FROM reports WHERE date=?').get(String(body.date || '')); saveReport(body); if (isNew) db.prepare('DELETE FROM sessions').run(); purgeOld(); return json(res, 200, { ok: true, date: body.date, newDay: isNew });
       }
+      // machine ingest of per-shipment details (rows never go through Git): Bearer <key created by the admin in the panel>
+      if (p === '/api/ingest-details' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get();
+        const hv = crypto.createHash('sha256').update(tok).digest('hex');
+        if (!tok || !row || row.v.length !== hv.length || !crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? null : body.rows; const date = String(body.date || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Array.isArray(rows) || rows.length > 60000) return json(res, 400, { error: 'need date (YYYY-MM-DD) and rows[]' });
+        if (date < cutoff()) return json(res, 400, { error: 'date is past the retention window' });
+        importDetails(date, rows); return json(res, 200, { ok: true, date, rows: rows.length });
+      }
       if (p === '/api/login' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
@@ -246,6 +258,11 @@ async function handle(req, res) {
       }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+      if (p === '/api/ingest-key' && method === 'GET') return json(res, 200, { set: !!db.prepare("SELECT 1 FROM settings WHERE k='ingest_key_hash'").get() });
+      if (p === '/api/ingest-key' && method === 'POST') {
+        const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
+        return json(res, 200, { key });
+      }
       if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
         const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();

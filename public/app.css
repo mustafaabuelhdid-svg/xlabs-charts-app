@@ -244,3 +244,7 @@ body.noscroll{overflow:hidden}
   .tbl.drill td.num{white-space:nowrap}
   .tbl.drill td,.tbl.drill th{padding:var(--s-1) var(--s-2)}
 }
+
+.keybox{margin-top:var(--s-3)}
+.keybox input{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;direction:ltr;text-align:left}
+.muted{color:var(--c-ink-soft)}

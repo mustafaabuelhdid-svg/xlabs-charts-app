@@ -354,6 +354,9 @@ async function viewHistory() {
 
 async function viewUsers() {
   const { users } = await api('/api/users');
+  const ik = await api('/api/ingest-key').catch(() => ({ set: false }));
+  const keyBox = h('div', { class: 'keybox' });
+  const mkKey = async () => { if (!confirm(ik.set ? 'ده هيلغي المفتاح القديم. تكمل؟' : 'تنشئ مفتاح رفع جديد؟')) return; try { const r = await api('/api/ingest-key', { method: 'POST', body: {} }); keyBox.textContent = ''; keyBox.append(h('p', { class: 'muted' }, 'المفتاح بيظهر مرة واحدة بس. انسخه وخزّنه في الـ vault، ماتبعتوش في شات:'), h('input', { readonly: true, value: r.key, dir: 'ltr', onfocus: (e) => e.target.select() })); } catch (e) { keyBox.textContent = e.message; } };
   const err = h('div', { class: 'err' });
   const name = h('input', { placeholder: 'الاسم (بيدخل بيه)', autocomplete: 'off' });
   const pw = h('input', { type: 'password', placeholder: '8 حروف على الأقل' });
@@ -382,6 +385,9 @@ async function viewUsers() {
           h('label', { class: 'field' }, 'الصلاحية', role),
           h('button', { class: 'btn primary', onclick: add }, 'إضافة')),
         err)),
+    h('div', { class: 'card', style: 'margin-top:16px' },
+      h('div', { class: 'cardhead' }, h('h3', {}, 'مفتاح رفع التفاصيل (للتحديث اليومي)')),
+      h('div', { class: 'cardbody' }, h('p', { class: 'muted' }, ik.set ? 'فيه مفتاح شغال.' : 'مفيش مفتاح لسه.'), h('button', { class: 'btn', onclick: mkKey }, ik.set ? 'إنشاء مفتاح جديد' : 'إنشاء مفتاح'), keyBox)),
     h('div', { class: 'card', style: 'margin-top:16px' },
       h('div', { class: 'cardhead' }, h('h3', {}, 'المستخدمين')),
       h('div', { class: 'cardbody', style: 'padding:0' },
