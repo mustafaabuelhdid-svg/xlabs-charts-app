@@ -15,9 +15,12 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, role TEXT NOT NULL DEFAULT 'viewer', pass TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS shipments(date TEXT NOT NULL, id TEXT, amount REAL, serial TEXT, unit TEXT, problem TEXT, sdate TEXT);
+CREATE INDEX IF NOT EXISTS shipments_dp ON shipments(date, problem);
 CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
 `);
 
+try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
@@ -77,7 +80,7 @@ const cairoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Afr
 const addDays = (d, n) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
 const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
 const cutoff = () => addDays(cairoToday(), -KEEP_DAYS); // reports dated before this are purged
-function purgeOld() { const r = db.prepare('DELETE FROM reports WHERE date < ?').run(cutoff()); if (r.changes) console.log('Purged', r.changes, 'old report(s) before', cutoff()); return r.changes; }
+function purgeOld() { db.prepare('DELETE FROM shipments WHERE date < ?').run(cutoff()); const r = db.prepare('DELETE FROM reports WHERE date < ?').run(cutoff()); if (r.changes) console.log('Purged', r.changes, 'old report(s) before', cutoff()); return r.changes; }
 function historyInfo() {
   const today = cairoToday();
   const list = db.prepare('SELECT date,json FROM reports ORDER BY date DESC').all().map((x) => { const r = JSON.parse(x.json); const t = r.totals || {}; const expiresOn = addDays(r.date, KEEP_DAYS + 1); const left = daysBetween(today, expiresOn);
@@ -96,6 +99,25 @@ function saveReport(r) {
   db.prepare('INSERT INTO reports(date,json,updated) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(date) DO UPDATE SET json=excluded.json, updated=CURRENT_TIMESTAMP').run(r.date, JSON.stringify(mergeTypes(r)));
 }
 
+// ---------- per-shipment details (seed/details/YYYY-MM-DD.json: {date, rows:[{id,amount,serial,unit,problem}]}) ----------
+const canonProblem = (p) => { const k = String(p ?? '').trim(); return (TYPE_MERGE[k] && TYPE_MERGE[k].key) || k; };
+function importDetails(date, rows) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Array.isArray(rows)) throw new Error('invalid details');
+  const del = db.prepare('DELETE FROM shipments WHERE date=?'), ins = db.prepare('INSERT INTO shipments(date,id,amount,serial,unit,problem,sdate) VALUES(?,?,?,?,?,?,?)');
+  db.exec('BEGIN');
+  try { del.run(date); for (const r of rows) ins.run(date, r.id == null ? null : String(r.id), r.amount == null || r.amount === '' ? null : Number(r.amount), r.serial == null || r.serial === '' ? null : String(r.serial), r.unit == null || r.unit === '' ? null : String(r.unit), canonProblem(r.problem), r.date == null ? null : String(r.date).slice(0, 16)); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+}
+function loadDetailSeeds() {
+  const dir = path.join(__dirname, 'seed', 'details'); if (!fs.existsSync(dir)) return;
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) {
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); const date = j.date || f.replace('.json', ''); const rows = Array.isArray(j) ? j : j.rows;
+      if (date < cutoff()) continue;
+      const have = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(date).c;
+      if (have !== rows.length) { importDetails(date, rows); console.log('Imported details', date, rows.length); }
+    } catch (e) { console.error('Bad details file', f, e.message); }
+  }
+}
 // ---------- data resolution ----------
 const METRICS = { shipments: 'عدد الشحنات', meters: 'عدد العدادات', problem: 'شحنات فيها مشاكل' };
 // Unify problem categories (applied on read, so old and new reports both show the merged names).
@@ -208,6 +230,17 @@ async function handle(req, res) {
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="report-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end(reportCsv(mergeTypes(JSON.parse(row.json))));
       }
+      if (p === '/api/problem-rows' && method === 'GET') {
+        const d = url.searchParams.get('date') || ''; const pr = url.searchParams.get('problem') || '';
+        const rows = db.prepare("SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=? AND problem=? ORDER BY (serial IS NULL OR serial=''), serial, id").all(d, pr);
+        const total = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(d).c;
+        if (url.searchParams.get('format') === 'csv') {
+          const lines = [['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, r.problem, r.sdate])];
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="problem-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
+        }
+        return json(res, 200, { date: d, problem: pr, count: rows.length, meters: new Set(rows.map((r) => r.serial).filter(Boolean)).size, available: total > 0, rows });
+      }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
       if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created FROM users ORDER BY id').all() });
@@ -251,6 +284,7 @@ async function handle(req, res) {
   fs.createReadStream(full).pipe(res);
 }
 bootstrap();
+loadDetailSeeds();
 purgeOld();
 setInterval(purgeOld, 3600_000).unref();
 setInterval(() => db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()), 3600_000).unref();

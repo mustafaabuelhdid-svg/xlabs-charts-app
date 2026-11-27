@@ -212,3 +212,35 @@ a.btn{text-decoration:none}
   .hero h1{font-size:1.2rem}
   .toolbar select{flex:1}
 }
+
+/* ---------- drill-down ---------- */
+.click{cursor:pointer}
+svg.pie path.click{transition:filter .15s}
+svg.pie path.click:hover,svg.pie path.click:focus-visible{filter:brightness(1.12);outline:none}
+.tbl tbody tr.click:hover td{background:var(--c-btn-hover)}
+.tbl tbody tr.click:focus-visible{outline:2px solid var(--c-focus);outline-offset:-2px}
+.legend span.click:hover{color:var(--c-ink)}
+body.noscroll{overflow:hidden}
+.overlay{position:fixed;inset:0;z-index:50;background:rgba(4,18,42,.55);display:flex;align-items:center;justify-content:center;padding:var(--s-4)}
+.modal{background:var(--c-surface);color:var(--c-ink);border:1px solid var(--c-line);border-radius:var(--r-sm);box-shadow:var(--sh-pop);width:min(1000px,100%);max-height:calc(100dvh - 2*var(--s-4));display:flex;flex-direction:column;overflow:hidden}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s-3);padding:var(--s-3) var(--s-4);border-bottom:1px solid var(--c-line);background:var(--c-surface-alt)}
+.modal-head h2{margin:0;font-family:var(--f-head);font-size:var(--fs-h3);color:var(--c-ink)}
+.modal-head .sub{color:var(--c-ink-soft);font-size:var(--fs-tiny);margin-top:2px}
+.modal-actions{display:flex;align-items:center;gap:var(--s-2);flex:0 0 auto}
+.modal-body{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.modal-body>p{margin:var(--s-4)}
+.modal-body .note{background:var(--c-warn-bg);border:1px solid var(--c-warn-line);color:var(--c-warn-ink);padding:var(--s-2) var(--s-3);border-radius:var(--r-sm);font-size:var(--fs-tiny)}
+.modal-scroll{overflow:auto;min-height:0}
+.tscroll .tbl.drill{min-width:0}
+.tbl.drill thead th{position:sticky;top:0;z-index:1}
+.tbl.drill td.raw{text-align:center;direction:ltr;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (max-width:640px){
+  .overlay{padding:0;align-items:flex-end}
+  .modal{max-height:92dvh;border-radius:var(--r-sm) var(--r-sm) 0 0}
+  .tbl.drill{font-size:var(--fs-tiny)}
+  .tbl.drill td.raw{white-space:normal;word-break:break-all;line-height:1.35}
+  .tbl.drill{table-layout:fixed;font-size:11px}
+  .tbl.drill th:nth-child(1){width:34%}.tbl.drill th:nth-child(2){width:13%}.tbl.drill th:nth-child(3){width:20%}.tbl.drill th:nth-child(4){width:33%}
+  .tbl.drill td.num{white-space:nowrap}
+  .tbl.drill td,.tbl.drill th{padding:var(--s-1) var(--s-2)}
+}

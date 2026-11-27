@@ -125,12 +125,44 @@ function pieRows(c) {
   if (Array.isArray(c.rows) && c.rows.length) return c.rows.filter((r) => Number(r.value) > 0);
   return (c.labels || []).map((l, i) => ({ label: l, raw: l, value: Number(c.values[i]) || 0 })).filter((r) => r.value > 0);
 }
+/* ---------- drill-down: click a category to list its shipments ---------- */
+function drill(r) {
+  if (!r || !r.raw || r.raw === 'N-A') return {};
+  const open = () => openDrill(r);
+  return { class: 'click', tabindex: '0', role: 'button', title: 'اضغط لعرض التفاصيل', onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } };
+}
+function closeDrill() { const m = document.getElementById('drill'); if (m) { m.remove(); document.body.classList.remove('noscroll'); if (m._back) m._back.focus?.(); } }
+async function openDrill(r) {
+  closeDrill();
+  const body = h('div', { class: 'modal-body' }, h('p', { class: 'muted' }, 'جاري التحميل…'));
+  const sub = h('div', { class: 'sub' }, '');
+  const exp = h('a', { class: 'btn primary sm', href: '#', style: 'display:none' }, 'تصدير CSV');
+  const back = document.activeElement;
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': r.label },
+    h('div', { class: 'modal-head' }, h('div', {}, h('h2', {}, r.label), sub), h('div', { class: 'modal-actions' }, exp, h('button', { class: 'btn ghost icon', 'aria-label': 'إغلاق', onclick: closeDrill }, '✕'))), body);
+  const m = h('div', { id: 'drill', class: 'overlay', onclick: (e) => { if (e.target === m) closeDrill(); } }, box); m._back = back;
+  document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { closeDrill(); document.removeEventListener('keydown', esc); } });
+  document.body.append(m); document.body.classList.add('noscroll');
+  try {
+    const q = `date=${encodeURIComponent(state.date)}&problem=${encodeURIComponent(r.raw)}`;
+    const d = await api('/api/problem-rows?' + q);
+    body.textContent = '';
+    if (!d.available) { body.append(h('p', { class: 'muted' }, 'تفاصيل اليوم ده لسه مش متاحة.')); return; }
+    sub.textContent = `${fmt(d.count)} شحنة · ${fmt(d.meters)} عداد · تقرير ${state.date}`;
+    exp.href = '/api/problem-rows?format=csv&' + q; exp.style.display = '';
+    if (Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
+    const th = ['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'];
+    body.append(h('div', { class: 'tscroll modal-scroll' }, h('table', { class: 'tbl drill' },
+      h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: i >= 4 ? 'hide-sm' : '' }, x)))),
+      h('tbody', {}, d.rows.map((x) => h('tr', {}, h('td', { class: 'raw' }, x.id || '-'), h('td', { class: 'num' }, x.amount == null ? '-' : fmt(x.amount)), h('td', { class: 'raw' }, x.serial || '-'), h('td', { class: 'raw' }, x.unit || '-'), h('td', { class: 'mean hide-sm' }, r.label), h('td', { class: 'raw hide-sm' }, x.sdate || '-')))))));
+  } catch (e) { body.textContent = ''; body.append(h('p', { class: 'note' }, e.message === 'error' ? 'حصلت مشكلة في التحميل' : e.message)); }
+}
 function pieTable(rows, total) {
   const counts = rows.some((r) => r.meters != null && r.shipments != null);
   const th = counts ? ['المشكلة (الأصل)', 'المعنى', 'عدد العدادات', 'الشحنات', 'النسبة'] : ['العنصر', 'القيمة', 'النسبة'];
   const tb = h('tbody');
   rows.forEach((r) => {
-    if (counts) tb.append(h('tr', {},
+    if (counts) tb.append(h('tr', Object.assign({}, drill(r)),
       h('td', { class: 'raw hide-sm' }, r.raw || r.label),
       h('td', { class: 'mean' }, r.label),
       h('td', { class: 'num' }, fmt(r.meters ?? 0)),
@@ -176,6 +208,7 @@ function chartPie(c) {
       : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
     const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round' });
     p.append(Object.assign(svg('title'), { textContent: `${r.label}: ${fmt(r.value)} (${pct(frac)})` }));
+    if (r.raw && r.raw !== 'N-A') { const dr = drill(r); p.setAttribute('class', 'click'); for (const [k, v] of Object.entries(dr)) if (k.startsWith('on')) p.addEventListener(k.slice(2), v); else if (k !== 'class') p.setAttribute(k, v); }
     g.append(p); slices.push(Object.assign({ frac, mid: (a0 + a1) / 2 }, r));
   });
   g.append(svg('circle', { cx: CX, cy: CY, r: R, fill: 'url(#pieSheen)', 'pointer-events': 'none' }));
@@ -188,7 +221,7 @@ function chartPie(c) {
     t.append(Object.assign(svg('tspan', { x: lx, dy: 16, style: `fill:${lite ? '#0a2c5c' : '#cfe0f3'}`, 'font-size': '11.5', 'font-weight': '600' }), { textContent: `${pct(x.frac)} (${fmt(x.value)})` }));
     s.append(t);
   });
-  const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', {}, h('i', { style: `background:${BLUE[i % BLUE.length]}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
+  const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${BLUE[i % BLUE.length]}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
   const head = t && t.shipments ? `إجمالي الشحنات: ${fmt(t.shipments)}  |  إجمالي العدادات: ${fmt(t.meters)}` : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
