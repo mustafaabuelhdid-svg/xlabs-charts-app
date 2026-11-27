@@ -84,7 +84,7 @@
   --c-line:#1d3a63; --c-line-strong:#2a4d7f;
   --c-navy:#123a74; --c-navy-deep:#0a2347; --c-navy-soft:#16478c; --c-royal:#2f6df0;
   --c-topbar:#0b1d38; --c-grid:#1d3a63; --c-focus:#1b3c6b; --c-btn-hover:#16305a;
-  --c-logo-bg:#ffffff; --c-pie-ink:#e8f0fb;
+  --c-logo-bg:transparent; --c-pie-ink:#e8f0fb;
   --c-ok:#2c4b3a; --c-ok-ink:#d4efc8; --c-beige:#14294a;
   --c-danger:#ff8f86; --c-danger-line:#6b2f2c; --c-danger-bg:#2a1515;
   --sh-card:0 2px 12px rgba(0,0,0,.35); --sh-pop:0 18px 50px rgba(0,0,0,.5);

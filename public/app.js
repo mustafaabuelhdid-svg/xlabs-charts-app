@@ -33,7 +33,9 @@ async function api(path, opts = {}) {
 const raf = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn));
 
 /* ---------- brand ---------- */
-function logo() { return h('img', { src: '/logo.png', alt: 'XLabs Technology', class: 'logo-img' }); }
+function logo() { return [h('img', { src: '/logo.png', alt: 'XLabs Technology', class: 'logo-img lt' }), h('img', { src: '/logo-dark.png', alt: '', 'aria-hidden': 'true', class: 'logo-img dk' })]; }
+function toast(msg) { const t = h('div', { class: 'toast', role: 'status' }, h('span', { class: 'tick' }, '✓'), msg); document.body.append(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, 1900); }
+function skeleton() { return h('div', { class: 'skel-wrap' }, h('div', { class: 'skel skel-title' }), h('div', { class: 'skel skel-sub' }), h('div', { class: 'grid' }, [0, 1, 2, 3].map(() => h('div', { class: 'card w-quarter skel-card' }, h('div', { class: 'skel skel-line' }), h('div', { class: 'skel skel-num' }))), h('div', { class: 'card w-full skel-card' }, h('div', { class: 'skel skel-block' })))); }
 
 /* ---------- charts ---------- */
 function countUp(el, target, suffix) {
@@ -129,7 +131,7 @@ function pieRows(c) {
 const PLABEL = {};
 function downloadAll() {
   const a = h('a', { href: `/api/problem-rows?format=csv&date=${encodeURIComponent(state.date)}&problem=*`, download: '' });
-  document.body.append(a); a.click(); a.remove();
+  document.body.append(a); a.click(); a.remove(); toast('بيتحمّل الملف');
 }
 const allClick = () => ({ tabindex: '0', role: 'button', title: 'اضغط لتحميل كل الشحنات CSV', onclick: downloadAll, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); downloadAll(); } } });
 function drill(r) {
@@ -140,9 +142,9 @@ function drill(r) {
 function closeDrill() { const m = document.getElementById('drill'); if (m) { m.removeAttribute('id'); m.classList.add('out'); document.body.classList.remove('noscroll'); setTimeout(() => m.remove(), reduced ? 0 : 180); if (m._back) m._back.focus?.(); } }
 async function openDrill(r) {
   closeDrill();
-  const body = h('div', { class: 'modal-body' }, h('p', { class: 'muted' }, 'جاري التحميل…'));
+  const body = h('div', { class: 'modal-body' }, h('div', { class: 'skel-rows' }, [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'skel skel-row' }))));
   const sub = h('div', { class: 'sub' }, '');
-  const exp = h('a', { class: 'btn primary sm', href: '#', style: 'display:none' }, 'تصدير CSV');
+  const exp = h('a', { class: 'btn primary sm pop', href: '#', style: 'display:none', onclick: () => toast('بيتحمّل الملف') }, 'تصدير CSV');
   const back = document.activeElement;
   const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': r.label },
     h('div', { class: 'modal-head' }, h('div', {}, h('h2', {}, r.label), sub), h('div', { class: 'modal-actions' }, exp, h('button', { class: 'btn ghost icon', 'aria-label': 'إغلاق', onclick: closeDrill }, '✕'))), body);
@@ -215,7 +217,7 @@ function chartPie(c) {
     const d = frac > 0.9995
       ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
       : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
-    const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round' });
+    const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i}` });
     p.append(Object.assign(svg('title'), { textContent: `${r.label}: ${fmt(r.value)} (${pct(frac)})` }));
     if (r.raw && r.raw !== 'N-A') { const dr = drill(r); p.setAttribute('class', 'click'); for (const [k, v] of Object.entries(dr)) if (k.startsWith('on')) p.addEventListener(k.slice(2), v); else if (k !== 'class') p.setAttribute(k, v); }
     g.append(p); slices.push(Object.assign({ frac, mid: (a0 + a1) / 2 }, r));
@@ -245,7 +247,7 @@ function chartCard(c, i) {
   const body = boxed ? out.body : out;
   const extra = boxed ? out.head : null;
   const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title), extra ? h('span', { class: 'meta' }, extra) : null);
-  return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}`, style: `--i:${Math.min(i || 0, 8)}` }, head, h('div', { class: 'cardbody' }, body));
+  return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}${c.config.type === 'kpi' && !i ? ' hero-kpi' : ''}`, style: `--i:${Math.min(i || 0, 8)}` }, head, h('div', { class: 'cardbody' }, body));
 }
 
 /* ---------- views ---------- */
@@ -253,7 +255,7 @@ const theme = {
   get: () => document.documentElement.dataset.theme || 'light',
   set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
-const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'الوضع الداكن / الفاتح', 'aria-label': 'تبديل الوضع', onclick: (e) => { theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
+const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'الوضع الداكن / الفاتح', 'aria-label': 'تبديل الوضع', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
 const state = { me: null, tab: 'dash', date: null };
 
 async function boot() {
@@ -267,14 +269,13 @@ function renderLogin() {
   const pw = h('input', { type: 'password', placeholder: 'الباسورد', autocomplete: 'current-password', required: true });
   const submit = async (e) => {
     e.preventDefault(); err.textContent = ''; const f = e.currentTarget;
-    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); await boot(); }
+    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); if (!reduced) { f.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); } await boot(); }
     catch (x) { err.textContent = x.message; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); }
   };
   state.entered = false;
   $app.replaceChildren(h('div', { class: 'loginwrap' }, h('div', { style: 'position:absolute;top:16px;inset-inline-end:16px' }, themeBtn()),
     h('form', { class: 'login', onsubmit: submit },
       h('div', { class: 'brand' }, logo()),
-      h('div', { class: 'hint' }, 'XLabs Technology'),
       user, pw, err,
       h('button', { class: 'btn primary block', type: 'submit' }, 'دخول'))));
 }
@@ -304,22 +305,27 @@ function shell(content) {
   const tabs = [['dash', 'اللوحة'], ['history', 'السجل']];
   if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']);
   return [
-    h('header', { class: 'topbar' + (state.entered ? '' : ' enter') },
+    h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
-      h('nav', { class: 'nav' }, tabs.map(([k, l]) => h('button', { class: 'btn' + (state.tab === k ? ' on' : ''), onclick: () => { state.tab = k; render(); } }, l))),
+      h('nav', { class: 'nav' }, tabs.map(([k, l]) => h('button', { class: 'btn' + (state.tab === k ? ' on' : ''), onclick: () => { state.tabAnim = true; state.tab = k; render(); } }, l))),
       themeBtn(),
       h('div', { class: 'userchip' }, state.me.name || state.me.email),
       h('button', { class: 'btn ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'خروج')),
-    h('main', { class: 'page' }, content)];
+    h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content)];
 }
 
 async function render() {
   const view = { dash: viewDash, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
-  try { $app.replaceChildren(...shell(await view())); state.entered = true; }
+  try {
+    if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
+    else $app.classList.add('busy');
+    const content = await view();
+    $app.replaceChildren(...shell(content)); state.entered = true; state.tabAnim = false;
+  }
   catch (e) {
     if (e.status === 401) { state.me = null; renderLogin(); } else if (e.status === 403 && /الباسورد/.test(e.message)) renderForceChange();
     else $app.replaceChildren(...shell(h('p', { class: 'err' }, e.message)));
-  }
+  } finally { $app.classList.remove('busy'); state.tabAnim = false; }
 }
 
 async function viewDash() {
@@ -371,10 +377,10 @@ async function viewUsers() {
     h('td', { class: 'mean hide-sm' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', { class: 'rl' }, h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : 'soft') }, u.role === 'admin' ? 'أدمن' : 'مشاهد')),
     h('td', { class: 'act' }, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
-      h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
+      h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); toast('اتحفظ'); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
       h('button', { class: 'btn sm', onclick: async () => { const p = prompt('باسورد جديد (8 حروف على الأقل)'); if (p) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { password: p } }); alert('اتغير'); } catch (e) { alert(e.message); } } } }, 'تغيير الباسورد'),
-      h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { role: u.role === 'admin' ? 'viewer' : 'admin' } }); render(); } catch (e) { alert(e.message); } } }, u.role === 'admin' ? 'خليه مشاهد' : 'خليه أدمن'),
-      h('button', { class: 'btn sm danger', onclick: async () => { if (confirm('تمسح ' + (u.name || u.email) + '؟')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); } } } }, 'مسح')))));
+      h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { role: u.role === 'admin' ? 'viewer' : 'admin' } }); render(); toast('اتحفظ'); } catch (e) { alert(e.message); } } }, u.role === 'admin' ? 'خليه مشاهد' : 'خليه أدمن'),
+      h('button', { class: 'btn sm danger', onclick: async () => { if (confirm('تمسح ' + (u.name || u.email) + '؟')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); render(); toast('اتحفظ'); } catch (e) { alert(e.message); } } } }, 'مسح')))));
   return h('div', {},
     h('div', { class: 'hero' }, h('h1', {}, 'المستخدمين')),
     h('div', { class: 'card' },
