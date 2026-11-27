@@ -153,7 +153,7 @@ form.login{
 form.login .brand{display:flex;justify-content:center;margin-bottom:var(--s-2)}
 
 form.login h1{font-size:1.25rem;text-align:center;font-weight:700}
-form.login .hint{text-align:center;color:var(--c-ink-muted);font-size:var(--fs-tiny);margin-top:calc(-1 * var(--s-2))}
+form.login .hint{text-align:center;color:var(--c-ink-muted);font-size:var(--fs-tiny);margin-bottom:var(--s-2);font-weight:600;letter-spacing:.08em}
 
 /* ---------- misc ---------- */
 .tip{position:fixed;background:var(--c-navy);color:#fff;padding:4px 8px;border-radius:var(--r-sm);font-size:var(--fs-tiny);pointer-events:none;z-index:50}

@@ -231,7 +231,6 @@ function renderLogin() {
   $app.replaceChildren(h('div', { class: 'loginwrap' }, h('div', { style: 'position:absolute;top:16px;inset-inline-end:16px' }, themeBtn()),
     h('form', { class: 'login', onsubmit: submit },
       h('div', { class: 'brand' }, logo()),
-      h('h1', {}, 'لوحة شارتس'),
       h('div', { class: 'hint' }, 'XLabs Technology'),
       user, pw, err,
       h('button', { class: 'btn primary block', type: 'submit' }, 'دخول'))));
