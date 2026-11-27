@@ -93,7 +93,7 @@ function reportCsv(r) {
 }
 function saveReport(r) {
   if (!r || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '') || !r.totals || !Array.isArray(r.types)) throw new Error('invalid report: need date (YYYY-MM-DD), totals, types');
-  db.prepare('INSERT INTO reports(date,json,updated) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(date) DO UPDATE SET json=excluded.json, updated=CURRENT_TIMESTAMP').run(r.date, JSON.stringify(r));
+  db.prepare('INSERT INTO reports(date,json,updated) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(date) DO UPDATE SET json=excluded.json, updated=CURRENT_TIMESTAMP').run(r.date, JSON.stringify(mergeTypes(r)));
 }
 
 // ---------- data resolution ----------
