@@ -232,11 +232,12 @@ async function handle(req, res) {
       }
       if (p === '/api/problem-rows' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const pr = url.searchParams.get('problem') || '';
-        const rows = db.prepare("SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=? AND problem=? ORDER BY (serial IS NULL OR serial=''), serial, id").all(d, pr);
+        const all = pr === '*';
+        const rows = db.prepare(`SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=?${all ? '' : ' AND problem=?'} ORDER BY (serial IS NULL OR serial=''), serial, id`).all(...(all ? [d] : [d, pr]));
         const total = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(d).c;
         if (url.searchParams.get('format') === 'csv') {
-          const lines = [['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, r.problem, r.sdate])];
-          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="problem-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          const lines = [['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, r.problem && r.problem !== 'N-A' ? r.problem : (all ? 'بدون حالة' : r.problem), r.sdate])];
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${all ? 'all-shipments' : 'problem'}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         return json(res, 200, { date: d, problem: pr, count: rows.length, meters: new Set(rows.map((r) => r.serial).filter(Boolean)).size, available: total > 0, rows });

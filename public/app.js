@@ -126,6 +126,12 @@ function pieRows(c) {
   return (c.labels || []).map((l, i) => ({ label: l, raw: l, value: Number(c.values[i]) || 0 })).filter((r) => r.value > 0);
 }
 /* ---------- drill-down: click a category to list its shipments ---------- */
+const PLABEL = {};
+function downloadAll() {
+  const a = h('a', { href: `/api/problem-rows?format=csv&date=${encodeURIComponent(state.date)}&problem=*`, download: '' });
+  document.body.append(a); a.click(); a.remove();
+}
+const allClick = () => ({ tabindex: '0', role: 'button', title: 'اضغط لتحميل كل الشحنات CSV', onclick: downloadAll, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); downloadAll(); } } });
 function drill(r) {
   if (!r || !r.raw || r.raw === 'N-A') return {};
   const open = () => openDrill(r);
@@ -144,20 +150,23 @@ async function openDrill(r) {
   document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { closeDrill(); document.removeEventListener('keydown', esc); } });
   document.body.append(m); document.body.classList.add('noscroll');
   try {
+    const all = r.raw === '*';
     const q = `date=${encodeURIComponent(state.date)}&problem=${encodeURIComponent(r.raw)}`;
     const d = await api('/api/problem-rows?' + q);
     body.textContent = '';
     if (!d.available) { body.append(h('p', { class: 'muted' }, 'تفاصيل اليوم ده لسه مش متاحة.')); return; }
     sub.textContent = `${fmt(d.count)} شحنة · ${fmt(d.meters)} عداد · تقرير ${state.date}`;
     exp.href = '/api/problem-rows?format=csv&' + q; exp.style.display = '';
-    if (Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
+    if (all) { if (d.count < Number(r.shipments)) body.append(h('p', { class: 'note' }, `الجدول فيه ${fmt(d.count)} شحنة من ${fmt(r.shipments)}، باقي التفاصيل لسه مش متاحة.`)); }
+    else if (Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
     const th = ['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'];
     body.append(h('div', { class: 'tscroll modal-scroll' }, h('table', { class: 'tbl drill' },
       h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: i >= 4 ? 'hide-sm' : '' }, x)))),
-      h('tbody', {}, d.rows.map((x) => h('tr', {}, h('td', { class: 'raw' }, x.id || '-'), h('td', { class: 'num' }, x.amount == null ? '-' : fmt(x.amount)), h('td', { class: 'raw' }, x.serial || '-'), h('td', { class: 'raw' }, x.unit || '-'), h('td', { class: 'mean hide-sm' }, r.label), h('td', { class: 'raw hide-sm' }, x.sdate || '-')))))));
+      h('tbody', {}, d.rows.map((x) => h('tr', {}, h('td', { class: 'raw' }, x.id || '-'), h('td', { class: 'num' }, x.amount == null ? '-' : fmt(x.amount)), h('td', { class: 'raw' }, x.serial || '-'), h('td', { class: 'raw' }, x.unit || '-'), h('td', { class: 'mean hide-sm' }, all ? (PLABEL[x.problem] || 'بدون حالة') : r.label), h('td', { class: 'raw hide-sm' }, x.sdate || '-')))))));
   } catch (e) { body.textContent = ''; body.append(h('p', { class: 'note' }, e.message === 'error' ? 'حصلت مشكلة في التحميل' : e.message)); }
 }
 function pieTable(rows, total) {
+  rows.forEach((r) => { PLABEL[r.raw] = r.label; });
   const counts = rows.some((r) => r.meters != null && r.shipments != null);
   const th = counts ? ['المشكلة (الأصل)', 'المعنى', 'عدد العدادات', 'الشحنات', 'النسبة'] : ['العنصر', 'القيمة', 'النسبة'];
   const tb = h('tbody');
@@ -172,7 +181,7 @@ function pieTable(rows, total) {
   });
   if (counts) {
     const tm = rows.reduce((a, r) => ({ meters: a.meters + (r.meters || 0), shipments: a.shipments + (r.shipments || 0) }), { meters: 0, shipments: 0 });
-    tb.append(h('tr', { class: 'total' }, h('td', { class: 'hide-sm' }), h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.meters)), h('td', { class: 'num' }, fmt(tm.shipments)), h('td', { class: 'num' }, '100.0%')));
+    tb.append(h('tr', Object.assign({}, allClick(), { class: 'total click' }), h('td', { class: 'hide-sm' }), h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.meters)), h('td', { class: 'num' }, fmt(tm.shipments)), h('td', { class: 'num' }, '100.0%')));
   }
   return h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: counts && i === 0 ? 'hide-sm' : '' }, x)))), tb));
 }
@@ -223,7 +232,7 @@ function chartPie(c) {
   });
   const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${BLUE[i % BLUE.length]}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
-  const head = t && t.shipments ? `إجمالي الشحنات: ${fmt(t.shipments)}  |  إجمالي العدادات: ${fmt(t.meters)}` : null;
+  const head = t && t.shipments ? h('span', Object.assign({ class: 'click' }, allClick()), `إجمالي الشحنات: ${fmt(t.shipments)}  |  إجمالي العدادات: ${fmt(t.meters)}  ⬇`) : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
   const left = h('div', { class: 'pieside' }, s, legend);
   return { head, body: h('div', { class: 'piegrid' }, right, left) };
