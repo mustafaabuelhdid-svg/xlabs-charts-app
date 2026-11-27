@@ -195,11 +195,16 @@ async function handle(req, res) {
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
       if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
-        const b = await readBody(req); const email = String(b.email || '').toLowerCase().trim(); const pw = String(b.password || '');
-        if (!/^\S+@\S+\.\S+$/.test(email) || pw.length < 8) return json(res, 400, { error: 'إيميل صحيح وباسورد 8 حروف على الأقل' });
+        const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();
+        if (nm.length < 2 || pw.length < 8) return json(res, 400, { error: 'الاسم (حرفين على الأقل) وباسورد 8 حروف على الأقل' });
         const role = b.role === 'admin' ? 'admin' : 'viewer';
-        const nm = String(b.name || '').trim().slice(0, 80); if (nm && db.prepare('SELECT 1 FROM users WHERE name=? OR email=?').get(nm, nm.toLowerCase())) return json(res, 400, { error: 'الاسم ده مستخدم' });
-        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,1)').run(email, String(b.name || '').slice(0, 80), role, hashPass(pw)); } catch { return json(res, 400, { error: 'الإيميل موجود' }); }
+        // viewers need no email: store a unique internal placeholder; they log in by name
+        let email = String(b.email || '').toLowerCase().trim();
+        if (email && !/^\S+@\S+\.\S+$/.test(email)) return json(res, 400, { error: 'الإيميل مش صحيح (أو سيبه فاضي)' });
+        const all = db.prepare('SELECT email,name FROM users').all();
+        if (all.some((x) => (x.name && normName(x.name) === normName(nm)) || x.email === nm.toLowerCase() || (email && x.email === email))) return json(res, 400, { error: 'الاسم ده مستخدم' });
+        if (!email) email = 'u' + crypto.randomBytes(6).toString('hex') + '@users.local';
+        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,1)').run(email, nm, role, hashPass(pw)); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
         return json(res, 200, { ok: true });
       }
       m = p.match(/^\/api\/users\/(\d+)$/);

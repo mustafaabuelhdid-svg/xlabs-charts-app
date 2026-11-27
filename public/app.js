@@ -313,29 +313,27 @@ async function viewHistory() {
 async function viewUsers() {
   const { users } = await api('/api/users');
   const err = h('div', { class: 'err' });
-  const email = h('input', { type: 'email', placeholder: 'الإيميل' });
-  const name = h('input', { placeholder: 'الاسم' });
+  const name = h('input', { placeholder: 'الاسم (بيدخل بيه)', autocomplete: 'off' });
   const pw = h('input', { type: 'password', placeholder: '8 حروف على الأقل' });
   const role = h('select', {}, h('option', { value: 'viewer' }, 'مشاهد'), h('option', { value: 'admin' }, 'أدمن'));
   const add = async () => {
-    try { await api('/api/users', { method: 'POST', body: { email: email.value, name: name.value, password: pw.value, role: role.value } }); render(); }
+    try { await api('/api/users', { method: 'POST', body: { name: name.value, password: pw.value, role: role.value } }); render(); }
     catch (e) { err.textContent = e.message; }
   };
   const rows = users.map((u) => h('tr', {},
-    h('td', { class: 'mean' }, u.email),
-    h('td', { class: 'mean' }, u.name || '—'),
+    h('td', { class: 'mean' }, u.name || u.email),
+    h('td', { class: 'mean' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', {}, u.role === 'admin' ? 'أدمن' : 'مشاهد'),
     h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
       h('button', { class: 'btn sm', onclick: async () => { const p = prompt('باسورد جديد (8 حروف على الأقل)'); if (p) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { password: p } }); alert('اتغير'); } catch (e) { alert(e.message); } } } }, 'تغيير الباسورد'),
       h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { role: u.role === 'admin' ? 'viewer' : 'admin' } }); render(); } catch (e) { alert(e.message); } } }, u.role === 'admin' ? 'خليه مشاهد' : 'خليه أدمن'),
-      h('button', { class: 'btn sm danger', onclick: async () => { if (confirm('تمسح ' + u.email + '؟')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); } } } }, 'مسح')))));
+      h('button', { class: 'btn sm danger', onclick: async () => { if (confirm('تمسح ' + (u.name || u.email) + '؟')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); } } } }, 'مسح')))));
   return h('div', {},
     h('div', { class: 'hero' }, h('h1', {}, 'المستخدمين')),
     h('div', { class: 'card' },
       h('div', { class: 'cardhead' }, h('h3', {}, 'مستخدم جديد')),
       h('div', { class: 'cardbody' },
         h('div', { class: 'form' },
-          h('label', { class: 'field' }, 'الإيميل', email),
           h('label', { class: 'field' }, 'الاسم', name),
           h('label', { class: 'field' }, 'الباسورد', pw),
           h('label', { class: 'field' }, 'الصلاحية', role),
@@ -345,7 +343,7 @@ async function viewUsers() {
       h('div', { class: 'cardhead' }, h('h3', {}, 'المستخدمين')),
       h('div', { class: 'cardbody', style: 'padding:0' },
         h('table', { class: 'tbl' },
-          h('thead', {}, h('tr', {}, ['الإيميل', 'الاسم', 'الصلاحية', 'إجراءات'].map((x) => h('th', {}, x)))),
+          h('thead', {}, h('tr', {}, ['الاسم', 'الإيميل', 'الصلاحية', 'إجراءات'].map((x) => h('th', {}, x)))),
           h('tbody', {}, rows)))));
 }
 
