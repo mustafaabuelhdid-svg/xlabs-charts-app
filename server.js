@@ -46,7 +46,7 @@ function bootstrap() {
     else {
       let ok = false; try { ok = checkPass(pw, u.pass); } catch {}
       if (!ok && !u.pw_set) { db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); console.log('Admin password re-synced from env', email); }
-      if (u.name !== aname || u.role !== 'admin') { db.prepare('UPDATE users SET name=?, role=? WHERE id=?').run(aname, 'admin', u.id); console.log('Admin name/role re-synced', email); }
+      if ((!u.pw_set && u.name !== aname) || u.role !== 'admin') { db.prepare('UPDATE users SET name=?, role=? WHERE id=?').run(u.pw_set ? u.name : aname, 'admin', u.id); console.log('Admin name/role re-synced', email); }
     }
   } else if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) console.warn('No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart to create the first admin.');
   const seedDir = path.join(__dirname, 'seed');
@@ -207,10 +207,15 @@ async function handle(req, res) {
         try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,1)').run(email, nm, role, hashPass(pw)); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
         return json(res, 200, { ok: true });
       }
-      m = p.match(/^\/api\/users\/(\d+)$/);
+      const m = p.match(/^\/api\/users\/(\d+)$/);
       if (m && method === 'PUT') {
         const b = await readBody(req); const id = Number(m[1]);
         if (b.password) { if (String(b.password).length < 8) return json(res, 400, { error: 'الباسورد 8 حروف على الأقل' }); db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(String(b.password)), id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); }
+        if (b.name !== undefined) {
+          const nm = String(b.name || '').trim().slice(0, 80); if (nm.length < 2) return json(res, 400, { error: 'الاسم حرفين على الأقل' });
+          if (db.prepare('SELECT id,email,name FROM users').all().some((x) => x.id !== id && ((x.name && normName(x.name) === normName(nm)) || x.email === nm.toLowerCase()))) return json(res, 400, { error: 'الاسم ده مستخدم' });
+          db.prepare('UPDATE users SET name=? WHERE id=?').run(nm, id);
+        }
         if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); }
         return json(res, 200, { ok: true });
       }

@@ -325,6 +325,7 @@ async function viewUsers() {
     h('td', { class: 'mean' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', {}, u.role === 'admin' ? 'أدمن' : 'مشاهد'),
     h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
+      h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
       h('button', { class: 'btn sm', onclick: async () => { const p = prompt('باسورد جديد (8 حروف على الأقل)'); if (p) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { password: p } }); alert('اتغير'); } catch (e) { alert(e.message); } } } }, 'تغيير الباسورد'),
       h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { role: u.role === 'admin' ? 'viewer' : 'admin' } }); render(); } catch (e) { alert(e.message); } } }, u.role === 'admin' ? 'خليه مشاهد' : 'خليه أدمن'),
       h('button', { class: 'btn sm danger', onclick: async () => { if (confirm('تمسح ' + (u.name || u.email) + '؟')) { try { await api('/api/users/' + u.id, { method: 'DELETE' }); render(); } catch (e) { alert(e.message); } } } }, 'مسح')))));
