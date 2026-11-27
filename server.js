@@ -26,13 +26,23 @@ const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').spli
 const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
 
 // ---------- bootstrap admin + seed ----------
+// Arabic-tolerant name key: strips diacritics/tatweel, unifies alef/ya/ta-marbuta forms and Arabic-Indic digits.
+const normName = (x) => String(x || '').normalize('NFKC').replace(/[\u064B-\u065F\u0670\u0640\u200E\u200F\u202A-\u202E]/g, '')
+  .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
+  .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/\s+/g, ' ').trim().toLowerCase();
+const envVal = (k) => String(process.env[k] || '').trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
 function bootstrap() {
-  if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) {
-    const email = (process.env.ADMIN_EMAIL || '').toLowerCase().trim();
-    const pw = process.env.ADMIN_PASSWORD || '';
-    if (email && pw.length >= 8) { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, (process.env.ADMIN_NAME || 'Admin').trim().slice(0, 80), 'admin', hashPass(pw)); console.log('Created admin', email); }
-    else console.warn('No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart to create the first admin.');
-  }
+  // The admin is synced from env on EVERY boot: create if missing, otherwise fix name/role/password so the env always wins.
+  const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = envVal('ADMIN_PASSWORD'); const aname = (envVal('ADMIN_NAME') || 'Admin').slice(0, 80);
+  if (email && pw.length >= 8) {
+    const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
+    if (!u) { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
+    else {
+      let ok = false; try { ok = checkPass(pw, u.pass); } catch {}
+      if (!ok) { db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); console.log('Admin password re-synced from env', email); }
+      if (u.name !== aname || u.role !== 'admin') { db.prepare('UPDATE users SET name=?, role=? WHERE id=?').run(aname, 'admin', u.id); console.log('Admin name/role re-synced', email); }
+    }
+  } else if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) console.warn('No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart to create the first admin.');
   const seedDir = path.join(__dirname, 'seed');
   // Import any seed report whose date is not in the DB yet (new files arrive with each daily git push).
   if (fs.existsSync(seedDir)) {
@@ -107,7 +117,7 @@ function currentUser(req) {
 function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } }
 
 // ---------- routes ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
   if (p === '/healthz') return json(res, 200, { ok: true });
@@ -123,8 +133,8 @@ async function handle(req, res) {
       if (p === '/api/login' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
-        const lg = String(email || '').trim(); const u = db.prepare('SELECT * FROM users WHERE email=?').get(lg.toLowerCase()) || (lg ? db.prepare('SELECT * FROM users WHERE name=?').get(lg) : undefined);
-        if (!u || !checkPass(String(password || ''), u.pass)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
+        const lg = String(email || '').trim(); const u = db.prepare('SELECT * FROM users WHERE email=?').get(lg.toLowerCase()) || (lg ? db.prepare('SELECT * FROM users').all().find((x) => x.name && normName(x.name) === normName(lg)) : undefined);
+        if (!u || !checkPass(String(password || '').trim(), u.pass)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
         const token = crypto.randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, u.id, Date.now() + 14 * 86400_000);
         return json(res, 200, { ok: true }, { 'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${14 * 86400}${isHttps(req) ? '; Secure' : ''}` });
       }
