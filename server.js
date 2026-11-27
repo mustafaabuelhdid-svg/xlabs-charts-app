@@ -90,8 +90,11 @@ function historyInfo() {
   return { keepDays: KEEP_DAYS, list, warning };
 }
 const csvCell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+// Exported files are English-only (the dashboard UI stays Arabic).
+const EN_PROBLEM = { 'شاشه العداد لاتعمل': 'Meter screen not working', 'لا يوجد عداد': 'No meter', 'مشاكل سلك': 'Wire problems', 'N-A': 'No status', '': 'No status' };
+const enProblem = (p) => { const k = String(p ?? '').trim(); return Object.prototype.hasOwnProperty.call(EN_PROBLEM, k) ? EN_PROBLEM[k] : k; };
 function reportCsv(r) {
-  const rows = [['تقرير', r.date], [], ['الإجماليات'], ...Object.entries(r.totals || {}), [], ['المشكلة', 'المعنى', 'العدادات', 'الشحنات'], ...(r.types || []).map((t) => [t.raw || t.key, t.label, t.meters, t.shipments]), [], ['العمارة', 'الشحنات', 'العدادات', 'شحنات فيها مشكلة'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['الساعة', 'الشحنات', 'شحنات فيها مشكلة'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
+  const rows = [['Report', r.date], [], ['Totals'], ...Object.entries(r.totals || {}), [], ['Problem', 'Meters', 'Shipments'], ...(r.types || []).map((t) => [enProblem(t.raw || t.key), t.meters, t.shipments]), [], ['Building', 'Shipments', 'Meters', 'Shipments with problems'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['Hour', 'Shipments', 'Shipments with problems'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
   return '\ufeff' + rows.map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 }
 function saveReport(r) {
@@ -236,7 +239,7 @@ async function handle(req, res) {
         const rows = db.prepare(`SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=?${all ? '' : ' AND problem=?'} ORDER BY (serial IS NULL OR serial=''), serial, id`).all(...(all ? [d] : [d, pr]));
         const total = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(d).c;
         if (url.searchParams.get('format') === 'csv') {
-          const lines = [['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, r.problem && r.problem !== 'N-A' ? r.problem : (all ? 'بدون حالة' : r.problem), r.sdate])];
+          const lines = [['Shipment ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Problem', 'Shipment Date'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, enProblem(r.problem), r.sdate])];
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${all ? 'all-shipments' : 'problem'}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
