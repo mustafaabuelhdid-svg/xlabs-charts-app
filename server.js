@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
+const BUILD = String(Math.max(...['server.js', 'public/app.js', 'public/app.css', 'public/theme.css', 'public/index.html'].map((f) => { try { return Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs / 1000); } catch { return 0; } })));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
@@ -215,7 +216,11 @@ async function handle(req, res) {
   // static
   const file = p === '/' ? '/index.html' : p; const full = path.join(__dirname, 'public', path.normalize(file).replace(/^(\.\.[\/\\])+/, ''));
   if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); return res.end('not found'); }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
+  const hdr = { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Cache-Control': path.extname(full) === '.png' ? 'public, max-age=86400' : 'no-cache, must-revalidate' };
+  if (path.basename(full) === 'index.html') { // cache-bust app assets by build time so a stale app.js can never meet a newer server
+    const v = BUILD; res.writeHead(200, hdr); return res.end(fs.readFileSync(full, 'utf8').replace(/(\/(?:app|theme)\.(?:js|css))"/g, '$1?v=' + v + '"'));
+  }
+  res.writeHead(200, hdr);
   fs.createReadStream(full).pipe(res);
 }
 bootstrap();
