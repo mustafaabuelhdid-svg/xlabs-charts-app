@@ -215,7 +215,7 @@ const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'الوضع
 const state = { me: null, tab: 'dash', date: null };
 
 async function boot() {
-  try { state.me = (await api('/api/me')).user; render(); }
+  try { state.me = (await api('/api/me')).user; if (state.me.mustChange) renderForceChange(); else render(); }
   catch { state.me = null; renderLogin(); }
 }
 
@@ -236,6 +236,27 @@ function renderLogin() {
       h('button', { class: 'btn primary block', type: 'submit' }, 'دخول'))));
 }
 
+function renderForceChange() {
+  const err = h('div', { class: 'err' });
+  const p1 = h('input', { type: 'password', placeholder: 'الباسورد الجديد (8 حروف على الأقل)', autocomplete: 'new-password', required: true });
+  const p2 = h('input', { type: 'password', placeholder: 'اكتبه تاني للتأكيد', autocomplete: 'new-password', required: true });
+  const submit = async (e) => {
+    e.preventDefault(); err.textContent = '';
+    if (p1.value.length < 8) { err.textContent = 'الباسورد 8 حروف على الأقل'; return; }
+    if (p1.value !== p2.value) { err.textContent = 'الباسوردين مش زي بعض'; return; }
+    try { await api('/api/change-password', { method: 'POST', body: { password: p1.value } }); await boot(); }
+    catch (x) { err.textContent = x.message; }
+  };
+  $app.replaceChildren(h('div', { class: 'loginwrap' }, h('div', { style: 'position:absolute;top:16px;inset-inline-end:16px' }, themeBtn()),
+    h('form', { class: 'login', onsubmit: submit },
+      h('div', { class: 'brand' }, logo()),
+      h('h1', {}, 'اختار باسورد جديد'),
+      h('div', { class: 'hint' }, 'ده أول دخول، لازم تغيّر الباسورد المؤقت قبل ما تكمل'),
+      p1, p2, err,
+      h('button', { class: 'btn primary block', type: 'submit' }, 'حفظ ودخول'),
+      h('button', { class: 'btn ghost block', type: 'button', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'خروج'))));
+}
+
 function shell(content) {
   const tabs = [['dash', 'اللوحة']];
   if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']);
@@ -253,7 +274,7 @@ async function render() {
   const view = { dash: viewDash, users: viewUsers }[state.tab] || viewDash;
   try { $app.replaceChildren(...shell(await view())); }
   catch (e) {
-    if (e.status === 401) { state.me = null; renderLogin(); }
+    if (e.status === 401) { state.me = null; renderLogin(); } else if (e.status === 403 && /الباسورد/.test(e.message)) renderForceChange();
     else $app.replaceChildren(...shell(h('p', { class: 'err' }, e.message)));
   }
 }

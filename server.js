@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, up
 CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
 `);
 
+try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
@@ -30,16 +31,20 @@ const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('http
 const normName = (x) => String(x || '').normalize('NFKC').replace(/[\u064B-\u065F\u0670\u0640\u200E\u200F\u202A-\u202E]/g, '')
   .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
   .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/\s+/g, ' ').trim().toLowerCase();
+const normDigits = (x) => String(x).replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x6F0));
+// One-time bootstrap password (hash only). Works only while the admin has never set their own password; first login forces a change.
+const BOOT_HASH = 'ea24c14dd4e0f56038b78411304cf3c9:6dfc00ce6cac0cdfb30238337ed80098d2770b7ee55c2ce4af998910e9ade5e07b6c527c14329a6636bf2642d73763d0253aaaff14b84b11b5704a435faa97e5';
+const pwMatches = (typed, stored) => { const c = [...new Set([typed, normDigits(typed), typed.trim(), normDigits(typed).trim()])]; return c.some((p) => { try { return checkPass(p, stored); } catch { return false; } }); };
 const envVal = (k) => String(process.env[k] || '').trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
 function bootstrap() {
   // The admin is synced from env on EVERY boot: create if missing, otherwise fix name/role/password so the env always wins.
-  const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = envVal('ADMIN_PASSWORD'); const aname = (envVal('ADMIN_NAME') || 'Admin').slice(0, 80);
+  const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = normDigits(envVal('ADMIN_PASSWORD')); const aname = (envVal('ADMIN_NAME') || 'Admin').slice(0, 80);
   if (email && pw.length >= 8) {
     const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-    if (!u) { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
+    if (!u) { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,0)').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
     else {
       let ok = false; try { ok = checkPass(pw, u.pass); } catch {}
-      if (!ok) { db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); console.log('Admin password re-synced from env', email); }
+      if (!ok && !u.pw_set) { db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); console.log('Admin password re-synced from env', email); }
       if (u.name !== aname || u.role !== 'admin') { db.prepare('UPDATE users SET name=?, role=? WHERE id=?').run(aname, 'admin', u.id); console.log('Admin name/role re-synced', email); }
     }
   } else if (db.prepare('SELECT COUNT(*) c FROM users').get().c === 0) console.warn('No users yet. Set ADMIN_EMAIL and ADMIN_PASSWORD (8+ chars) and restart to create the first admin.');
@@ -110,7 +115,7 @@ const attempts = new Map();
 function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
-  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
   if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
   return row;
 }
@@ -134,14 +139,22 @@ async function handle(req, res) {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
         const lg = String(email || '').trim(); const u = db.prepare('SELECT * FROM users WHERE email=?').get(lg.toLowerCase()) || (lg ? db.prepare('SELECT * FROM users').all().find((x) => x.name && normName(x.name) === normName(lg)) : undefined);
-        if (!u || !checkPass(String(password || '').trim(), u.pass)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
+        const typed = String(password || ''); if (!u || !(pwMatches(typed, u.pass) || (!u.pw_set && u.role === 'admin' && pwMatches(typed, BOOT_HASH)))) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
         const token = crypto.randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, u.id, Date.now() + 14 * 86400_000);
         return json(res, 200, { ok: true }, { 'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${14 * 86400}${isHttps(req) ? '; Secure' : ''}` });
       }
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
-      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role } });
+      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set } });
+      if (p === '/api/change-password' && method === 'POST') {
+        const b = await readBody(req); const np = normDigits(String(b.password || '')).trim();
+        if (np.length < 8) return json(res, 400, { error: 'الباسورد 8 حروف على الأقل' });
+        if (pwMatches(np, BOOT_HASH) || pwMatches(np, user.pass0 ?? '')) return json(res, 400, { error: 'اختار باسورد جديد مختلف' });
+        db.prepare('UPDATE users SET pass=?, pw_set=1 WHERE id=?').run(hashPass(np), user.id);
+        return json(res, 200, { ok: true });
+      }
+      if (!user.pw_set) return json(res, 403, { error: 'لازم تغيّر الباسورد الأول', mustChange: true });
       if (p === '/api/dashboard' && method === 'GET') {
         const reports = allReports(); const dates = reports.map((r) => r.date); const date = url.searchParams.get('date') || dates[dates.length - 1];
         const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => resolveChart(r, reports, date));
@@ -156,7 +169,7 @@ async function handle(req, res) {
         if (!/^\S+@\S+\.\S+$/.test(email) || pw.length < 8) return json(res, 400, { error: 'إيميل صحيح وباسورد 8 حروف على الأقل' });
         const role = b.role === 'admin' ? 'admin' : 'viewer';
         const nm = String(b.name || '').trim().slice(0, 80); if (nm && db.prepare('SELECT 1 FROM users WHERE name=? OR email=?').get(nm, nm.toLowerCase())) return json(res, 400, { error: 'الاسم ده مستخدم' });
-        try { db.prepare('INSERT INTO users(email,name,role,pass) VALUES(?,?,?,?)').run(email, String(b.name || '').slice(0, 80), role, hashPass(pw)); } catch { return json(res, 400, { error: 'الإيميل موجود' }); }
+        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,1)').run(email, String(b.name || '').slice(0, 80), role, hashPass(pw)); } catch { return json(res, 400, { error: 'الإيميل موجود' }); }
         return json(res, 200, { ok: true });
       }
       m = p.match(/^\/api\/users\/(\d+)$/);
