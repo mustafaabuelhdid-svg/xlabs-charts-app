@@ -184,3 +184,13 @@ form.login .hint{text-align:center;color:var(--c-ink-muted);font-size:var(--fs-t
 .logo-img{height:44px;width:auto;display:block}
 form.login .brand .logo-img{height:56px}
 @media (max-width:640px){.logo-img{height:34px}}
+
+/* ---------- history ---------- */
+.notice{display:flex;flex-wrap:wrap;gap:var(--s-1);align-items:center;margin-bottom:var(--s-4);padding:var(--s-3) var(--s-4);border-radius:var(--r-md);background:var(--c-warn-bg);border:1px solid var(--c-warn-line);color:var(--c-warn-ink);font-size:var(--fs-small)}
+.badge{display:inline-block;padding:2px var(--s-2);border-radius:var(--r-pill);font-size:var(--fs-tiny);font-weight:700}
+.badge.warn{background:var(--c-warn-line);color:var(--c-warn-ink)}
+.tbl tr.exp td{background:var(--c-warn-bg)!important}
+a.btn{text-decoration:none}
+
+.tscroll .tbl.hist{min-width:0}
+@media (max-width:640px){.hide-sm{display:none}.tbl.hist .toolbar{flex-direction:column;gap:var(--s-1)}}

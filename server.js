@@ -51,10 +51,12 @@ function bootstrap() {
   const seedDir = path.join(__dirname, 'seed');
   // Import any seed report whose date is not in the DB yet (new files arrive with each daily git push).
   if (fs.existsSync(seedDir)) {
-    const have = new Set(db.prepare('SELECT date FROM reports').all().map((r) => r.date));
+    const have = new Set(db.prepare('SELECT date FROM reports').all().map((r) => r.date)); let imported = 0;
     for (const f of fs.readdirSync(seedDir).filter((x) => x.endsWith('.json')).sort()) {
-      try { const r = JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')); if (!have.has(r.date)) { saveReport(r); console.log('Imported report', r.date); } } catch (e) { console.error('Bad seed file', f, e.message); }
+      try { const r = JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')); if (!have.has(r.date) && r.date >= cutoff()) { saveReport(r); imported++; console.log('Imported report', r.date); } } catch (e) { console.error('Bad seed file', f, e.message); }
     }
+    // A new day's report landed: log everyone out so the next login sees fresh data. (Not on the very first boot, when there are no sessions anyway.)
+    if (imported > 0) { const n = db.prepare('DELETE FROM sessions').run().changes; if (n) console.log('Sessions cleared after new report import:', n); }
   }
   if (db.prepare('SELECT COUNT(*) c FROM charts').get().c === 0) {
     const add = (title, cfg) => db.prepare('INSERT INTO charts(title,config,position) VALUES(?,?,?)').run(title, JSON.stringify(cfg), db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM charts').get().p);
@@ -67,6 +69,26 @@ function bootstrap() {
     add('الشحنات على مدار اليوم', { type: 'line', source: 'hours', metric: 'shipments', width: 'half' });
     add('نسبة المشاكل يوم بيوم', { type: 'line', source: 'history', metric: 'problemPct', width: 'full' });
   }
+}
+// ---------- retention (30 days) ----------
+const KEEP_DAYS = 30, WARN_DAYS = 4;
+const cairoToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+const addDays = (d, n) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000);
+const cutoff = () => addDays(cairoToday(), -KEEP_DAYS); // reports dated before this are purged
+function purgeOld() { const r = db.prepare('DELETE FROM reports WHERE date < ?').run(cutoff()); if (r.changes) console.log('Purged', r.changes, 'old report(s) before', cutoff()); return r.changes; }
+function historyInfo() {
+  const today = cairoToday();
+  const list = db.prepare('SELECT date,json FROM reports ORDER BY date DESC').all().map((x) => { const r = JSON.parse(x.json); const t = r.totals || {}; const expiresOn = addDays(r.date, KEEP_DAYS + 1); const left = daysBetween(today, expiresOn);
+    return { date: r.date, shipments: t.shipments || 0, meters: t.meters || 0, problemPct: t.shipments ? Math.round(t.problemShipments / t.shipments * 1000) / 10 : 0, expiresOn, daysLeft: left, expiring: left <= WARN_DAYS }; });
+  const exp = list.filter((x) => x.expiring);
+  const warning = exp.length ? { count: exp.length, from: exp[exp.length - 1].date, to: exp[0].date, purgeOn: exp[exp.length - 1].expiresOn, daysLeft: Math.min(...exp.map((x) => x.daysLeft)) } : null;
+  return { keepDays: KEEP_DAYS, list, warning };
+}
+const csvCell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+function reportCsv(r) {
+  const rows = [['تقرير', r.date], [], ['الإجماليات'], ...Object.entries(r.totals || {}), [], ['المشكلة', 'المعنى', 'العدادات', 'الشحنات'], ...(r.types || []).map((t) => [t.raw || t.key, t.label, t.meters, t.shipments]), [], ['العمارة', 'الشحنات', 'العدادات', 'شحنات فيها مشكلة'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['الساعة', 'الشحنات', 'شحنات فيها مشكلة'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
+  return '\ufeff' + rows.map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 }
 function saveReport(r) {
   if (!r || !/^\d{4}-\d{2}-\d{2}$/.test(r.date || '') || !r.totals || !Array.isArray(r.types)) throw new Error('invalid report: need date (YYYY-MM-DD), totals, types');
@@ -133,7 +155,7 @@ async function handle(req, res) {
       if (p === '/api/ingest' && method === 'POST') {
         const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const want = process.env.INGEST_TOKEN || '';
         if (!want || tok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(want))) return json(res, 401, { error: 'unauthorized' });
-        const body = await readBody(req); saveReport(body); return json(res, 200, { ok: true, date: body.date });
+        const body = await readBody(req); const isNew = !db.prepare('SELECT 1 FROM reports WHERE date=?').get(String(body.date || '')); saveReport(body); if (isNew) db.prepare('DELETE FROM sessions').run(); purgeOld(); return json(res, 200, { ok: true, date: body.date, newDay: isNew });
       }
       if (p === '/api/login' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
@@ -160,6 +182,13 @@ async function handle(req, res) {
         const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => resolveChart(r, reports, date));
         const rep = reports.find((r) => r.date === date);
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [] });
+      }
+      if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
+      if (p === '/api/report.csv' && method === 'GET') {
+        const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);
+        if (!row) return json(res, 404, { error: 'مفيش تقرير بالتاريخ ده' });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="report-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+        return res.end(reportCsv(JSON.parse(row.json)));
       }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
@@ -190,5 +219,7 @@ async function handle(req, res) {
   fs.createReadStream(full).pipe(res);
 }
 bootstrap();
+purgeOld();
+setInterval(purgeOld, 3600_000).unref();
 setInterval(() => db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()), 3600_000).unref();
 http.createServer((req, res) => { handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));

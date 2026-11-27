@@ -40,6 +40,9 @@
   --c-pie-ink:#0a2c5c;
   --c-danger-line:#e6c3c0;
   --c-danger-bg:#fdf3f2;
+  --c-warn-bg:#fff6e0;
+  --c-warn-line:#f0cf84;
+  --c-warn-ink:#6a4a00;
   color-scheme:light;
 
   /* typography — one family, two roles */
@@ -87,5 +90,6 @@
   --sh-card:0 2px 12px rgba(0,0,0,.35); --sh-pop:0 18px 50px rgba(0,0,0,.5);
   --sh-bar:0 1px 0 var(--c-line), 0 6px 18px rgba(0,0,0,.35);
   --grad-navy:linear-gradient(100deg,#0f2f5c 0%,#14407a 55%,#1a5097 100%);
+  --c-warn-bg:#3a2e12; --c-warn-line:#7a5f1c; --c-warn-ink:#ffe7a8;
   color-scheme:dark;
 }

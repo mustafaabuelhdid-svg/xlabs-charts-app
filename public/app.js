@@ -258,7 +258,7 @@ function renderForceChange() {
 }
 
 function shell(content) {
-  const tabs = [['dash', 'اللوحة']];
+  const tabs = [['dash', 'اللوحة'], ['history', 'السجل']];
   if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']);
   return [
     h('header', { class: 'topbar' },
@@ -271,7 +271,7 @@ function shell(content) {
 }
 
 async function render() {
-  const view = { dash: viewDash, users: viewUsers }[state.tab] || viewDash;
+  const view = { dash: viewDash, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
   try { $app.replaceChildren(...shell(await view())); }
   catch (e) {
     if (e.status === 401) { state.me = null; renderLogin(); } else if (e.status === 403 && /الباسورد/.test(e.message)) renderForceChange();
@@ -292,6 +292,22 @@ async function viewDash() {
     ? h('div', { class: 'grid' }, d.charts.map(chartCard))
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   return [hero, toolbar, body];
+}
+
+async function viewHistory() {
+  const d = await api('/api/history');
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'سجل التقارير'), h('div', { class: 'sub' }, `آخر ${d.keepDays} يوم، وبعدها بتتمسح تلقائي`));
+  const warn = d.warning ? h('div', { class: 'notice', role: 'alert' },
+    h('b', {}, `تنبيه: ${d.warning.count} ${d.warning.count > 1 ? 'تقارير' : 'تقرير'} (من ${d.warning.from} إلى ${d.warning.to}) هتتمسح ${d.warning.daysLeft <= 0 ? 'النهاردة' : 'يوم ' + d.warning.purgeOn}.`),
+    h('span', {}, ' نزّلها الأول من الزرار "تنزيل" قبل ما تتمسح.')) : null;
+  const rows = d.list.map((x) => h('tr', { class: x.expiring ? 'exp' : '' },
+    h('td', { class: 'num' }, x.date), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, x.problemPct + '%'),
+    h('td', { class: 'num hide-sm' }, x.expiring ? h('span', { class: 'badge warn' }, x.daysLeft <= 0 ? 'النهاردة' : `باقي ${x.daysLeft} يوم`) : `${x.daysLeft} يوم`),
+    h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
+      h('button', { class: 'btn sm primary', onclick: () => { state.date = x.date; state.tab = 'dash'; render(); } }, 'فتح'),
+      h('a', { class: 'btn sm', href: '/api/report.csv?date=' + x.date, download: '' }, 'تنزيل')))));
+  return [hero, warn, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'التقارير المحفوظة'), h('span', { class: 'meta' }, `${d.list.length} يوم`)),
+    h('div', { class: 'cardbody', style: 'padding:0' }, d.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الشحنات', 'العدادات', '% مشاكل', 'يتمسح بعد', ''].map((x, i) => h('th', { class: i === 4 ? 'hide-sm' : '' }, x)))), h('tbody', {}, rows))) : h('p', { style: 'padding:16px' }, 'مفيش تقارير لسه.')))];
 }
 
 async function viewUsers() {
