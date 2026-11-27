@@ -194,3 +194,21 @@ a.btn{text-decoration:none}
 
 .tscroll .tbl.hist{min-width:0}
 @media (max-width:640px){.hide-sm{display:none}.tbl.hist .toolbar{flex-direction:column;gap:var(--s-1)}}
+
+.badge.soft{background:var(--c-surface-sunken);color:var(--c-ink-soft)}
+.btn.icon{min-width:var(--h-control);font-size:1.15rem}
+@media (max-width:640px){
+  .cardhead{flex-wrap:wrap;row-gap:var(--s-1)}
+  .cardhead .meta{flex-basis:100%;white-space:normal}
+  .tscroll .tbl.hist{min-width:0}
+  .tbl.hist thead th,.tbl.hist tbody td{padding:var(--s-2) 6px}
+  .tbl.users thead{display:none}
+  .tbl.users tbody tr{display:grid;grid-template-columns:1fr auto;align-items:center;padding:var(--s-3);border-bottom:1px solid var(--c-line)}
+  .tbl.users tbody td{border:0;padding:2px 0;background:transparent!important;text-align:start}
+  .tbl.users td.rl{text-align:end}
+  .tbl.users td.act{grid-column:1/-1;margin-top:var(--s-2)}
+  .tbl.users td.act .toolbar{justify-content:flex-start!important;gap:var(--s-2)}
+  .userchip{max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hero h1{font-size:1.2rem}
+  .toolbar select{flex:1}
+}

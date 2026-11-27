@@ -131,7 +131,7 @@ function pieTable(rows, total) {
   const tb = h('tbody');
   rows.forEach((r) => {
     if (counts) tb.append(h('tr', {},
-      h('td', { class: 'raw' }, r.raw || r.label),
+      h('td', { class: 'raw hide-sm' }, r.raw || r.label),
       h('td', { class: 'mean' }, r.label),
       h('td', { class: 'num' }, fmt(r.meters ?? 0)),
       h('td', { class: 'num' }, fmt(r.shipments ?? r.value)),
@@ -140,9 +140,9 @@ function pieTable(rows, total) {
   });
   if (counts) {
     const tm = rows.reduce((a, r) => ({ meters: a.meters + (r.meters || 0), shipments: a.shipments + (r.shipments || 0) }), { meters: 0, shipments: 0 });
-    tb.append(h('tr', { class: 'total' }, h('td', { colspan: 2 }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.meters)), h('td', { class: 'num' }, fmt(tm.shipments)), h('td', { class: 'num' }, '100.0%')));
+    tb.append(h('tr', { class: 'total' }, h('td', { class: 'hide-sm' }), h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.meters)), h('td', { class: 'num' }, fmt(tm.shipments)), h('td', { class: 'num' }, '100.0%')));
   }
-  return h('div', { class: 'tscroll' }, h('table', { class: 'tbl' }, h('thead', {}, h('tr', {}, th.map((x) => h('th', {}, x)))), tb));
+  return h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: counts && i === 0 ? 'hide-sm' : '' }, x)))), tb));
 }
 function miniTable(t) {
   if (!t || !t.shipments) return null;
@@ -321,10 +321,10 @@ async function viewUsers() {
     catch (e) { err.textContent = e.message; }
   };
   const rows = users.map((u) => h('tr', {},
-    h('td', { class: 'mean' }, u.name || u.email),
-    h('td', { class: 'mean' }, /@users\.local$/.test(u.email) ? '—' : u.email),
-    h('td', {}, u.role === 'admin' ? 'أدمن' : 'مشاهد'),
-    h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
+    h('td', { class: 'mean nm' }, u.name || u.email),
+    h('td', { class: 'mean hide-sm' }, /@users\.local$/.test(u.email) ? '—' : u.email),
+    h('td', { class: 'rl' }, h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : 'soft') }, u.role === 'admin' ? 'أدمن' : 'مشاهد')),
+    h('td', { class: 'act' }, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
       h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
       h('button', { class: 'btn sm', onclick: async () => { const p = prompt('باسورد جديد (8 حروف على الأقل)'); if (p) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { password: p } }); alert('اتغير'); } catch (e) { alert(e.message); } } } }, 'تغيير الباسورد'),
       h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { role: u.role === 'admin' ? 'viewer' : 'admin' } }); render(); } catch (e) { alert(e.message); } } }, u.role === 'admin' ? 'خليه مشاهد' : 'خليه أدمن'),
@@ -343,7 +343,7 @@ async function viewUsers() {
     h('div', { class: 'card', style: 'margin-top:16px' },
       h('div', { class: 'cardhead' }, h('h3', {}, 'المستخدمين')),
       h('div', { class: 'cardbody', style: 'padding:0' },
-        h('table', { class: 'tbl' },
+        h('table', { class: 'tbl users' },
           h('thead', {}, h('tr', {}, ['الاسم', 'الإيميل', 'الصلاحية', 'إجراءات'].map((x) => h('th', {}, x)))),
           h('tbody', {}, rows)))));
 }
