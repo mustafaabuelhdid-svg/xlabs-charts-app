@@ -38,7 +38,7 @@ const pwMatches = (typed, stored) => { const c = [...new Set([typed, normDigits(
 const envVal = (k) => String(process.env[k] || '').trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
 function bootstrap() {
   // The admin is synced from env on EVERY boot: create if missing, otherwise fix name/role/password so the env always wins.
-  const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = normDigits(envVal('ADMIN_PASSWORD')); const aname = (envVal('ADMIN_NAME') || 'Admin').slice(0, 80);
+  const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = normDigits(envVal('ADMIN_PASSWORD')); const aname = (envVal('ADMIN_NAME') || 'مصطفى').slice(0, 80);
   if (email && pw.length >= 8) {
     const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
     if (!u) { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,0)').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
