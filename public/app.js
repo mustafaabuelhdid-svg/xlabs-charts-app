@@ -33,7 +33,8 @@ async function api(path, opts = {}) {
 const raf = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn));
 
 /* ---------- brand ---------- */
-function logo() { return [h('img', { src: '/logo.png', alt: 'XLabs Technology', class: 'logo-img lt' }), h('img', { src: '/logo-dark.png', alt: '', 'aria-hidden': 'true', class: 'logo-img dk' })]; }
+function logoSrc() { return document.documentElement.dataset.theme === 'dark' ? '/logo-dark.png' : '/logo.png'; }
+function logo() { return h('img', { src: logoSrc(), alt: 'XLabs Technology', class: 'logo-img' }); }
 function toast(msg) { const t = h('div', { class: 'toast', role: 'status' }, h('span', { class: 'tick' }, '✓'), msg); document.body.append(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 260); }, 1900); }
 function skeleton() { return h('div', { class: 'skel-wrap' }, h('div', { class: 'skel skel-title' }), h('div', { class: 'skel skel-sub' }), h('div', { class: 'grid' }, [0, 1, 2, 3].map(() => h('div', { class: 'card w-quarter skel-card' }, h('div', { class: 'skel skel-line' }), h('div', { class: 'skel skel-num' }))), h('div', { class: 'card w-full skel-card' }, h('div', { class: 'skel skel-block' })))); }
 
@@ -48,14 +49,31 @@ function countUp(el, target, suffix) {
   };
   requestAnimationFrame(step);
 }
-function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); return el; }
+const BAD_UP = new Set(['problemShipments', 'problemMeters', 'problemPct', 'naShipments', 'naMeters', 'problemAmount']);
+function deltaEl(c) {
+  if (c.prevValue == null || c.value == null) return null;
+  const v = Number(c.value), p = Number(c.prevValue), isPct = c.suffix === '%';
+  let txt, dirn = v > p ? 1 : v < p ? -1 : 0;
+  if (isPct) txt = Math.abs(v - p).toFixed(1) + ' pt';
+  else if (p === 0) { if (v === 0) dirn = 0; txt = v === 0 ? '0%' : 'new'; }
+  else txt = Math.abs((v - p) / p * 100).toFixed(1) + '%';
+  if (dirn === 0) txt = isPct ? '0.0 pt' : '0%';
+  const bad = BAD_UP.has(c.config.metric), tone = dirn === 0 ? 'flat' : (dirn > 0) === bad ? 'bad' : (bad ? 'good' : 'flat');
+  return h('div', { class: 'delta ' + tone, title: `${fmt(p)}${c.suffix || ''} ← ${c.prevDate}` },
+    h('span', { class: 'dv', dir: 'ltr' }, (dirn > 0 ? '▲ ' : dirn < 0 ? '▼ ' : '▬ ') + txt), h('span', { class: 'dl' }, 'عن ', h('bdi', { dir: 'ltr' }, c.prevDate.slice(5))));
+}
+function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); return h('div', {}, el, deltaEl(c)); }
 
+function bdrill(code, v) {
+  const open = () => openDrill({ label: code, raw: code, building: true, shipments: v });
+  return { class: 'row click', tabindex: '0', role: 'button', title: 'اضغط لعرض شحنات العمارة', onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } };
+}
 function chartHBar(c) {
   const max = Math.max(1, ...c.values), total = c.values.reduce((a, b) => a + b, 0) || 1;
   const wrap = h('div', { class: 'hb' });
   c.labels.forEach((l, i) => {
     const fill = h('div', { class: 'fill' });
-    wrap.append(h('div', { class: 'row' },
+    wrap.append(h('div', c.config.source === 'buildings' ? bdrill(l, c.values[i]) : { class: 'row' },
       h('div', { class: 'line' }, h('span', {}, l), h('span', { class: 'v' }, `${fmt(c.values[i])} · ${pct(c.values[i] / total)}`)),
       h('div', { class: 'track' }, fill)));
     raf(() => { fill.style.width = Math.max(1.5, c.values[i] / max * 100) + '%'; fill.style.transitionDelay = i * 60 + 'ms'; });
@@ -139,32 +157,67 @@ function drill(r) {
   const open = () => openDrill(r);
   return { class: 'click', tabindex: '0', role: 'button', title: 'اضغط لعرض التفاصيل', onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } };
 }
-function closeDrill() { const m = document.getElementById('drill'); if (m) { m.removeAttribute('id'); m.classList.add('out'); document.body.classList.remove('noscroll'); setTimeout(() => m.remove(), reduced ? 0 : 180); if (m._back) m._back.focus?.(); } }
+function closeDrill() { const m = document.getElementById('drill'); if (m) { m.removeAttribute('id'); m.classList.add('out'); document.body.classList.remove('noscroll'); if (m._key) document.removeEventListener('keydown', m._key); setTimeout(() => m.remove(), reduced ? 0 : 180); if (m._back) m._back.focus?.(); } }
+const FOCUSABLE = 'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
 async function openDrill(r) {
   closeDrill();
   const body = h('div', { class: 'modal-body' }, h('div', { class: 'skel-rows' }, [0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'skel skel-row' }))));
   const sub = h('div', { class: 'sub' }, '');
   const exp = h('a', { class: 'btn primary sm pop', href: '#', style: 'display:none', onclick: () => toast('بيتحمّل الملف') }, 'تصدير CSV');
   const back = document.activeElement;
-  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': r.label },
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': r.label, tabindex: '-1' },
     h('div', { class: 'modal-head' }, h('div', {}, h('h2', {}, r.label), sub), h('div', { class: 'modal-actions' }, exp, h('button', { class: 'btn ghost icon', 'aria-label': 'إغلاق', onclick: closeDrill }, '✕'))), body);
   const m = h('div', { id: 'drill', class: 'overlay', onclick: (e) => { if (e.target === m) closeDrill(); } }, box); m._back = back;
-  document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { closeDrill(); document.removeEventListener('keydown', esc); } });
-  document.body.append(m); document.body.classList.add('noscroll');
+  m._key = (e) => {
+    if (e.key === 'Escape') { closeDrill(); return; }
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+    if (!f.length) { e.preventDefault(); box.focus(); return; }
+    const first = f[0], last = f[f.length - 1], act = document.activeElement;
+    if (e.shiftKey && (act === first || act === box || !box.contains(act))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && (act === last || !box.contains(act))) { e.preventDefault(); first.focus(); }
+  };
+  document.addEventListener('keydown', m._key);
+  document.body.append(m); document.body.classList.add('noscroll'); box.focus({ preventScroll: true });
   try {
-    const all = r.raw === '*';
-    const q = `date=${encodeURIComponent(state.date)}&problem=${encodeURIComponent(r.raw)}`;
+    const all = r.raw === '*', bld = !!r.building;
+    const q = bld ? `date=${encodeURIComponent(state.date)}&building=${encodeURIComponent(r.raw)}` : `date=${encodeURIComponent(state.date)}&problem=${encodeURIComponent(r.raw)}`;
     const d = await api('/api/problem-rows?' + q);
     body.textContent = '';
     if (!d.available) { body.append(h('p', { class: 'muted' }, 'تفاصيل اليوم ده لسه مش متاحة.')); return; }
     sub.textContent = `${fmt(d.count)} شحنة · ${fmt(d.meters)} عداد · تقرير ${state.date}`;
     exp.href = '/api/problem-rows?format=csv&' + q; exp.style.display = '';
     if (all) { if (d.count < Number(r.shipments)) body.append(h('p', { class: 'note' }, `الجدول فيه ${fmt(d.count)} شحنة من ${fmt(r.shipments)}، باقي التفاصيل لسه مش متاحة.`)); }
-    else if (Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
-    const th = ['رقم الشحنة', 'المبلغ', 'رقم العداد', 'الوحدة', 'المشكلة', 'تاريخ الشحنة'];
-    body.append(h('div', { class: 'tscroll modal-scroll' }, h('table', { class: 'tbl drill' },
-      h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: i >= 4 ? 'hide-sm' : '' }, x)))),
-      h('tbody', {}, d.rows.map((x) => h('tr', {}, h('td', { class: 'raw' }, x.id || '-'), h('td', { class: 'num' }, x.amount == null ? '-' : fmt(x.amount)), h('td', { class: 'raw' }, x.serial || '-'), h('td', { class: 'raw' }, x.unit || '-'), h('td', { class: 'mean hide-sm' }, all ? (PLABEL[x.problem] || 'بدون حالة') : r.label), h('td', { class: 'raw hide-sm' }, x.sdate || '-')))))));
+    else if (!bld && Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
+    const mixed = all || bld;
+    const rows = d.rows.map((x) => { const p = mixed ? (PLABEL[x.problem] || 'بدون حالة') : r.label; return Object.assign({ _p: p, _s: [x.id, x.serial, x.unit, p, x.sdate, x.amount].join(' ').toLowerCase() }, x); });
+    const cols = [['id', 'رقم الشحنة', ''], ['amount', 'المبلغ', ''], ['serial', 'رقم العداد', ''], ['unit', 'الوحدة', ''], ['_p', 'المشكلة', 'hide-sm'], ['sdate', 'تاريخ الشحنة', 'hide-sm']];
+    let term = '', sk = null, sd = 1, shown = 100, first = true;
+    const cnt = h('span', { class: 'cnt' }, '');
+    const tb = h('tbody', {});
+    const more = h('button', { class: 'btn more', type: 'button' }, '');
+    const ths = cols.map(([k, label, cls]) => {
+      const t = h('th', { class: (cls + ' sortable').trim(), tabindex: '0', role: 'columnheader', 'aria-sort': 'none', onclick: () => sortBy(k), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sortBy(k); } } }, label, h('i', { class: 'arr' }));
+      t._k = k; return t;
+    });
+    const cmp = (a, b) => { const x = a[sk], y = b[sk]; if (sk === 'amount') return ((x ?? -1) - (y ?? -1)) * sd; return String(x ?? '').localeCompare(String(y ?? ''), 'en', { numeric: true }) * sd; };
+    const sortBy = (k) => { if (sk === k) sd = -sd; else { sk = k; sd = 1; } shown = 100; draw(); };
+    const draw = () => {
+      let list = term ? rows.filter((x) => x._s.includes(term)) : rows;
+      if (sk) list = list.slice().sort(cmp);
+      ths.forEach((t) => { const on = t._k === sk; t.setAttribute('aria-sort', on ? (sd > 0 ? 'ascending' : 'descending') : 'none'); t.querySelector('.arr').textContent = on ? (sd > 0 ? '▲' : '▼') : ''; });
+      tb.replaceChildren(...list.slice(0, shown).map((x) => h('tr', {}, h('td', { class: 'raw' }, x.id || '-'), h('td', { class: 'num' }, x.amount == null ? '-' : fmt(x.amount)), h('td', { class: 'raw' }, x.serial || '-'), h('td', { class: 'raw' }, x.unit || '-'), h('td', { class: 'mean hide-sm' }, x._p), h('td', { class: 'raw hide-sm' }, x.sdate || '-'))));
+      if (!list.length) tb.append(h('tr', { class: 'empty' }, h('td', { colspan: 6 }, 'مفيش نتايج')));
+      if (!first) tb.classList.add('still'); first = false;
+      cnt.textContent = term ? `${fmt(list.length)} نتيجة من ${fmt(rows.length)}` : `${fmt(rows.length)} شحنة`;
+      const left = list.length - shown;
+      more.style.display = left > 0 ? '' : 'none'; more.textContent = `عرض ${fmt(Math.min(100, left))} كمان (باقي ${fmt(left)})`;
+    };
+    more.onclick = () => { shown += 100; draw(); };
+    let timer; const search = h('input', { type: 'search', class: 'dsearch', placeholder: 'ابحث: رقم شحنة، عداد، وحدة...', 'aria-label': 'بحث', autocomplete: 'off', oninput: (e) => { clearTimeout(timer); timer = setTimeout(() => { term = e.target.value.trim().toLowerCase(); shown = 100; draw(); }, 120); } });
+    body.append(h('div', { class: 'dtools' }, search, cnt));
+    body.append(h('div', { class: 'tscroll modal-scroll' }, h('table', { class: 'tbl drill' }, h('thead', {}, h('tr', {}, ths)), tb)), h('div', { class: 'morewrap' }, more));
+    draw();
   } catch (e) { body.textContent = ''; body.append(h('p', { class: 'note' }, e.message === 'error' ? 'حصلت مشكلة في التحميل' : e.message)); }
 }
 function pieTable(rows, total) {
@@ -246,14 +299,34 @@ function chartCard(c, i) {
   const boxed = out && !out.nodeType && (out.body || out.head);
   const body = boxed ? out.body : out;
   const extra = boxed ? out.head : null;
-  const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title), extra ? h('span', { class: 'meta' }, extra) : null);
+  const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title === 'شحنة النهاردة' ? ['شحنات يوم ', h('bdi', { dir: 'ltr' }, state.date)] : c.title), extra ? h('span', { class: 'meta' }, extra) : null);
   return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}${c.config.type === 'kpi' && !i ? ' hero-kpi' : ''}`, style: `--i:${Math.min(i || 0, 8)}` }, head, h('div', { class: 'cardbody' }, body));
+}
+
+/* ---------- trend: top 3 problem types across stored days ---------- */
+const TCOL = ['#0b43d8', '#16a3b8', '#e8890c'];
+function trendCard(t, i) {
+  const n = t.dates.length, W = 640, H = 240, P = { l: 44, r: 16, t: 14, b: 30 };
+  const max = Math.max(1, ...t.series.flatMap((s) => s.values)) * 1.12;
+  const x = (k) => P.l + (n === 1 ? (W - P.l - P.r) / 2 : k * (W - P.l - P.r) / (n - 1));
+  const y = (v) => P.t + (H - P.t - P.b) * (1 - v / max);
+  const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart trend', role: 'img', 'aria-label': 'trend' });
+  for (let g = 0; g <= 4; g++) { const v = max * g / 4; s.append(svg('line', { x1: P.l, x2: W - P.r, y1: y(v), y2: y(v), stroke: 'var(--c-grid)' })); s.append(Object.assign(svg('text', { x: P.l - 8, y: y(v) + 4, 'text-anchor': 'end' }), { textContent: fmt(Math.round(v)) })); }
+  const step = Math.ceil(n / 7);
+  t.dates.forEach((dt, k) => { if (k % step === 0 || k === n - 1) s.append(Object.assign(svg('text', { x: x(k), y: H - 8, 'text-anchor': 'middle' }), { textContent: dt.slice(5) })); });
+  t.series.forEach((se, j) => {
+    const col = TCOL[j % 3];
+    if (n > 1) { const p = svg('path', { d: se.values.map((v, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)},${y(v).toFixed(1)}`).join(' '), fill: 'none', stroke: col, 'stroke-width': 2.6, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', pathLength: 1, class: 'tline' }); p.style.setProperty('--j', j); s.append(p); }
+    se.values.forEach((v, k) => { const dot = svg('circle', { cx: x(k), cy: y(v), r: 4, fill: col, stroke: 'var(--c-surface)', 'stroke-width': 1.5 }); dot.append(Object.assign(svg('title'), { textContent: `${se.label} · ${t.dates[k]}: ${fmt(v)}` })); s.append(dot); });
+  });
+  const legend = h('div', { class: 'legend trendleg' }, t.series.map((se, j) => h('span', {}, h('i', { style: `background:${TCOL[j % 3]}` }), se.label, ' ', h('b', {}, `(${fmt(se.values[n - 1])})`))));
+  return h('div', { class: 'card w-full t-trend', style: `--i:${Math.min(i || 0, 8)}` }, h('div', { class: 'cardhead' }, h('h3', {}, 'اتجاه أكتر ٣ مشاكل عبر الأيام'), h('span', { class: 'meta' }, `${n} يوم · عدد الشحنات`)), h('div', { class: 'cardbody' }, s, legend, n < 2 ? h('p', { class: 'muted' }, 'الخط بيظهر لما يبقى فيه يومين أو أكتر.') : null));
 }
 
 /* ---------- views ---------- */
 const theme = {
   get: () => document.documentElement.dataset.theme || 'light',
-  set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
+  set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; document.querySelectorAll('.logo-img').forEach((i) => { i.src = logoSrc(); }); try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
 const state = { me: null, tab: 'dash', date: null };
@@ -331,16 +404,21 @@ async function render() {
 async function viewDash() {
   const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : ''));
   state.date = d.date;
-  const sel = h('select', { onchange: (e) => { state.date = e.target.value; render(); } },
+  (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
+  const di = d.dates.indexOf(d.date);
+  const go = (k) => { state.date = d.dates[k]; render(); };
+  const sel = h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { state.date = e.target.value; render(); } },
     d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x)));
+  const prevB = h('button', { class: 'btn sm', disabled: di <= 0, onclick: () => go(di - 1) }, 'السابق');
+  const nextB = h('button', { class: 'btn sm', disabled: di >= d.dates.length - 1, onclick: () => go(di + 1) }, 'التالي');
   const hero = h('div', { class: 'hero' },
     h('h1', {}, 'تحليل مشاكل العدادات والشحنات'),
-    h('div', { class: 'sub' }, `تقرير يوم ${d.date}`));
-  const toolbar = h('div', { class: 'toolbar' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), sel);
+    h('div', { class: 'sub' }, 'تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)));
+  const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
   const body = d.charts.length
     ? h('div', { class: 'grid' }, d.charts.map((c, i) => chartCard(c, i)))
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
-  return [hero, toolbar, body];
+  return [hero, toolbar, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
 async function viewHistory() {
@@ -403,4 +481,6 @@ async function viewUsers() {
           h('tbody', {}, rows)))));
 }
 
+(function () { let last = 0, tick = false; const mq = matchMedia('(max-width:640px)');
+  addEventListener('scroll', () => { if (tick) return; tick = true; requestAnimationFrame(() => { tick = false; const y = scrollY, b = document.querySelector('.topbar'); if (b) { if (!mq.matches || y < 60) b.classList.remove('hide'); else if (y > last + 6) b.classList.add('hide'); else if (y < last - 6) b.classList.remove('hide'); } last = y; }); }, { passive: true }); })();
 boot();

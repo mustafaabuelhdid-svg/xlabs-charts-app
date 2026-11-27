@@ -60,8 +60,7 @@ function bootstrap() {
     for (const f of fs.readdirSync(seedDir).filter((x) => x.endsWith('.json')).sort()) {
       try { const r = JSON.parse(fs.readFileSync(path.join(seedDir, f), 'utf8')); if (!have.has(r.date) && r.date >= cutoff()) { saveReport(r); imported++; console.log('Imported report', r.date); } } catch (e) { console.error('Bad seed file', f, e.message); }
     }
-    // A new day's report landed: log everyone out so the next login sees fresh data. (Not on the very first boot, when there are no sessions anyway.)
-    if (imported > 0) { const n = db.prepare('DELETE FROM sessions').run().changes; if (n) console.log('Sessions cleared after new report import:', n); }
+    // Sessions live in the database and survive new reports and redeploys (14-day expiry).
   }
   if (db.prepare('SELECT COUNT(*) c FROM charts').get().c === 0) {
     const add = (title, cfg) => db.prepare('INSERT INTO charts(title,config,position) VALUES(?,?,?)').run(title, JSON.stringify(cfg), db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM charts').get().p);
@@ -187,7 +186,7 @@ function currentUser(req) {
 function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } }
 
 // ---------- routes ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
   if (p === '/healthz') return json(res, 200, { ok: true });
@@ -198,7 +197,7 @@ async function handle(req, res) {
       if (p === '/api/ingest' && method === 'POST') {
         const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const want = process.env.INGEST_TOKEN || '';
         if (!want || tok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(want))) return json(res, 401, { error: 'unauthorized' });
-        const body = await readBody(req); const isNew = !db.prepare('SELECT 1 FROM reports WHERE date=?').get(String(body.date || '')); saveReport(body); if (isNew) db.prepare('DELETE FROM sessions').run(); purgeOld(); return json(res, 200, { ok: true, date: body.date, newDay: isNew });
+        const body = await readBody(req); const isNew = !db.prepare('SELECT 1 FROM reports WHERE date=?').get(String(body.date || '')); saveReport(body); purgeOld(); return json(res, 200, { ok: true, date: body.date, newDay: isNew });
       }
       // machine ingest of per-shipment details (rows never go through Git): Bearer <key created by the admin in the panel>
       if (p === '/api/ingest-details' && method === 'POST') {
@@ -233,9 +232,19 @@ async function handle(req, res) {
       if (!user.pw_set) return json(res, 403, { error: 'لازم تغيّر الباسورد الأول', mustChange: true });
       if (p === '/api/dashboard' && method === 'GET') {
         const reports = allReports(); const dates = reports.map((r) => r.date); const date = url.searchParams.get('date') || dates[dates.length - 1];
-        const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => resolveChart(r, reports, date));
+        const di = dates.indexOf(date); const prevDate = di > 0 ? dates[di - 1] : null;
+        const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => {
+          const o = resolveChart(r, reports, date);
+          if (prevDate && o.config.source === 'totals') { o.prevValue = resolveChart(r, reports, prevDate).value; o.prevDate = prevDate; }
+          return o;
+        });
         const rep = reports.find((r) => r.date === date);
-        return json(res, 200, { date, dates, charts, types: rep ? rep.types : [] });
+        // trend: the 3 problem types with the most shipments across all stored days
+        const tot = new Map();
+        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A') continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
+        const top = [...tot.values()].sort((a, b) => b.sum - a.sum).slice(0, 3);
+        const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
+        return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
       if (p === '/api/report.csv' && method === 'GET') {
@@ -246,12 +255,14 @@ async function handle(req, res) {
       }
       if (p === '/api/problem-rows' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const pr = url.searchParams.get('problem') || '';
-        const all = pr === '*';
-        const rows = db.prepare(`SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=?${all ? '' : ' AND problem=?'} ORDER BY (serial IS NULL OR serial=''), serial, id`).all(...(all ? [d] : [d, pr]));
+        const all = pr === '*'; const bld = url.searchParams.get('building') || '';
+        let where = 'date=?'; const args = [d];
+        if (bld) { where += ' AND instr(unit,?)>0'; args.push('-' + bld + '-'); } else if (!all) { where += ' AND problem=?'; args.push(pr); }
+        const rows = db.prepare(`SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE ${where} ORDER BY (serial IS NULL OR serial=''), serial, id`).all(...args);
         const total = db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=?').get(d).c;
         if (url.searchParams.get('format') === 'csv') {
           const lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Problem', 'Date'], ...rows.map((r) => [r.id, r.amount, r.serial, r.unit, enProblem(r.problem), r.sdate])];
-          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${all ? 'all-shipments' : 'problem'}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${bld ? 'building-' + bld.replace(/[^A-Za-z0-9]/g, '') : all ? 'all-shipments' : 'problem'}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         return json(res, 200, { date: d, problem: pr, count: rows.length, meters: new Set(rows.map((r) => r.serial).filter(Boolean)).size, available: total > 0, rows });
@@ -296,7 +307,7 @@ async function handle(req, res) {
   // static
   const file = p === '/' ? '/index.html' : p; const full = path.join(__dirname, 'public', path.normalize(file).replace(/^(\.\.[\/\\])+/, ''));
   if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); return res.end('not found'); }
-  const hdr = { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Cache-Control': path.extname(full) === '.png' ? 'public, max-age=86400' : 'no-cache, must-revalidate' };
+  const hdr = { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Cache-Control': path.extname(full) === '.woff2' ? 'public, max-age=2592000, immutable' : path.extname(full) === '.png' ? 'public, max-age=86400' : 'no-cache, must-revalidate' };
   if (path.basename(full) === 'index.html') { // cache-bust app assets by build time so a stale app.js can never meet a newer server
     const v = BUILD; res.writeHead(200, hdr); return res.end(fs.readFileSync(full, 'utf8').replace(/(\/(?:app|theme)\.(?:js|css))"/g, '$1?v=' + v + '"'));
   }
