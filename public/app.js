@@ -255,7 +255,7 @@ const theme = {
   get: () => document.documentElement.dataset.theme || 'light',
   set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
-const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'الوضع الداكن / الفاتح', 'aria-label': 'تبديل الوضع', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
+const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
 const state = { me: null, tab: 'dash', date: null };
 
 async function boot() {
@@ -302,15 +302,15 @@ function renderForceChange() {
 }
 
 function shell(content) {
-  const tabs = [['dash', 'اللوحة'], ['history', 'السجل']];
-  if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']);
+  const tabs = [['dash', 'Dashboard'], ['history', 'History']];
+  if (state.me.role === 'admin') tabs.push(['users', 'Users']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
       h('nav', { class: 'nav' }, tabs.map(([k, l]) => h('button', { class: 'btn' + (state.tab === k ? ' on' : ''), onclick: () => { state.tabAnim = true; state.tab = k; render(); } }, l))),
       themeBtn(),
-      h('div', { class: 'userchip' }, state.me.name || state.me.email),
-      h('button', { class: 'btn ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'خروج')),
+      h('div', { class: 'userchip' }, h('bdi', {}, state.me.name || state.me.email)),
+      h('button', { class: 'btn ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'Sign out')),
     h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content)];
 }
 

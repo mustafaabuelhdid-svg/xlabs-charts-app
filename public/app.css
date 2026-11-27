@@ -380,3 +380,7 @@ form.login .brand{margin-bottom:var(--s-3)}
 @keyframes toastOut{to{opacity:0;transform:translate(-50%,12px)}}
 @keyframes tabIn{from{opacity:0;transform:translateX(-26px)}to{opacity:1;transform:none}}
 @keyframes leave{to{opacity:0;transform:translateY(-14px) scale(.97)}}
+
+/* top bar only: English, left-to-right (logo left, items right); the page below stays RTL */
+.topbar{direction:ltr}
+.topbar .nav,.topbar .userchip{direction:ltr}
