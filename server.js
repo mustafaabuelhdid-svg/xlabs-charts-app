@@ -415,13 +415,15 @@ async function handle(req, res) {
         const isSucc = (x) => man.get(x.serial) === 1 || ing.has(x.serial); let list;
         if (scope === 'success') { list = rows.filter(isSucc); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
         else { const rest = rows.filter((x) => man.get(x.serial) !== 1); list = scope === 'total' ? rest : scope === 'problem' ? rest.filter((x) => !isNA(x)) : rest.filter(isNA); }
-        let head, lines;
-        if (unit === 'meters') { const mm = new Map(); for (const x of list) { if (!x.serial) continue; const e = mm.get(x.serial) || { serial: x.serial, unit: x.unit || '', n: 0, amt: 0, pr: new Map() }; e.n++; e.amt += Number(x.amount) || 0; const k = isNA(x) ? 'بدون حالة' : canonProblem(x.problem); e.pr.set(k, (e.pr.get(k) || 0) + 1); mm.set(x.serial, e); }
-          head = ['Meter Serial Number', 'Customer Units', 'Shipments', 'Amount', 'Problem' + (scope === 'success' ? '' : ''), ...(scope === 'success' ? ['Solved by'] : [])];
-          lines = [...mm.values()].sort((a, b) => b.n - a.n || a.serial.localeCompare(b.serial)).map((e) => { const top = [...e.pr.entries()].sort((a, b) => b[1] - a[1])[0][0]; return [e.serial, e.unit, e.n, e.amt, top, ...(scope === 'success' ? [[...new Set(list.filter((x) => x.serial === e.serial).map(reasonOf))].join(' + ')] : [])]; }); }
-        else { head = ['Shipment ID', 'Meter Serial Number', 'Customer Units', 'Problem', 'Amount', ...(scope === 'success' ? ['Solved by'] : [])];
-          lines = list.slice().sort((a, b) => String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => [x.id || '', x.serial || '', x.unit || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, ...(scope === 'success' ? [reasonOf(x)] : [])]); }
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-${unit}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+        // ONE sheet: every meter with all of its shipments and every field (meter columns repeat on each shipment row)
+        const sst = new Map(live ? db.prepare('SELECT id, state, note, extra FROM shipment_status WHERE date=?').all(d).map((x) => [String(x.id), x]) : []);
+        const SL = { progress: 'لسه جاري العمل', field: 'لم يتم حلها', success: 'تم الحل' };
+        const mm = new Map(); for (const x of list) { const k = x.serial || ''; const e = mm.get(k) || { n: 0, amt: 0 }; e.n++; e.amt += Number(x.amount) || 0; mm.set(k, e); }
+        const grp = (x) => (isSucc(x) ? 'Success Water' : isNA(x) ? 'In Progress' : 'Field Water');
+        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details'];
+        const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
+          return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '']; });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-shipments-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + [head, ...lines].map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
       if (p === '/api/building-lookup' && method === 'GET') {
