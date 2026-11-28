@@ -459,3 +459,13 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 @keyframes pieSpin{from{transform:rotate(-300deg) scale(.15)}to{transform:none}}
 @keyframes sliceBurst{0%{opacity:0;transform:translate(0,0) scale(.3)}35%{opacity:1}65%{transform:translate(var(--dx),var(--dy)) scale(1.06)}100%{transform:none}}
 @keyframes pieRing{0%{opacity:.75;transform:scale(.2)}100%{opacity:0;transform:scale(1.28)}}
+
+.toast-undo{margin-inline-start:10px;background:rgba(255,255,255,.16);color:#fff;border:0;border-radius:var(--r-pill);padding:4px 12px;font:inherit;font-weight:700;cursor:pointer}
+.rd-ov{position:fixed;inset:0;z-index:90;background:rgba(6,20,45,.45);display:grid;place-items:center;padding:var(--s-4)}
+.rd-box{width:min(420px,100%);padding:var(--s-5);animation:rdIn .22s var(--ease)}
+.rd-sub{margin:0 0 var(--s-3);color:var(--c-muted,#5b6b86)}
+.rd-field{display:flex;flex-direction:column;gap:var(--s-2);margin-bottom:var(--s-4)}
+.rd-field select,.rd-field input{width:100%}
+.rd-actions{display:flex;gap:var(--s-2);justify-content:flex-end}
+@keyframes rdIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.rd-box{animation:none}}

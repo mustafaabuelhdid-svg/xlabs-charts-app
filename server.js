@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, c
 
 try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN reason TEXT'); } catch {}
+try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
+try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
@@ -208,18 +211,27 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 // ---------- problem meters (unique per meter) and technician visits ----------
 const NOSTATUS = "(problem IS NULL OR problem='' OR problem='N-A' OR problem='بدون حالة')";
 function latestShipDate() { const r = db.prepare('SELECT MAX(date) d FROM shipments').get(); return r && r.d; }
+const manualSet = (resolvedOnly) => new Set(db.prepare('SELECT serial FROM visits WHERE manual=1' + (resolvedOnly ? ' AND resolved=1' : '')).all().map((x) => x.serial));
+const DEFAULT_REASONS = ['فني ميداني', 'حل عن بعد', 'إعادة تشغيل العداد', 'استبدال العداد', 'تغيير الشريحة', 'تم الحل من العميل'];
+function pendingMeters(date) {
+  // "In progress" group: meters whose shipments have no status yet, one row per meter, minus the ones already given a manual result.
+  const man = manualSet(); const by = new Map();
+  for (const x of db.prepare(`SELECT serial, unit, COUNT(*) n FROM shipments WHERE date=? AND serial<>'' AND ${NOSTATUS} GROUP BY serial, unit`).all(date)) { if (man.has(x.serial)) continue; const e = by.get(x.serial) || { serial: x.serial, unit: x.unit || '', shipments: 0, problem: 'N-A' }; e.shipments += x.n; by.set(x.serial, e); }
+  return [...by.values()].sort((a, b) => b.shipments - a.shipments || String(a.serial).localeCompare(String(b.serial)));
+}
 function problemMeters(date) {
   // One row per meter (no duplicates). A meter with several problem types shows its most frequent one.
   const rows = db.prepare(`SELECT serial, unit, problem, COUNT(*) n FROM shipments WHERE date=? AND serial<>'' AND NOT ${NOSTATUS} GROUP BY serial, problem`).all(date);
-  const by = new Map();
-  for (const x of rows) { const e = by.get(x.serial) || { serial: x.serial, unit: x.unit, shipments: 0, problem: x.problem, top: 0 }; e.shipments += x.n; if (x.n > e.top) { e.top = x.n; e.problem = canonProblem(x.problem); e.unit = x.unit || e.unit; } by.set(x.serial, e); }
+  const by = new Map(); const man = manualSet(true);
+  for (const x of db.prepare(`SELECT serial, unit, COUNT(*) n FROM shipments WHERE date=? AND serial IN (SELECT serial FROM visits WHERE manual=1 AND resolved=0) AND ${NOSTATUS} GROUP BY serial, unit`).all(date)) by.set(x.serial, { serial: x.serial, unit: x.unit, shipments: x.n, problem: 'manual-unresolved', top: 99999 });
+  for (const x of rows) { if (man.has(x.serial)) continue; const e = by.get(x.serial) || { serial: x.serial, unit: x.unit, shipments: 0, problem: x.problem, top: 0 }; e.shipments += x.n; if (x.n > e.top) { e.top = x.n; e.problem = canonProblem(x.problem); e.unit = x.unit || e.unit; } by.set(x.serial, e); }
   return [...by.values()].map(({ top, ...e }) => e).sort((a, b) => b.shipments - a.shipments || String(a.serial).localeCompare(String(b.serial)));
 }
 function visitsList() {
   const d = latestShipDate(); const live = new Map();
   if (d) for (const m of db.prepare(`SELECT serial, COUNT(*) n, MAX(problem) pr, MAX(unit) unit FROM shipments WHERE date=? AND serial<>'' GROUP BY serial`).all(d)) live.set(m.serial, m);
   return db.prepare('SELECT * FROM visits ORDER BY visited DESC, serial').all().map((v) => { const l = live.get(v.serial); const pr = canonProblem(v.problem || (l && !/^(N-A|بدون حالة)?$/.test(l.pr || '') ? l.pr : '')) || '';
-    return { serial: v.serial, unit: (l && l.unit) || '', problem: pr, shipments: l ? l.n : (v.shipments || 0), resolved: v.resolved === null ? null : !!v.resolved, visited: v.visited || '', note: v.note || '', reason: v.reason || v.note || '' }; });
+    return { serial: v.serial, unit: (l && l.unit) || '', problem: pr, shipments: l ? l.n : (v.shipments || 0), resolved: v.resolved === null ? null : !!v.resolved, visited: v.visited || '', note: v.note || '', reason: v.reason || v.note || '', manual: !!v.manual }; });
 }
 function ingestVisits(rows) {
   const d = latestShipDate(); const up = db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,note,reason,updated) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET reason=COALESCE(NULLIF(excluded.reason,''),reason),  resolved=excluded.resolved, visited=COALESCE(excluded.visited,visited), problem=COALESCE(NULLIF(excluded.problem,''),problem), shipments=COALESCE(excluded.shipments,shipments), note=COALESCE(excluded.note,note), updated=CURRENT_TIMESTAMP");
@@ -229,6 +241,50 @@ function ingestVisits(rows) {
       up.run(serial, x.resolved === true || x.resolved === 1 || x.resolved === '1' || x.resolved === 'resolved' ? 1 : x.resolved === false || x.resolved === 0 || x.resolved === '0' || x.resolved === 'unresolved' ? 0 : null, /^\d{4}-\d{2}-\d{2}/.test(String(x.visited || '')) ? String(x.visited).slice(0, 10) : null, String(x.status || x.problem || ''), Number.isFinite(+x.shipments) && x.shipments !== '' && x.shipments != null ? +x.shipments : (cnt || null), x.note ? String(x.note).slice(0, 300) : null, x.reason ? String(x.reason).slice(0, 200) : null); n++; }
     db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
   return n;
+}
+function adjustRep(rep) {
+  // Manual results (set in the dashboard) move meters between groups. Only for the day that has shipment details.
+  const d = latestShipDate(); if (!rep || rep.date !== d || !rep.totals) return rep;
+  const man = db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all(); if (!man.length) return rep;
+  const r = JSON.parse(JSON.stringify(rep)); const t = r.totals; const q = db.prepare('SELECT amount, unit, problem FROM shipments WHERE date=? AND serial=?');
+  const typeOf = (k) => r.types.find((x) => x.raw === k || x.key === k);
+  const bump = (k, label, dm, ds) => { let e = typeOf(k); if (!e) { if (dm < 0 || ds < 0) return; e = { key: k, raw: k, label, meters: 0, shipments: 0 }; r.types.push(e); } e.meters += dm; e.shipments += ds; };
+  for (const m of man) {
+    const rows = q.all(d, m.serial); if (!rows.length) continue;
+    const isNA = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const na = rows.filter(isNA), pr = rows.filter((x) => !isNA(x));
+    const amt = (a) => a.reduce((s2, x) => s2 + (Number(x.amount) || 0), 0);
+    if (m.resolved === 1) {
+      t.shipments -= rows.length; t.meters -= 1; t.amount -= amt(rows);
+      if (pr.length) { t.problemShipments -= pr.length; t.problemMeters -= 1; t.problemAmount -= amt(pr); }
+      if (na.length) { t.naShipments -= na.length; t.naMeters -= 1; }
+      const seen = new Set(); for (const x of rows) { const k = isNA(x) ? 'N-A' : canonProblem(x.problem); const e = typeOf(k); if (e) { e.shipments -= 1; if (!seen.has(k)) { e.meters -= 1; seen.add(k); } } }
+      const bc = new Map(); for (const x of rows) { const c = (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1]; if (c) { const e = bc.get(c) || { n: 0, p: 0 }; e.n++; if (!isNA(x)) e.p++; bc.set(c, e); } }
+      for (const [c, v] of bc) { const b = r.buildings.find((x) => x.code === c); if (b) { b.shipments -= v.n; b.problem -= v.p; b.meters -= 1; } }
+    } else if (na.length && !pr.length) {
+      // result "not resolved": the meter leaves "in progress" and becomes a field problem
+      t.naShipments -= na.length; t.naMeters -= 1; t.problemShipments += na.length; t.problemMeters += 1; t.problemAmount += amt(na);
+      bump('N-A', '', -1, -na.length); bump('manual-unresolved', 'لم يتم الحل (محدد يدويًا)', 1, na.length);
+      const bc = new Map(); for (const x of na) { const c = (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1]; if (c) bc.set(c, (bc.get(c) || 0) + 1); }
+      for (const [c, n] of bc) { const b = r.buildings.find((x) => x.code === c); if (b) b.problem += n; }
+    }
+  }
+  r.types = r.types.filter((x) => x.shipments > 0 || x.meters > 0).sort((a, b) => b.shipments - a.shipments);
+  t.problemPct = t.shipments ? Math.round((t.problemShipments / t.shipments) * 1000) / 10 : 0;
+  return r;
+}
+function setManual(serial, resolved, reason, who, note) {
+  const d = latestShipDate(); const rows = d ? db.prepare('SELECT problem, COUNT(*) n FROM shipments WHERE date=? AND serial=? GROUP BY problem').all(d, serial) : [];
+  if (!rows.length) throw Object.assign(new Error('العداد ده مش في تقرير النهارده'), { code: 404 });
+  const cur = db.prepare('SELECT * FROM visits WHERE serial=?').get(serial); const n = rows.reduce((a, x) => a + x.n, 0);
+  const prev = cur && !cur.manual ? JSON.stringify({ resolved: cur.resolved, reason: cur.reason, visited: cur.visited }) : (cur ? cur.prev : null);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,reason,manual,prev,by_user,note,updated) VALUES(?,?,?,?,?,?,1,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET note=excluded.note, resolved=excluded.resolved, visited=excluded.visited, problem=excluded.problem, shipments=excluded.shipments, reason=excluded.reason, manual=1, prev=excluded.prev, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP")
+    .run(serial, resolved ? 1 : 0, today, canonProblem(rows.find((x) => x.problem && x.problem !== 'N-A')?.problem || '') || '', n, resolved ? String(reason || 'غير محدد').slice(0, 120) : null, prev, who || null, note ? String(note).slice(0, 300) : null);
+}
+function undoManual(serial) {
+  const cur = db.prepare('SELECT * FROM visits WHERE serial=? AND manual=1').get(serial); if (!cur) throw Object.assign(new Error('مفيش تعديل يدوي للعداد ده'), { code: 404 });
+  if (cur.prev) { const p = JSON.parse(cur.prev); db.prepare('UPDATE visits SET resolved=?, reason=?, visited=?, manual=0, prev=NULL, updated=CURRENT_TIMESTAMP WHERE serial=?').run(p.resolved, p.reason, p.visited, serial); }
+  else db.prepare('DELETE FROM visits WHERE serial=?').run(serial);
 }
 const ingestAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
 // ---------- routes ----------
@@ -284,7 +340,7 @@ async function handle(req, res) {
       }
       if (!user.pw_set) return json(res, 403, { error: 'لازم تغيّر الباسورد الأول', mustChange: true });
       if (p === '/api/dashboard' && method === 'GET') {
-        const reports = allReports(); const dates = reports.map((r) => r.date); const date = url.searchParams.get('date') || dates[dates.length - 1];
+        const reports = allReports().map(adjustRep); const dates = reports.map((r) => r.date); const date = url.searchParams.get('date') || dates[dates.length - 1];
         const di = dates.indexOf(date); const prevDate = di > 0 ? dates[di - 1] : null;
         const charts = db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => {
           const o = resolveChart(r, reports, date);
@@ -309,6 +365,22 @@ async function handle(req, res) {
         }
         return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
+      if (p === '/api/pending' && method === 'GET') { const d = latestShipDate() || ''; const rows = d ? pendingMeters(d) : []; return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows }); }
+      if (p === '/api/meter-lookup' && method === 'GET') {
+        const serial = normDigits(String(url.searchParams.get('serial') || '')).trim(); const d = latestShipDate(); if (!serial || !d) return json(res, 400, { error: 'اكتب رقم العداد' });
+        const rows = db.prepare('SELECT id,amount,unit,problem,sdate FROM shipments WHERE date=? AND serial=? ORDER BY id').all(d, serial);
+        if (!rows.length) return json(res, 404, { error: 'العداد ده مش موجود في تقرير ' + d });
+        const v = db.prepare('SELECT resolved, reason, note, manual FROM visits WHERE serial=?').get(serial);
+        const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة';
+        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => ({ id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' })) });
+      }
+      if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT reason, COUNT(*) c FROM visits WHERE reason IS NOT NULL AND reason<>'' GROUP BY reason ORDER BY c DESC").all().map((x) => x.reason); return json(res, 200, { reasons: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
+      if (p === '/api/visit-set' && method === 'POST') {
+        const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); if (!serial) return json(res, 400, { error: 'رقم العداد مطلوب' });
+        const resolved = b.resolved === true || b.resolved === 'resolved'; if (resolved && !String(b.reason || '').trim()) return json(res, 400, { error: 'اختار سبب الحل' });
+        try { setManual(serial, resolved, b.reason, user.email, b.note); } catch (e) { return json(res, e.code || 400, { error: e.message }); } return json(res, 200, { ok: true });
+      }
+      if (p === '/api/visit-undo' && method === 'POST') { const b = await readBody(req); try { undoManual(normDigits(String(b.serial || '')).trim()); } catch (e) { return json(res, e.code || 400, { error: e.message }); } return json(res, 200, { ok: true }); }
       if (p === '/api/visits' && method === 'GET') {
         const rows = visitsList();
         if (url.searchParams.get('format') === 'csv') {
