@@ -289,13 +289,14 @@ function chartPie(c) {
     const d = frac > 0.9995
       ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
       : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
-    const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i}` });
+    const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i};--dx:${(Math.cos((a0 + a1) / 2) * 22).toFixed(1)}px;--dy:${(Math.sin((a0 + a1) / 2) * 22).toFixed(1)}px` });
     p.append(Object.assign(svg('title'), { textContent: `${r.label}: ${fmt(r.value)} (${pct(frac)})` }));
     if (r.raw && r.raw !== 'N-A') { const dr = drill(r); p.setAttribute('class', 'click'); for (const [k, v] of Object.entries(dr)) if (k.startsWith('on')) p.addEventListener(k.slice(2), v); else if (k !== 'class') p.setAttribute(k, v); }
     g.append(p); slices.push(Object.assign({ frac, mid: (a0 + a1) / 2 }, r));
   });
   g.append(svg('circle', { cx: CX, cy: CY, r: R, fill: 'url(#pieSheen)', 'pointer-events': 'none' }));
   s.append(g);
+  if (!reduced) { s.append(svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring', fill: 'none' }), svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring r2', fill: 'none' })); }
   slices.forEach((x, i) => { x.i = i; }); slices.filter((x) => x.frac >= 0.2).forEach((x) => {
     const rr = R * .62, lx = CX + rr * Math.cos(x.mid), ly = CY + rr * Math.sin(x.mid);
     const lines = twoLines(x.label, 15); const lite = x.i >= 6;
@@ -361,8 +362,11 @@ function renderLogin() {
   const pw = h('input', { type: 'password', placeholder: 'الباسورد', autocomplete: 'current-password', required: true });
   const submit = async (e) => {
     e.preventDefault(); err.textContent = ''; const f = e.currentTarget;
-    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); if (!reduced) { f.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); } await boot(); }
-    catch (x) { err.textContent = x.message; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); }
+    const btn = f.querySelector('button[type=submit]'); const t0 = Date.now(); let orb = null;
+    if (!reduced) { f.classList.add('lgo-busy'); orb = h('div', { class: 'lgo-w', 'aria-hidden': 'true' }, h('div', { class: 'lgo-s' }, [['-63px', '0px', '-34px'], ['-21px', '-34px', '0px'], ['21px', '34px', '0px'], ['63px', '0px', '34px']].map(([rx, dx, dy]) => h('i', { style: `--rx:${rx};--dx:${dx};--dy:${dy}` }, '•')))); f.append(orb); }
+    btn.disabled = true; const bt = btn.textContent; btn.textContent = 'جاري الدخول…';
+    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); if (!reduced) { const w = 2900 - (Date.now() - t0); if (w > 0) await new Promise((r) => setTimeout(r, w)); } if (!reduced) { f.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); } await boot(); }
+    catch (x) { f.classList.remove('lgo-busy'); if (orb) orb.remove(); btn.disabled = false; btn.textContent = bt; err.textContent = x.message; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); }
   };
   state.entered = false;
   $app.replaceChildren(h('div', { class: 'loginwrap' }, h('div', { style: 'position:absolute;top:16px;inset-inline-end:16px' }, themeBtn()),
