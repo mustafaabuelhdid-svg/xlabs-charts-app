@@ -469,3 +469,10 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .rd-actions{display:flex;gap:var(--s-2);justify-content:flex-end}
 @keyframes rdIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.rd-box{animation:none}}
+
+.ship-edit td{vertical-align:middle}
+.ship-edit input[type=text]{width:100%;min-width:160px}
+.ship-cbcell{text-align:center;width:56px}
+.ship-cb{width:24px;height:24px;accent-color:#16a34a;cursor:pointer}
+.ship-edit tr.done td{background:rgba(34,197,94,.10)}
+.ship-saved{font-size:var(--fs-small);color:#16a34a;font-weight:700;white-space:nowrap}
