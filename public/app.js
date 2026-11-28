@@ -250,6 +250,14 @@ function summaryCard(t) {
       h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments), row('جاري العمل عليها', t.naMeters, t.naShipments))))));
 }
 function miniTable() { return null; }
+function completedPie(v) {
+  // Same pie (style, animation, legend) as the problems analysis, over the "solved by" breakdown.
+  const rs = ((v && v.reasons) || []).filter((r) => r.shipments > 0);
+  if (!rs.length) return null;
+  const c = { rows: rs.map((r) => ({ label: r.reason, value: r.shipments })), config: { type: 'pie', width: 'full' } };
+  const out = chartPie(c);
+  return h('div', { class: 'card w-full t-pie', style: '--i:5' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تحليل الشحنات المكتملة · تم الحل بواسطة'), h('span', { class: 'meta' }, 'عدد الشحنات')), h('div', { class: 'cardbody' }, out.body.lastChild));
+}
 function completedCard(v) {
   // Completed shipments: resolved technician visits grouped by resolution reason (placeholder: the visit "note" until the real reason source is defined).
   const rs = (v && v.reasons) || [];
@@ -432,7 +440,7 @@ async function viewDash() {
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   const dv = state.dview || 'problems';
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
-  if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, completedCard(vis))];
+  if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, completedCard(vis), completedPie(vis))];
   return [hero, toolbar, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
