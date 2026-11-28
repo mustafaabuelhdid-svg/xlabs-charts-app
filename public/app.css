@@ -482,3 +482,7 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .ship-edit select{min-width:190px}
 .ship-edit tbody tr.st-success td{background:rgba(34,197,94,.14)!important}
 .ship-edit tbody tr.st-field td{background:rgba(226,112,111,.14)!important}
+
+.ship-act{white-space:nowrap}
+.ship-msg{display:block;font-size:var(--fs-small);color:#c2410c;font-weight:600;margin-top:2px}
+.ship-msg.ok{color:#16a34a}

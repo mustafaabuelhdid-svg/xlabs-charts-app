@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
+const zlib = require('node:zlib');
 const BUILD = String(Math.max(...['server.js', 'public/app.js', 'public/app.css', 'public/theme.css', 'public/index.html'].map((f) => { try { return Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs / 1000); } catch { return 0; } })));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -26,6 +27,8 @@ try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN reason TEXT'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS shipment_status(date TEXT, id TEXT, status TEXT, done INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(date,id))');
 try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'"); } catch {}
+try { db.exec('ALTER TABLE shipment_status ADD COLUMN note TEXT'); } catch {}
+try { db.exec('ALTER TABLE shipment_status ADD COLUMN extra TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
@@ -33,7 +36,9 @@ try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0');
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
-const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
+const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body); const ae = String(res.req && res.req.headers['accept-encoding'] || '');
+  if (b.length > 1024 && /\bgzip\b/.test(ae)) { const z = zlib.gzipSync(b, { level: 5 }); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', ...headers }); return res.end(z); }
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
 const readBody = (req, max = 2_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
 const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((p) => p.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
@@ -214,6 +219,7 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const NOSTATUS = "(problem IS NULL OR problem='' OR problem='N-A' OR problem='بدون حالة')";
 function latestShipDate() { const r = db.prepare('SELECT MAX(date) d FROM shipments').get(); return r && r.d; }
 const manualSet = (resolvedOnly) => new Set(db.prepare('SELECT serial FROM visits WHERE manual=1' + (resolvedOnly ? ' AND resolved=1' : '')).all().map((x) => x.serial));
+const FIXED_REASONS = ['مشكلة توصيلات', 'مشكلة مودم', 'مشكلة تانية'];
 const DEFAULT_REASONS = ['فني ميداني', 'حل عن بعد', 'إعادة تشغيل العداد', 'استبدال العداد', 'تغيير الشريحة', 'تم الحل من العميل'];
 function pendingMeters(date) {
   // "In progress" group: meters whose shipments have no status yet, one row per meter, minus the ones already given a manual result.
@@ -291,6 +297,7 @@ function undoManual(serial) {
 const ingestAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
 // ---------- routes ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
+const STATIC = new Map();
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
   if (p === '/healthz') return json(res, 200, { ok: true });
@@ -374,26 +381,28 @@ async function handle(req, res) {
         if (!rows.length) return json(res, 404, { error: 'العداد ده مش موجود في تقرير ' + d });
         const v = db.prepare('SELECT resolved, reason, note, manual FROM visits WHERE serial=?').get(serial);
         const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة';
-        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT state FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { state: st ? st.state : 'progress', id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
+        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT state, note, extra FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { state: st ? st.state : '', note: st ? st.note || '' : '', extra: st ? st.extra || '' : '', id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
       }
       if (p === '/api/shipment-status' && method === 'POST') {
-        const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id || !['progress', 'field', 'success'].includes(state)) return json(res, 400, { error: 'رقم الشحنة والحالة مطلوبين' });
+        const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id) return json(res, 400, { error: 'رقم الشحنة مطلوب' });
+        if (!['progress', 'field', 'success'].includes(state)) return json(res, 400, { error: 'اختار حالة الشحنة الأول' });
+        const note = String(b.note || '').trim(); const extra = String(b.extra || '').trim().slice(0, 200);
+        if (!FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (note === FIXED_REASONS[2] && !extra) return json(res, 400, { error: 'اكتب المشكلة التانية' });
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
-        db.prepare("INSERT INTO shipment_status(date,id,state,by_user,updated) VALUES(?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(date,id) DO UPDATE SET state=excluded.state, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, user.email);
+        db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(date,id) DO UPDATE SET state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, note === FIXED_REASONS[2] ? extra : null, user.email);
         return json(res, 200, { ok: true });
       }
       if (p === '/api/meter-apply' && method === 'POST') {
-        // Move the meter by its shipments' states: all success -> Success Water; any still-problem -> Field Water; otherwise it stays In Progress.
-        const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate(); const note = String(b.note || '').trim();
-        const sh = d ? db.prepare("SELECT s.id, COALESCE(t.state,'progress') state FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial) : [];
+        // Only when ALL of the meter's shipments are resolved (each with its own note) does it move to Success Water. Otherwise it stays In Progress.
+        const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate();
+        const sh = d ? db.prepare("SELECT s.id, COALESCE(t.state,'progress') state, COALESCE(t.note,'') note FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial) : [];
         if (!sh.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
-        const all = sh.every((x) => x.state === 'success'), anyField = sh.some((x) => x.state === 'field'); let group = 'progress';
-        try { if (all) { if (!note) return json(res, 400, { error: 'اكتب ملاحظة الحل (تم الحل بواسطة)' }); setManual(serial, true, note, user.email, note); group = 'success'; }
-          else if (anyField) { setManual(serial, false, null, user.email, note); group = 'field'; }
-          else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) { undoManual(serial); } } catch (e) { return json(res, e.code || 400, { error: e.message }); }
-        return json(res, 200, { ok: true, group });
+        const all = sh.every((x) => x.state === 'success'); let group = 'progress';
+        try { if (all) { if (sh.some((x) => !x.note.trim())) return json(res, 400, { error: 'اكتب "تم الحل بواسطة" جنب كل شحنة' }); setManual(serial, true, [...new Set(sh.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'success'; }
+          else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) undoManual(serial); } catch (e) { return json(res, e.code || 400, { error: e.message }); }
+        return json(res, 200, { ok: true, group, resolved: sh.filter((x) => x.state === 'success').length, total: sh.length });
       }
-      if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT reason, COUNT(*) c FROM visits WHERE reason IS NOT NULL AND reason<>'' GROUP BY reason ORDER BY c DESC").all().map((x) => x.reason); return json(res, 200, { reasons: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
+      if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT r, SUM(c) c FROM (SELECT reason r, COUNT(*) c FROM visits WHERE manual=0 AND reason IS NOT NULL AND reason<>'' GROUP BY reason UNION ALL SELECT note r, COUNT(*) c FROM shipment_status WHERE note IS NOT NULL AND note<>'' GROUP BY note) GROUP BY r ORDER BY c DESC").all().map((x) => x.r); return json(res, 200, { reasons: FIXED_REASONS, legacy: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
       if (p === '/api/visit-set' && method === 'POST') {
         const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); if (!serial) return json(res, 400, { error: 'رقم العداد مطلوب' });
         const resolved = b.resolved === true || b.resolved === 'resolved'; if (resolved && !String(b.reason || '').trim()) return json(res, 400, { error: 'اختار سبب الحل' });
@@ -408,7 +417,12 @@ async function handle(req, res) {
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         const res_ = rows.filter((x) => x.resolved === true).length, un = rows.filter((x) => x.resolved === false).length;
-        const rs = new Map(); for (const x of rows.filter((x) => x.resolved === true)) { const k = x.reason || 'غير محدد'; const e = rs.get(k) || { reason: k, meters: 0, shipments: 0 }; e.meters++; e.shipments += x.shipments; rs.set(k, e); }
+        const rs = new Map(); const bump = (k, ser, n) => { const e = rs.get(k) || { reason: k, meters: 0, shipments: 0, _s: new Set() }; if (!e._s.has(ser)) { e._s.add(ser); e.meters++; } e.shipments += n; rs.set(k, e); };
+        const dd = latestShipDate();
+        for (const x of rows.filter((x) => x.resolved === true)) {
+          if (x.manual && dd) { for (const t of db.prepare("SELECT COALESCE(NULLIF(TRIM(t.note),''),'غير محدد') k, COUNT(*) n FROM shipments s JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=? AND t.state='success' GROUP BY k").all(dd, x.serial)) bump(t.k, x.serial, t.n); }
+          else bump(x.reason || 'غير محدد', x.serial, x.shipments); }
+        for (const e of rs.values()) delete e._s;
         return json(res, 200, { reasons: [...rs.values()].sort((a, b) => b.shipments - a.shipments), total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
       if (p === '/api/report.csv' && method === 'GET') {
@@ -471,12 +485,19 @@ async function handle(req, res) {
   // static
   const file = p === '/' ? '/index.html' : p; const full = path.join(__dirname, 'public', path.normalize(file).replace(/^(\.\.[\/\\])+/, ''));
   if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); return res.end('not found'); }
-  const hdr = { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Cache-Control': path.extname(full) === '.woff2' ? 'public, max-age=2592000, immutable' : path.extname(full) === '.png' ? 'public, max-age=86400' : 'no-cache, must-revalidate' };
-  if (path.basename(full) === 'index.html') { // cache-bust app assets by build time so a stale app.js can never meet a newer server
-    const v = BUILD; res.writeHead(200, hdr); return res.end(fs.readFileSync(full, 'utf8').replace(/(\/(?:app|theme)\.(?:js|css))"/g, '$1?v=' + v + '"'));
+  const ext = path.extname(full); const st = fs.statSync(full); let ent = STATIC.get(full);
+  if (!ent || ent.mtime !== st.mtimeMs) {
+    let raw = fs.readFileSync(full); if (path.basename(full) === 'index.html') raw = Buffer.from(raw.toString('utf8').replace(/(\/(?:app|theme)\.(?:js|css))"/g, '$1?v=' + BUILD + '"'));
+    const comp = ['.html', '.js', '.css', '.svg'].includes(ext) && raw.length > 800;
+    ent = { mtime: st.mtimeMs, raw, gz: comp ? zlib.gzipSync(raw, { level: 9 }) : null, br: comp ? zlib.brotliCompressSync(raw) : null, etag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"' }; STATIC.set(full, ent);
   }
-  res.writeHead(200, hdr);
-  fs.createReadStream(full).pipe(res);
+  // app.js/app.css/theme.css are requested with ?v=<build> (index.html adds it), so they can be cached for a long time safely
+  const cc = ext === '.woff2' ? 'public, max-age=2592000, immutable' : url.searchParams.has('v') && ['.js', '.css'].includes(ext) ? 'public, max-age=31536000, immutable' : ext === '.png' ? 'public, max-age=86400' : 'no-cache';
+  const hdr = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Cache-Control': cc, ETag: ent.etag, Vary: 'Accept-Encoding' };
+  if (req.headers['if-none-match'] === ent.etag) { res.writeHead(304, hdr); return res.end(); }
+  const ae = String(req.headers['accept-encoding'] || ''); let body = ent.raw;
+  if (ent.br && /\bbr\b/.test(ae)) { hdr['Content-Encoding'] = 'br'; body = ent.br; } else if (ent.gz && /\bgzip\b/.test(ae)) { hdr['Content-Encoding'] = 'gzip'; body = ent.gz; }
+  hdr['Content-Length'] = body.length; res.writeHead(200, hdr); return res.end(body);
 }
 bootstrap();
 loadDetailSeeds();
