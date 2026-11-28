@@ -410,7 +410,7 @@ function renderLogin() {
     const btn = f.querySelector('button[type=submit]'); const t0 = Date.now(); let orb = null;
     if (!reduced) { f.classList.add('lgo-busy'); orb = h('div', { class: 'lgo-w', 'aria-hidden': 'true' }, h('div', { class: 'lgo-s' }, [['-63px', '0px', '-34px'], ['-21px', '-34px', '0px'], ['21px', '34px', '0px'], ['63px', '0px', '34px']].map(([rx, dx, dy]) => h('i', { style: `--rx:${rx};--dx:${dx};--dy:${dy}` }, '•')))); f.append(orb); }
     btn.disabled = true; const bt = btn.textContent; btn.textContent = 'جاري الدخول…';
-    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); if (!reduced) { const w = 2900 - (Date.now() - t0); if (w > 0) await new Promise((r) => setTimeout(r, w)); } if (!reduced) { f.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); } await boot(); }
+    try { await api('/api/login', { method: 'POST', body: { email: user.value, password: pw.value } }); if (!reduced) { const w = 4200 - (Date.now() - t0); if (w > 0) await new Promise((r) => setTimeout(r, w)); } if (!reduced) { f.classList.add('leave'); await new Promise((r) => setTimeout(r, 260)); } await boot(); }
     catch (x) { f.classList.remove('lgo-busy'); if (orb) orb.remove(); btn.disabled = false; btn.textContent = bt; err.textContent = x.message; f.classList.remove('shake'); void f.offsetWidth; f.classList.add('shake'); }
   };
   state.entered = false;
