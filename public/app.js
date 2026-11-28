@@ -152,7 +152,7 @@ function pieRows(c) {
 const PLABEL = {};
 /* click a number -> download the list behind it (CSV, opens in Excel). Same file style as the existing downloads. */
 function exportList(scope, unit, reason) {
-  const q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '');
+  const q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '') + (scope === 'success' && state.sday ? `&day=${encodeURIComponent(state.sday)}` : '');
   fetch('/api/export?' + q, { credentials: 'same-origin' }).then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'حصل خطأ'); } const cd = r.headers.get('Content-Disposition') || ''; const nm = (cd.match(/filename="([^"]+)"/) || [])[1] || 'list.csv'; return r.blob().then((b) => ({ b, nm })); })
     .then(({ b, nm }) => { const u = URL.createObjectURL(b); const a = h('a', { href: u, download: nm }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); toast('بيتحمّل الملف'); })
     .catch((e) => toast(e.message || 'حصل خطأ'));
@@ -269,6 +269,19 @@ function completedPie(v) {
   const out = chartPie(c);
   return h('div', { class: 'card w-full t-pie', style: '--i:5' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تحليل الشحنات المكتملة · تم الحل بواسطة'), h('span', { class: 'meta' }, 'عدد الشحنات')), h('div', { class: 'cardbody' }, out.body.lastChild));
 }
+function dayLabel(d, today) { const [y, m, dd] = String(d).split('-'); return (d === today ? 'النهارده · ' : '') + `${dd}/${m}/${y}`; }
+function daysCard(v) {
+  // Pick a day: every Success Water number below (table, pie, export) then shows only what was solved that day.
+  const days = (v && v.days) || []; if (!days.length) return null;
+  if (state.sday && !days.some((x) => x.day === state.sday)) state.sday = '';
+  const pick = (d) => { state.sday = d; state.tabAnim = false; render(); };
+  const sel = h('select', { style: 'color:#0a2c5c;background:#fff;min-width:170px', 'aria-label': 'اختار اليوم', onchange: (e) => pick(e.target.value) }, h('option', { value: '' }, 'كل الأيام'), ...days.map((x) => h('option', { value: x.day, selected: x.day === state.sday }, dayLabel(x.day, v.today))));
+  const tot = days.reduce((a, x) => ({ m: a.m + x.meters, s: a.s + x.shipments }), { m: 0, s: 0 });
+  return h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'اشتغلنا على كام كل يوم'), sel),
+    h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['اليوم', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, days.map((x) => h('tr', { class: x.day === state.sday ? 'total' : '', style: 'cursor:pointer', onclick: () => pick(x.day === state.sday ? '' : x.day) }, h('td', { class: 'mean' }, dayLabel(x.day, v.today)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, fmt(x.shipments)))),
+        h('tr', { class: state.sday ? '' : 'total', style: 'cursor:pointer', onclick: () => pick('') }, h('td', { class: 'mean' }, 'كل الأيام'), h('td', { class: 'num' }, fmt(tot.m)), h('td', { class: 'num' }, fmt(tot.s))))))));
+}
 function completedCard(v) {
   // Completed shipments: resolved technician visits grouped by resolution reason (placeholder: the visit "note" until the real reason source is defined).
   const rs = (v && v.reasons) || [];
@@ -277,7 +290,7 @@ function completedCard(v) {
     h('tbody', {}, rs.map((r) => h('tr', {}, h('td', { class: 'mean' }, r.reason), h('td', { class: 'num' }, dlNum(fmt(r.meters), 'success', 'meters', r.reason)), h('td', { class: 'num' }, dlNum(fmt(r.shipments), 'success', 'shipments', r.reason)), h('td', { class: 'num' }, pct(tm.s ? r.shipments / tm.s : 0)))),
       h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, dlNum(fmt(tm.m), 'success', 'meters')), h('td', { class: 'num' }, dlNum(fmt(tm.s), 'success', 'shipments')), h('td', { class: 'num' }, '100.0%')))))
     : h('p', { class: 'notice' }, 'لسه مفيش شحنات مكتملة متسجلة.');
-  return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة'), h('span', { class: 'meta' }, dlNum(`${fmt(tm.s)} شحنة`, 'success', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(tm.m)} عداد`, 'success', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, body));
+  return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة' + (state.sday ? ' · ' + dayLabel(state.sday, v.today) : '')), h('span', { class: 'meta' }, dlNum(`${fmt(tm.s)} شحنة`, 'success', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(tm.m)} عداد`, 'success', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, body));
 }
 /* the pie animation starts the moment the pie is on screen (not at page load while it is still below the fold) */
 function playWhenSeen(el) {
@@ -461,9 +474,9 @@ async function viewDash() {
     ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); return cards; })())
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   const dv = state.dview || 'problems';
-  const vis = dv === 'completed' ? await api('/api/visits').catch(() => null) : null;
+  const vis = dv === 'completed' ? await api('/api/visits' + (state.sday ? '?day=' + encodeURIComponent(state.sday) : '')).catch(() => null) : null;
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['pending', PENDING_NAME], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
-  if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, completedCard(vis), completedPie(vis), manualCard(vis))];
+  if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
   return [hero, toolbar, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
@@ -540,8 +553,8 @@ async function pendingView() {
   return out;
 }
 function manualCard(v) {
-  const rows = ((v && v.rows) || []).filter((x) => x.manual); if (!rows.length) return null;
-  const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'النتيجة', v: (x) => (x.resolved ? 'تم الحل' : 'لم يتم الحل') }, { h: 'تم الحل بواسطة', v: (x) => x.reason || '' }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true },
+  const rows = ((v && v.rows) || []).filter((x) => x.manual && (!state.sday || x.visited === state.sday)); if (!rows.length) return null;
+  const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'النتيجة', v: (x) => (x.resolved ? 'تم الحل' : 'لم يتم الحل') }, { h: 'تم الحل بواسطة', v: (x) => x.reason || '' }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: 'تاريخ الحل', v: (x) => x.visited || '', num: true },
     { h: '', v: () => '', node: (x) => h('button', { class: 'btn sm', onclick: async () => { try { await api('/api/visit-undo', { method: 'POST', body: { serial: x.serial } }); toast('تم التراجع'); render(); } catch (e) { toast(e.message || 'حصل خطأ'); } } }, 'تراجع') }];
   return h('div', { class: 'card w-full t-summary', style: '--i:6' }, h('div', { class: 'cardhead' }, h('h3', {}, 'اللي اتحدد يدويًا')), h('div', { class: 'cardbody' }, listTable(rows, cols)));
 }

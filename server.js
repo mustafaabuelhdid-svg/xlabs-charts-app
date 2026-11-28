@@ -29,6 +29,7 @@ db.exec('CREATE TABLE IF NOT EXISTS shipment_status(date TEXT, id TEXT, status T
 try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'"); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN note TEXT'); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN extra TEXT'); } catch {}
+try { db.exec('ALTER TABLE shipment_status ADD COLUMN resolved_at TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
@@ -280,12 +281,15 @@ function adjustRep(rep) {
   t.problemPct = t.shipments ? Math.round((t.problemShipments / t.shipments) * 1000) / 10 : 0;
   return r;
 }
+const cairoDay = (t) => { const x = t ? new Date(String(t).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(String(t)) ? '' : 'Z')) : new Date(); return isNaN(x) ? '' : x.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }); };
+// old rows solved before the date was stored: best available date is the last time the row was saved
+try { for (const r of db.prepare("SELECT date, id, updated FROM shipment_status WHERE state='success' AND resolved_at IS NULL").all()) db.prepare('UPDATE shipment_status SET resolved_at=? WHERE date=? AND id=?').run(cairoDay(r.updated), r.date, r.id); } catch {}
 function setManual(serial, resolved, reason, who, note) {
   const d = latestShipDate(); const rows = d ? db.prepare('SELECT problem, COUNT(*) n FROM shipments WHERE date=? AND serial=? GROUP BY problem').all(d, serial) : [];
   if (!rows.length) throw Object.assign(new Error('العداد ده مش في تقرير النهارده'), { code: 404 });
   const cur = db.prepare('SELECT * FROM visits WHERE serial=?').get(serial); const n = rows.reduce((a, x) => a + x.n, 0);
   const prev = cur && !cur.manual ? JSON.stringify({ resolved: cur.resolved, reason: cur.reason, visited: cur.visited }) : (cur ? cur.prev : null);
-  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' });
+  let today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }); if (resolved && cur && cur.manual && cur.resolved && cur.visited) today = cur.visited; // re-saving does not move the solve date
   db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,reason,manual,prev,by_user,note,updated) VALUES(?,?,?,?,?,?,1,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET note=excluded.note, resolved=excluded.resolved, visited=excluded.visited, problem=excluded.problem, shipments=excluded.shipments, reason=excluded.reason, manual=1, prev=excluded.prev, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP")
     .run(serial, resolved ? 1 : 0, today, canonProblem(rows.find((x) => x.problem && x.problem !== 'N-A')?.problem || '') || '', n, resolved ? String(reason || 'غير محدد').slice(0, 120) : null, prev, who || null, note ? String(note).slice(0, 300) : null);
 }
@@ -389,7 +393,7 @@ async function handle(req, res) {
         const note = String(b.note || '').trim(); const extra = String(b.extra || '').trim().slice(0, 200);
         if (!FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (note === FIXED_REASONS[2] && !extra) return json(res, 400, { error: 'اكتب المشكلة التانية' });
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
-        db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(date,id) DO UPDATE SET state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, note === FIXED_REASONS[2] ? extra : null, user.email);
+        db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, note === FIXED_REASONS[2] ? extra : null, user.email, state === 'success' ? cairoDay() : null);
         return json(res, 200, { ok: true });
       }
       if (p === '/api/meter-apply' && method === 'POST') {
@@ -404,25 +408,28 @@ async function handle(req, res) {
       }
       if (p === '/api/export' && method === 'GET') {
         // CSV of the exact list behind a number. scope: total | problem | progress | success ; unit: meters | shipments ; reason (success only)
-        const scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
+        const dayQ = url.searchParams.get('day') || '', scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? db.prepare('SELECT id,amount,serial,unit,problem FROM shipments WHERE date=?').all(d) : [];
         if (!rows.length || !['total', 'problem', 'progress', 'success'].includes(scope)) return json(res, 404, { error: 'تفاصيل الشحنات مش موجودة للتاريخ ده' });
         const isNA = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const live = d === latestShipDate();
         const man = new Map(live ? db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]) : []);
         const ing = new Map(live ? db.prepare('SELECT serial, resolved, reason, note FROM visits WHERE manual=0 AND resolved=1').all().map((x) => [x.serial, x.reason || x.note || 'غير محدد']) : []);
         const notes = new Map(live ? db.prepare("SELECT id, note, extra FROM shipment_status WHERE date=? AND state='success'").all(d).map((x) => [String(x.id), x.note ? (x.extra ? x.note + ' - ' + x.extra : x.note) : '']) : []);
+        const vday = new Map(live ? db.prepare('SELECT serial, visited FROM visits WHERE resolved=1').all().map((x) => [x.serial, x.visited || '']) : []);
+        const sday = new Map(live ? db.prepare("SELECT id, resolved_at FROM shipment_status WHERE date=? AND state='success'").all(d).map((x) => [String(x.id), x.resolved_at || '']) : []);
+        const dayOf = (x) => (man.get(x.serial) === 1 ? sday.get(String(x.id)) || vday.get(x.serial) || '' : vday.get(x.serial) || '');
         const reasonOf = (x) => man.get(x.serial) === 1 ? (notes.get(String(x.id)) || 'غير محدد') : (ing.get(x.serial) || '');
         const isSucc = (x) => man.get(x.serial) === 1 || ing.has(x.serial); let list;
-        if (scope === 'success') { list = rows.filter(isSucc); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
+        if (scope === 'success') { list = rows.filter(isSucc); if (dayQ) list = list.filter((x) => dayOf(x) === dayQ); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
         else { const rest = rows.filter((x) => man.get(x.serial) !== 1); list = scope === 'total' ? rest : scope === 'problem' ? rest.filter((x) => !isNA(x)) : rest.filter(isNA); }
         // ONE sheet: every meter with all of its shipments and every field (meter columns repeat on each shipment row)
         const sst = new Map(live ? db.prepare('SELECT id, state, note, extra FROM shipment_status WHERE date=?').all(d).map((x) => [String(x.id), x]) : []);
         const SL = { progress: 'لسه جاري العمل', field: 'لم يتم حلها', success: 'تم الحل' };
         const mm = new Map(); for (const x of list) { const k = x.serial || ''; const e = mm.get(k) || { n: 0, amt: 0 }; e.n++; e.amt += Number(x.amount) || 0; mm.set(k, e); }
         const grp = (x) => (isSucc(x) ? 'Success Water' : isNA(x) ? 'In Progress' : 'Field Water');
-        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details'];
+        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details', 'Solved on'];
         const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
-          return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '']; });
+          return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '']; });
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-shipments-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + [head, ...lines].map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
@@ -452,13 +459,19 @@ async function handle(req, res) {
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         const res_ = rows.filter((x) => x.resolved === true).length, un = rows.filter((x) => x.resolved === false).length;
+        const dayQ = url.searchParams.get('day') || '';
         const rs = new Map(); const bump = (k, ser, n) => { const e = rs.get(k) || { reason: k, meters: 0, shipments: 0, _s: new Set() }; if (!e._s.has(ser)) { e._s.add(ser); e.meters++; } e.shipments += n; rs.set(k, e); };
         const dd = latestShipDate();
         for (const x of rows.filter((x) => x.resolved === true)) {
-          if (x.manual && dd) { for (const t of db.prepare("SELECT COALESCE(NULLIF(TRIM(t.note),''),'غير محدد') k, COUNT(*) n FROM shipments s JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=? AND t.state='success' GROUP BY k").all(dd, x.serial)) bump(t.k, x.serial, t.n); }
-          else bump(x.reason || 'غير محدد', x.serial, x.shipments); }
+          if (x.manual && dd) { for (const t of db.prepare("SELECT COALESCE(NULLIF(TRIM(t.note),''),'غير محدد') k, COUNT(*) n FROM shipments s JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=? AND t.state='success' AND (?='' OR COALESCE(t.resolved_at,?)=?) GROUP BY k").all(dd, x.serial, dayQ, x.visited, dayQ)) bump(t.k, x.serial, t.n); }
+          else if (!dayQ || x.visited === dayQ) bump(x.reason || 'غير محدد', x.serial, x.shipments); }
         for (const e of rs.values()) delete e._s;
-        return json(res, 200, { reasons: [...rs.values()].sort((a, b) => b.shipments - a.shipments), total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
+        const dm = new Map(); const dbump = (day, k, n) => { if (!day) return; const e = dm.get(day) || { day, meters: 0, shipments: 0 }; e[k] += n; dm.set(day, e); };
+        for (const x of rows.filter((x) => x.resolved === true)) {
+          if (x.manual && dd) { for (const t of db.prepare("SELECT COALESCE(t.resolved_at,?) day, COUNT(*) n FROM shipments s JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=? AND t.state='success' GROUP BY day").all(x.visited, dd, x.serial)) { dbump(t.day, 'meters', 1); dbump(t.day, 'shipments', t.n); } }
+          else { dbump(x.visited, 'meters', 1); dbump(x.visited, 'shipments', x.shipments); } }
+        const days = [...dm.values()].sort((a, b) => (a.day < b.day ? 1 : -1));
+        return json(res, 200, { days, today: cairoDay(), reasons: [...rs.values()].sort((a, b) => b.shipments - a.shipments), total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
       if (p === '/api/report.csv' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);
