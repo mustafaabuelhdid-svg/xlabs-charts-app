@@ -475,15 +475,16 @@ async function pendingView() {
   const d = await api('/api/pending').catch(() => null);
   const out = h('div', { class: 'grid' });
   const res = h('div', { class: 'w-full' });
-  const inp = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'رقم العداد أو رقم المبنى (مثال: GCB682)', dir: 'ltr', 'aria-label': 'رقم العداد', onkeydown: (e) => { if (e.key === 'Enter') look(); } });
-  async function look(serial) {
-    if (serial) inp.value = serial; const q = inp.value.trim(); if (!q) { inp.focus(); return; }
+  const inp = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'رقم العداد', style: 'flex:0 1 320px;max-width:320px', dir: 'ltr', 'aria-label': 'رقم العداد', onkeydown: (e) => { if (e.key === 'Enter') look(null, 'meter'); } });
+  const binp = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'رقم المبنى (مثال: 1 أو 100)', style: 'flex:0 1 320px;max-width:320px', dir: 'ltr', 'aria-label': 'رقم المبنى', onkeydown: (e) => { if (e.key === 'Enter') look(null, 'building'); } });
+  async function look(serial, kind) {
+    kind = kind || 'meter'; if (serial) inp.value = serial; const q = (kind === 'building' ? binp.value : inp.value).trim(); if (!q) { (kind === 'building' ? binp : inp).focus(); return; }
     res.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
-    if (/[A-Za-z]/.test(q) || /^\d{1,4}$/.test(q)) {
+    if (kind === 'building') {
       let bd; try { bd = await api('/api/building-lookup?b=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
       const GL = { success: 'Success Water', field: 'Field Water', progress: 'In Progress' };
       const mt = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['رقم العداد', 'الوحدة', 'عدد الشحنات', 'القيمة', 'موجود في', ''].map((x) => h('th', {}, x)))),
-        h('tbody', {}, bd.meters.map((x) => h('tr', {}, h('td', { class: 'num', dir: 'ltr' }, x.serial || '-'), h('td', { dir: 'ltr' }, x.unit), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.amount)), h('td', {}, GL[x.group]), h('td', {}, x.serial ? h('button', { class: 'btn sm', onclick: () => look(x.serial) }, 'فتح العداد') : ''))))));
+        h('tbody', {}, bd.meters.map((x) => h('tr', {}, h('td', { class: 'num', dir: 'ltr' }, x.serial || '-'), h('td', { dir: 'ltr' }, x.unit), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.amount)), h('td', {}, GL[x.group]), h('td', {}, x.serial ? h('button', { class: 'btn sm', onclick: () => look(x.serial, 'meter') }, 'فتح العداد') : ''))))));
       const st = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الوحدة', 'رقم العداد', 'رقم الشحنة', 'القيمة', 'الحالة'].map((x) => h('th', {}, x)))),
         h('tbody', {}, bd.rows.map((r) => h('tr', {}, h('td', { class: 'num' }, r.sdate || bd.date), h('td', { dir: 'ltr' }, r.unit), h('td', { class: 'num', dir: 'ltr' }, r.serial), h('td', { class: 'num', dir: 'ltr' }, r.id), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, r.problem ? (PLABEL[r.problem] || r.problem) : 'جاري العمل'))))));
       res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'المبنى ', h('bdi', { dir: 'ltr' }, bd.building)), h('span', { class: 'meta' }, `${fmt(bd.meters.length)} عداد · ${fmt(bd.shipments)} شحنة`)),
@@ -522,10 +523,11 @@ async function pendingView() {
         h('div', { class: 'rd-actions', style: 'justify-content:flex-start;margin-top:var(--s-4)' }, h('button', { class: 'btn primary', onclick: apply }, 'حفظ ونقل العداد')), dl,
         h('p', { class: 'rd-sub' }, 'العداد بيروح Success Water بس لما كل شحناته "تم الحل" وكل شحنة ليها نوع المشكلة. غير كده يفضل هنا في In Progress.'))));
   }
-  const find = h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد برقمه')),
-    h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0' }, inp, h('button', { class: 'btn primary', onclick: () => look() }, 'عرض الشحنات')), res));
+  const find = h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد أو مبنى')),
+    h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, h('span', { class: 'lbl' }, 'العداد'), inp, h('button', { class: 'btn primary', onclick: () => look(null, 'meter') }, 'عرض شحنات العداد')),
+      h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'lbl' }, 'المبنى'), binp, h('button', { class: 'btn primary', onclick: () => look(null, 'building') }, 'عرض شحنات المبنى')), res));
   out.append(find);
-  if (d && d.available) { const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit || '' }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: '', v: () => '', node: (x) => h('button', { class: 'btn sm', onclick: () => { look(x.serial); inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح') }];
+  if (d && d.available) { const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit || '' }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: '', v: () => '', node: (x) => h('button', { class: 'btn sm', onclick: () => { look(x.serial, 'meter'); inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح') }];
     out.append(h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, h('button', { class: 'btn sm primary', onclick: () => exportList('progress', 'meters') }, 'تصدير Excel · العدادات'), h('button', { class: 'btn sm', onclick: () => exportList('progress', 'shipments') }, 'تصدير Excel · الشحنات')), listTable(d.rows, cols)))); }
   return out;
 }
