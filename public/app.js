@@ -254,7 +254,7 @@ function pieTable(rows, total) {
 function summaryCard(t) {
   // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
-  const row = (label, m, sh, cls, sc) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, label), h('td', { class: 'num' }, dlNum(fmt(m), sc, 'meters')), h('td', { class: 'num' }, dlNum(fmt(sh), sc, 'shipments')));
+  const row = (label, m, sh, cls, sc) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, dlNum(label, sc, 'all', '', 'rowlbl')), h('td', { class: 'num' }, dlNum(fmt(m), sc, 'meters')), h('td', { class: 'num' }, dlNum(fmt(sh), sc, 'shipments')));
   return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
     h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
       h('thead', {}, h('tr', {}, ['', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
@@ -278,6 +278,13 @@ function completedCard(v) {
       h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, dlNum(fmt(tm.m), 'success', 'meters')), h('td', { class: 'num' }, dlNum(fmt(tm.s), 'success', 'shipments')), h('td', { class: 'num' }, '100.0%')))))
     : h('p', { class: 'notice' }, 'لسه مفيش شحنات مكتملة متسجلة.');
   return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة'), h('span', { class: 'meta' }, dlNum(`${fmt(tm.s)} شحنة`, 'success', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(tm.m)} عداد`, 'success', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, body));
+}
+/* the pie animation starts the moment the pie is on screen (not at page load while it is still below the fold) */
+function playWhenSeen(el) {
+  el.classList.add('wait'); let done = false; const go = () => { if (done) return; done = true; el.classList.remove('wait'); el.classList.add('go'); };
+  if (!('IntersectionObserver' in window)) { go(); return; }
+  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { go(); io.disconnect(); } }, { threshold: 0.35 });
+  requestAnimationFrame(() => io.observe(el));
 }
 function chartPie(c) {
   const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
@@ -307,6 +314,7 @@ function chartPie(c) {
   });
   g.append(svg('circle', { cx: CX, cy: CY, r: R, fill: 'url(#pieSheen)', 'pointer-events': 'none' }));
   s.append(g);
+  if (!reduced) playWhenSeen(s);
   if (!reduced) { s.append(svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring', fill: 'none' }), svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring r2', fill: 'none' })); }
   slices.forEach((x, i) => { x.i = i; }); slices.filter((x) => x.frac >= 0.2).forEach((x) => {
     const rr = R * .62, lx = CX + rr * Math.cos(x.mid), ly = CY + rr * Math.sin(x.mid);
