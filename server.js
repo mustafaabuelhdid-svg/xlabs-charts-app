@@ -402,6 +402,39 @@ async function handle(req, res) {
           else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) undoManual(serial); } catch (e) { return json(res, e.code || 400, { error: e.message }); }
         return json(res, 200, { ok: true, group, resolved: sh.filter((x) => x.state === 'success').length, total: sh.length });
       }
+      if (p === '/api/export' && method === 'GET') {
+        // CSV of the exact list behind a number. scope: total | problem | progress | success ; unit: meters | shipments ; reason (success only)
+        const scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
+        const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? db.prepare('SELECT id,amount,serial,unit,problem FROM shipments WHERE date=?').all(d) : [];
+        if (!rows.length || !['total', 'problem', 'progress', 'success'].includes(scope)) return json(res, 404, { error: 'تفاصيل الشحنات مش موجودة للتاريخ ده' });
+        const isNA = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const live = d === latestShipDate();
+        const man = new Map(live ? db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]) : []);
+        const ing = new Map(live ? db.prepare('SELECT serial, resolved, reason, note FROM visits WHERE manual=0 AND resolved=1').all().map((x) => [x.serial, x.reason || x.note || 'غير محدد']) : []);
+        const notes = new Map(live ? db.prepare("SELECT id, note, extra FROM shipment_status WHERE date=? AND state='success'").all(d).map((x) => [String(x.id), x.note ? (x.extra ? x.note + ' - ' + x.extra : x.note) : '']) : []);
+        const reasonOf = (x) => man.get(x.serial) === 1 ? (notes.get(String(x.id)) || 'غير محدد') : (ing.get(x.serial) || '');
+        const isSucc = (x) => man.get(x.serial) === 1 || ing.has(x.serial); let list;
+        if (scope === 'success') { list = rows.filter(isSucc); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
+        else { const rest = rows.filter((x) => man.get(x.serial) !== 1); list = scope === 'total' ? rest : scope === 'problem' ? rest.filter((x) => !isNA(x)) : rest.filter(isNA); }
+        let head, lines;
+        if (unit === 'meters') { const mm = new Map(); for (const x of list) { if (!x.serial) continue; const e = mm.get(x.serial) || { serial: x.serial, unit: x.unit || '', n: 0, amt: 0, pr: new Map() }; e.n++; e.amt += Number(x.amount) || 0; const k = isNA(x) ? 'بدون حالة' : canonProblem(x.problem); e.pr.set(k, (e.pr.get(k) || 0) + 1); mm.set(x.serial, e); }
+          head = ['Meter Serial Number', 'Customer Units', 'Shipments', 'Amount', 'Problem' + (scope === 'success' ? '' : ''), ...(scope === 'success' ? ['Solved by'] : [])];
+          lines = [...mm.values()].sort((a, b) => b.n - a.n || a.serial.localeCompare(b.serial)).map((e) => { const top = [...e.pr.entries()].sort((a, b) => b[1] - a[1])[0][0]; return [e.serial, e.unit, e.n, e.amt, top, ...(scope === 'success' ? [[...new Set(list.filter((x) => x.serial === e.serial).map(reasonOf))].join(' + ')] : [])]; }); }
+        else { head = ['Shipment ID', 'Meter Serial Number', 'Customer Units', 'Problem', 'Amount', ...(scope === 'success' ? ['Solved by'] : [])];
+          lines = list.slice().sort((a, b) => String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => [x.id || '', x.serial || '', x.unit || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, ...(scope === 'success' ? [reasonOf(x)] : [])]); }
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-${unit}-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+        return res.end('\ufeff' + [head, ...lines].map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
+      }
+      if (p === '/api/building-lookup' && method === 'GET') {
+        let b = String(url.searchParams.get('b') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); const d = latestShipDate(); if (!b || !d) return json(res, 400, { error: 'اكتب رقم المبنى' });
+        // exact building number: "1" = GCB001 (also GCB1), never 10 / 11 / 100. Typing GCB1 works the same.
+        const mnum = b.match(/^(?:GCB)?(\d{1,4})$/); const codes = mnum ? [...new Set(['GCB' + String(+mnum[1]).padStart(3, '0'), 'GCB' + String(+mnum[1])])] : [b]; if (mnum) b = codes[0];
+        const rows = db.prepare("SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=? AND (" + codes.map(() => 'instr(unit,?)>0').join(' OR ') + ") ORDER BY serial, id").all(d, ...codes.map((c) => '-' + c + '-'));
+        if (!rows.length) return json(res, 404, { error: 'مفيش شحنات للمبنى ' + b + ' في تقرير ' + d });
+        const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const man = new Map(db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]));
+        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0, amount: 0, problem: false }; e.shipments++; e.amount += Number(x.amount) || 0; if (!na(x)) e.problem = true; mm.set(x.serial, e); }
+        const meters = [...mm.values()].map((e) => ({ serial: e.serial, unit: e.unit, shipments: e.shipments, amount: e.amount, group: man.has(e.serial) ? (man.get(e.serial) ? 'success' : 'field') : e.problem ? 'field' : 'progress' }));
+        return json(res, 200, { date: d, building: b, meters, shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), rows: rows.map((x) => ({ id: x.id || '', serial: x.serial || '', unit: x.unit || '', amount: x.amount, problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' })) });
+      }
       if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT r, SUM(c) c FROM (SELECT reason r, COUNT(*) c FROM visits WHERE manual=0 AND reason IS NOT NULL AND reason<>'' GROUP BY reason UNION ALL SELECT note r, COUNT(*) c FROM shipment_status WHERE note IS NOT NULL AND note<>'' GROUP BY note) GROUP BY r ORDER BY c DESC").all().map((x) => x.r); return json(res, 200, { reasons: FIXED_REASONS, legacy: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
       if (p === '/api/visit-set' && method === 'POST') {
         const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); if (!serial) return json(res, 400, { error: 'رقم العداد مطلوب' });

@@ -62,7 +62,10 @@ function deltaEl(c) {
   return h('div', { class: 'delta ' + tone, title: `${fmt(p)}${c.suffix || ''} ← ${c.prevDate}` },
     h('span', { class: 'dv', dir: 'ltr' }, (dirn > 0 ? '▲ ' : dirn < 0 ? '▼ ' : '▬ ') + txt), h('span', { class: 'dl' }, 'عن ', h('bdi', { dir: 'ltr' }, c.prevDate.slice(5))));
 }
-function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); return h('div', {}, el, deltaEl(c)); }
+const KPI_EXPORT = { shipments: ['total', 'shipments'], meters: ['total', 'meters'], problemShipments: ['problem', 'shipments'], problemMeters: ['problem', 'meters'], naShipments: ['progress', 'shipments'], naMeters: ['progress', 'meters'] };
+function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); const ex = c.config.source === 'totals' && KPI_EXPORT[c.config.metric];
+  if (ex) { const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(ex[0], ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(ex[0], ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
+  return h('div', {}, el, deltaEl(c)); }
 
 function bdrill(code, v) {
   const open = () => openDrill({ label: code, raw: code, building: true, shipments: v });
@@ -147,6 +150,14 @@ function pieRows(c) {
 }
 /* ---------- drill-down: click a category to list its shipments ---------- */
 const PLABEL = {};
+/* click a number -> download the list behind it (CSV, opens in Excel). Same file style as the existing downloads. */
+function exportList(scope, unit, reason) {
+  const q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '');
+  fetch('/api/export?' + q, { credentials: 'same-origin' }).then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'حصل خطأ'); } const cd = r.headers.get('Content-Disposition') || ''; const nm = (cd.match(/filename="([^"]+)"/) || [])[1] || 'list.csv'; return r.blob().then((b) => ({ b, nm })); })
+    .then(({ b, nm }) => { const u = URL.createObjectURL(b); const a = h('a', { href: u, download: nm }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); toast('بيتحمّل الملف'); })
+    .catch((e) => toast(e.message || 'حصل خطأ'));
+}
+const dlNum = (text, scope, unit, reason, cls) => h('button', { type: 'button', class: 'dlnum' + (cls ? ' ' + cls : ''), title: 'تنزيل القائمة (Excel)', 'aria-label': 'تنزيل القائمة', onclick: (e) => { e.stopPropagation(); exportList(scope, unit, reason); } }, text, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇'));
 function downloadAll() {
   const a = h('a', { href: `/api/problem-rows?format=csv&date=${encodeURIComponent(state.date)}&problem=*`, download: '' });
   document.body.append(a); a.click(); a.remove(); toast('بيتحمّل الملف');
@@ -243,11 +254,11 @@ function pieTable(rows, total) {
 function summaryCard(t) {
   // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
-  const row = (label, m, sh, cls) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, label), h('td', { class: 'num' }, fmt(m)), h('td', { class: 'num' }, fmt(sh)));
+  const row = (label, m, sh, cls, sc) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, label), h('td', { class: 'num' }, dlNum(fmt(m), sc, 'meters')), h('td', { class: 'num' }, dlNum(fmt(sh), sc, 'shipments')));
   return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
     h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
       h('thead', {}, h('tr', {}, ['', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments), row('جاري العمل عليها', t.naMeters, t.naShipments))))));
+      h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total', 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments, '', 'problem'), row('جاري العمل عليها', t.naMeters, t.naShipments, '', 'progress'))))));
 }
 function miniTable() { return null; }
 function completedPie(v) {
@@ -263,10 +274,10 @@ function completedCard(v) {
   const rs = (v && v.reasons) || [];
   const tm = rs.reduce((a, r) => ({ m: a.m + r.meters, s: a.s + r.shipments }), { m: 0, s: 0 });
   const body = rs.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['تم الحل بواسطة', 'عدد العدادات', 'عدد الشحنات', 'النسبة'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, rs.map((r) => h('tr', {}, h('td', { class: 'mean' }, r.reason), h('td', { class: 'num' }, fmt(r.meters)), h('td', { class: 'num' }, fmt(r.shipments)), h('td', { class: 'num' }, pct(tm.s ? r.shipments / tm.s : 0)))),
-      h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.m)), h('td', { class: 'num' }, fmt(tm.s)), h('td', { class: 'num' }, '100.0%')))))
+    h('tbody', {}, rs.map((r) => h('tr', {}, h('td', { class: 'mean' }, r.reason), h('td', { class: 'num' }, dlNum(fmt(r.meters), 'success', 'meters', r.reason)), h('td', { class: 'num' }, dlNum(fmt(r.shipments), 'success', 'shipments', r.reason)), h('td', { class: 'num' }, pct(tm.s ? r.shipments / tm.s : 0)))),
+      h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, dlNum(fmt(tm.m), 'success', 'meters')), h('td', { class: 'num' }, dlNum(fmt(tm.s), 'success', 'shipments')), h('td', { class: 'num' }, '100.0%')))))
     : h('p', { class: 'notice' }, 'لسه مفيش شحنات مكتملة متسجلة.');
-  return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة'), h('span', { class: 'meta' }, `${fmt(tm.s)} شحنة · ${fmt(tm.m)} عداد`)), h('div', { class: 'cardbody' }, body));
+  return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة'), h('span', { class: 'meta' }, dlNum(`${fmt(tm.s)} شحنة`, 'success', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(tm.m)} عداد`, 'success', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, body));
 }
 function chartPie(c) {
   const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
@@ -515,7 +526,7 @@ async function pendingView() {
     h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0' }, inp, h('button', { class: 'btn primary', onclick: () => look() }, 'عرض الشحنات')), res));
   out.append(find);
   if (d && d.available) { const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit || '' }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: '', v: () => '', node: (x) => h('button', { class: 'btn sm', onclick: () => { look(x.serial); inp.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح') }];
-    out.append(h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, `${fmt(d.shipments)} شحنة · ${fmt(d.meters)} عداد`)), h('div', { class: 'cardbody' }, listTable(d.rows, cols)))); }
+    out.append(h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, h('button', { class: 'btn sm primary', onclick: () => exportList('progress', 'meters') }, 'تصدير Excel · العدادات'), h('button', { class: 'btn sm', onclick: () => exportList('progress', 'shipments') }, 'تصدير Excel · الشحنات')), listTable(d.rows, cols)))); }
   return out;
 }
 function manualCard(v) {

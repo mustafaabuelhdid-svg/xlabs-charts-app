@@ -486,3 +486,11 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .ship-act{white-space:nowrap}
 .ship-msg{display:block;font-size:var(--fs-small);color:#c2410c;font-weight:600;margin-top:2px}
 .ship-msg.ok{color:#16a34a}
+
+.dlnum{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;font-variant-numeric:tabular-nums;border-bottom:1px dashed currentColor;padding:0 2px}
+.dlnum:hover,.dlnum:focus-visible{color:#0b43d8;border-bottom-style:solid}
+.dlnum.inhead{color:#fff;border-bottom-color:rgba(255,255,255,.6)}.dlnum.inhead:hover{color:#fff;opacity:.85}
+.dlic{font-size:.7em;opacity:.65}
+.kpi-dl{cursor:pointer;display:flex;align-items:center;gap:8px;direction:ltr;width:fit-content}
+.kpi-dl:hover .kpi,.kpi-dl:focus-visible .kpi{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
+.kpi-dl .dlic{font-size:1em;color:#fff;opacity:.7}
