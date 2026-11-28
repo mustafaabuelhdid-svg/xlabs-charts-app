@@ -240,13 +240,16 @@ function pieTable(rows, total) {
   }
   return h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: counts && i === 0 ? 'hide-sm' : '' }, x)))), tb));
 }
-function miniTable(t) {
-  // Meters whose status is not known yet ("جاري العمل عليها"): only two values, as the client engineer asked.
+function summaryCard(t) {
+  // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
-  return h('div', { class: 'statbox' }, h('div', { class: 'stathead' }, 'جاري العمل عليها'), h('table', { class: 'tbl mini' },
-    h('thead', {}, h('tr', {}, ['عدد العدادات', 'إجمالي الشحنات'].map((x) => h('th', {}, x)))),
-    h('tbody', {}, h('tr', {}, h('td', { class: 'num' }, fmt(t.naMeters)), h('td', { class: 'num' }, fmt(t.naShipments))))));
+  const row = (label, m, sh, cls) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, label), h('td', { class: 'num' }, fmt(m)), h('td', { class: 'num' }, fmt(sh)));
+  return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
+    h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
+      h('thead', {}, h('tr', {}, ['', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments), row('جاري العمل عليها', t.naMeters, t.naShipments))))));
 }
+function miniTable() { return null; }
 function chartPie(c) {
   const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
   const total = rows.reduce((a, r) => a + Number(r.value), 0) || 1;
@@ -414,7 +417,7 @@ async function viewDash() {
     h('div', { class: 'sub' }, 'تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)));
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
   const body = d.charts.length
-    ? h('div', { class: 'grid' }, d.charts.map((c, i) => chartCard(c, i)))
+    ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); return cards; })())
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   return [hero, toolbar, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
