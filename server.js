@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, c
 try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN reason TEXT'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS shipment_status(date TEXT, id TEXT, status TEXT, done INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(date,id))');
+try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'"); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
@@ -373,23 +374,24 @@ async function handle(req, res) {
         if (!rows.length) return json(res, 404, { error: 'العداد ده مش موجود في تقرير ' + d });
         const v = db.prepare('SELECT resolved, reason, note, manual FROM visits WHERE serial=?').get(serial);
         const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة';
-        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT status, done FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { status: st ? st.status || '' : '', done: !!(st && st.done), id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
+        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT state FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { state: st ? st.state : 'progress', id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
       }
       if (p === '/api/shipment-status' && method === 'POST') {
-        const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); if (!d || !id) return json(res, 400, { error: 'رقم الشحنة مطلوب' });
+        const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id || !['progress', 'field', 'success'].includes(state)) return json(res, 400, { error: 'رقم الشحنة والحالة مطلوبين' });
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
-        db.prepare("INSERT INTO shipment_status(date,id,status,done,by_user,updated) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(date,id) DO UPDATE SET status=excluded.status, done=excluded.done, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, String(b.status || '').slice(0, 300), b.done ? 1 : 0, user.email);
+        db.prepare("INSERT INTO shipment_status(date,id,state,by_user,updated) VALUES(?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(date,id) DO UPDATE SET state=excluded.state, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, user.email);
         return json(res, 200, { ok: true });
       }
-      if (p === '/api/building-lookup' && method === 'GET') {
-        let b = String(url.searchParams.get('b') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); const d = latestShipDate(); if (!b || !d) return json(res, 400, { error: 'اكتب رقم المبنى' });
-        if (/^\d{1,4}$/.test(b)) b = 'GCB' + b;
-        const rows = db.prepare("SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=? AND instr(unit,?)>0 ORDER BY serial, id").all(d, '-' + b + '-');
-        if (!rows.length) return json(res, 404, { error: 'مفيش شحنات للمبنى ' + b + ' في تقرير ' + d });
-        const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const man = new Map(db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]));
-        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0, amount: 0, problem: false }; e.shipments++; e.amount += Number(x.amount) || 0; if (!na(x)) e.problem = true; mm.set(x.serial, e); }
-        const meters = [...mm.values()].map((e) => ({ serial: e.serial, unit: e.unit, shipments: e.shipments, amount: e.amount, group: man.has(e.serial) ? (man.get(e.serial) ? 'success' : 'field') : e.problem ? 'field' : 'progress' }));
-        return json(res, 200, { date: d, building: b, meters, shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), rows: rows.map((x) => ({ id: x.id || '', serial: x.serial || '', unit: x.unit || '', amount: x.amount, problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' })) });
+      if (p === '/api/meter-apply' && method === 'POST') {
+        // Move the meter by its shipments' states: all success -> Success Water; any still-problem -> Field Water; otherwise it stays In Progress.
+        const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate(); const note = String(b.note || '').trim();
+        const sh = d ? db.prepare("SELECT s.id, COALESCE(t.state,'progress') state FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial) : [];
+        if (!sh.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
+        const all = sh.every((x) => x.state === 'success'), anyField = sh.some((x) => x.state === 'field'); let group = 'progress';
+        try { if (all) { if (!note) return json(res, 400, { error: 'اكتب ملاحظة الحل (تم الحل بواسطة)' }); setManual(serial, true, note, user.email, note); group = 'success'; }
+          else if (anyField) { setManual(serial, false, null, user.email, note); group = 'field'; }
+          else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) { undoManual(serial); } } catch (e) { return json(res, e.code || 400, { error: e.message }); }
+        return json(res, 200, { ok: true, group });
       }
       if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT reason, COUNT(*) c FROM visits WHERE reason IS NOT NULL AND reason<>'' GROUP BY reason ORDER BY c DESC").all().map((x) => x.reason); return json(res, 200, { reasons: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
       if (p === '/api/visit-set' && method === 'POST') {

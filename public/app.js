@@ -481,27 +481,26 @@ async function pendingView() {
     }
     let m; try { m = await api('/api/meter-lookup?serial=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
     const rs = (await api('/api/reasons').catch(() => ({ reasons: [] }))).reasons;
-    const sel = h('select', { 'aria-label': 'سبب الحل' }, rs.map((r) => h('option', { value: r, selected: m.visit && m.visit.reason === r }, r)), h('option', { value: '__other' }, 'سبب آخر...'));
-    const other = h('input', { type: 'text', placeholder: 'اكتب السبب', maxlength: '120', style: 'display:none' });
-    sel.onchange = () => { other.style.display = sel.value === '__other' ? '' : 'none'; };
-    const note = h('textarea', { rows: '3', maxlength: '300', placeholder: 'اكتب الحالة / النتيجة هنا', 'aria-label': 'الحالة أو النتيجة' }, (m.visit && m.visit.note) || '');
-    const go = async (resolved) => { const reason = sel.value === '__other' ? other.value.trim() : sel.value; if (resolved && !reason) { other.focus(); return; }
-      try { await api('/api/visit-set', { method: 'POST', body: { serial: m.serial, resolved, reason, note: note.value.trim() } }); } catch (e) { toast(e.message || 'حصل خطأ'); return; }
-      undoToast(m.serial, resolved ? 'اتنقل لـ Success Water' : 'اتنقل لـ Field Water'); state.tabAnim = false; render(); };
-    const gl = { success: 'Success Water', field: 'Field Water', progress: 'In Progress' }[m.group];
-    const saveShip = async (r, status, done, tick) => { try { await api('/api/shipment-status', { method: 'POST', body: { id: r.id, status, done } }); r.status = status; r.done = done; tick.classList.add('saved'); tick.textContent = '✓ اتحفظ'; setTimeout(() => { tick.textContent = ''; tick.classList.remove('saved'); }, 1500); doneCnt(); } catch (e) { toast(e.message || 'حصل خطأ'); } };
-    const cnt = h('span', { class: 'meta' }); const doneCnt = () => { cnt.textContent = `${fmt(m.rows.filter((r) => r.done).length)} من ${fmt(m.rows.length)} اتعلّم عليها`; }; doneCnt();
-    const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist ship-edit' }, h('thead', {}, h('tr', {}, ['تم', 'رقم الشحنة', 'القيمة', 'حالة الشحنة (اكتبها)', ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, m.rows.map((r) => { const tick = h('span', { class: 'ship-saved' });
-        const st = h('input', { type: 'text', maxlength: '300', value: r.status || '', placeholder: 'اكتب حالة الشحنة', 'aria-label': 'حالة الشحنة', disabled: !r.id, onchange: () => saveShip(r, st.value.trim(), cb.checked, tick) });
-        const cb = h('input', { type: 'checkbox', class: 'ship-cb', checked: !!r.done, disabled: !r.id, 'aria-label': 'تم الحل للشحنة دي', onchange: () => { tr.classList.toggle('done', cb.checked); saveShip(r, st.value.trim(), cb.checked, tick); } });
-        const tr = h('tr', { class: r.done ? 'done' : '' }, h('td', { class: 'ship-cbcell' }, cb), h('td', { class: 'num', dir: 'ltr' }, r.id || ''), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, st), h('td', {}, tick)); return tr; }),
-        h('tr', { class: 'total' }, h('td', {}, ''), h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(m.amount)), h('td', {}, ''), h('td', {}, '')))));
-    res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العداد ', h('bdi', { dir: 'ltr' }, m.serial)), h('span', { class: 'meta' }, `${fmt(m.shipments)} شحنة · دلوقتي في ${gl} · `, cnt)),
+    const dl = h('datalist', { id: 'reasonlist' }, rs.map((r) => h('option', { value: r })));
+    const note = h('textarea', { rows: '3', maxlength: '300', list: 'reasonlist', placeholder: 'اكتب ملاحظة الحل، مثال: تم الحل بواسطة الفني، مشكلة في السلك', 'aria-label': 'ملاحظة الحل' }, (m.visit && (m.visit.reason || m.visit.note)) || '');
+    const quick = h('div', { class: 'chips' }, rs.slice(0, 6).map((r) => h('button', { type: 'button', class: 'btn sm', onclick: () => { note.value = r; note.focus(); } }, r)));
+    const GL0 = { success: 'Success Water', field: 'Field Water', progress: 'In Progress' };
+    const apply = async () => { try { const r = await api('/api/meter-apply', { method: 'POST', body: { serial: m.serial, note: note.value.trim() } });
+        if (r.group === 'progress') { toast('اتحفظت. العداد لسه في In Progress'); return; }
+        undoToast(m.serial, 'اتنقل لـ ' + GL0[r.group]); state.tabAnim = false; render(); } catch (e) { toast(e.message || 'حصل خطأ'); } };
+    const gl = GL0[m.group];
+    const STATES = [['progress', 'لسه جاري العمل'], ['field', 'لسه مشكلة (Field Water)'], ['success', 'تم الحل (Success Water)']];
+    const saveState = async (r, v, tr) => { try { await api('/api/shipment-status', { method: 'POST', body: { id: r.id, state: v } }); r.state = v; tr.className = 'st-' + v; doneCnt(); } catch (e) { toast(e.message || 'حصل خطأ'); } };
+    const cnt = h('span', { class: 'meta' }); const doneCnt = () => { cnt.textContent = `${fmt(m.rows.filter((r) => r.state === 'success').length)} تم الحل من ${fmt(m.rows.length)}`; }; doneCnt();
+    const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist ship-edit' }, h('thead', {}, h('tr', {}, ['رقم الشحنة', 'القيمة', 'المشكلة الأصلية', 'حالة الشحنة دلوقتي'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, m.rows.map((r) => { const sel = h('select', { 'aria-label': 'حالة الشحنة', disabled: !r.id, onchange: () => saveState(r, sel.value, tr) }, STATES.map(([v, l]) => h('option', { value: v, selected: r.state === v }, l)));
+        const tr = h('tr', { class: 'st-' + r.state }, h('td', { class: 'num', dir: 'ltr' }, r.id || ''), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, r.problem ? (PLABEL[r.problem] || r.problem) : 'بدون حالة'), h('td', {}, sel)); return tr; }),
+        h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(m.amount)), h('td', {}, ''), h('td', {}, '')))));
+    res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العداد ', h('bdi', { dir: 'ltr' }, m.serial)), h('span', { class: 'meta' }, `${fmt(m.shipments)} شحنة · دلوقتي في ${gl}`)),
       h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'الوحدة: ', h('bdi', { dir: 'ltr' }, m.unit || '-')), tbl,
-        h('label', { class: 'rd-field', style: 'margin-top:var(--s-4)' }, h('span', {}, 'الحالة / النتيجة'), note),
-        h('label', { class: 'rd-field' }, h('span', {}, 'تم الحل بواسطة (لو اتحل)'), sel, other),
-        h('div', { class: 'rd-actions', style: 'justify-content:flex-start' }, h('button', { class: 'btn primary', onclick: () => go(true) }, 'تم الحل ← Success Water'), h('button', { class: 'btn', onclick: () => go(false) }, 'لم يتم الحل ← Field Water')))));
+        h('label', { class: 'rd-field', style: 'margin-top:var(--s-4)' }, h('span', {}, 'ملاحظة الحل (بتظهر في Success Water تحت "تم الحل بواسطة")'), note, dl), quick,
+        h('div', { class: 'rd-actions', style: 'justify-content:flex-start;margin-top:var(--s-3)' }, h('button', { class: 'btn primary', onclick: apply }, 'حفظ ونقل العداد')),
+        h('p', { class: 'rd-sub' }, 'كله تم الحل ← Success Water · أي شحنة لسه مشكلة ← Field Water · غير كده يفضل هنا.'))));
   }
   const find = h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد برقمه')),
     h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0' }, inp, h('button', { class: 'btn primary', onclick: () => look() }, 'عرض الشحنات')), res));

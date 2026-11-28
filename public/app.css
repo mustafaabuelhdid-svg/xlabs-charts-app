@@ -476,3 +476,9 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .ship-cb{width:24px;height:24px;accent-color:#16a34a;cursor:pointer}
 .ship-edit tr.done td{background:rgba(34,197,94,.10)}
 .ship-saved{font-size:var(--fs-small);color:#16a34a;font-weight:700;white-space:nowrap}
+
+.ship-edit tr.st-success td{background:rgba(34,197,94,.12)}
+.ship-edit tr.st-field td{background:rgba(226,112,111,.12)}
+.ship-edit select{min-width:190px}
+.ship-edit tbody tr.st-success td{background:rgba(34,197,94,.14)!important}
+.ship-edit tbody tr.st-field td{background:rgba(226,112,111,.14)!important}
