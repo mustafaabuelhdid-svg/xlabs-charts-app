@@ -431,7 +431,7 @@ async function viewDash() {
     ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); return cards; })())
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   const dv = state.dview || 'problems';
-  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'تحليل المشاكل'], ['completed', 'الشحنات المكتملة (اسم مؤقت)']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
+  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, completedCard(vis))];
   return [hero, toolbar, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
