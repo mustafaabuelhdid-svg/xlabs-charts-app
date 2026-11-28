@@ -151,6 +151,19 @@ function pieRows(c) {
 /* ---------- drill-down: click a category to list its shipments ---------- */
 const PLABEL = {};
 /* click a number -> download the list behind it (CSV, opens in Excel). Same file style as the existing downloads. */
+const FLAGS = { en: "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 16%27%3E%3Crect width=%2724%27 height=%2716%27 fill=%27%23fff%27/%3E%3Crect y=%270.00%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%272.46%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%274.92%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%277.38%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%279.85%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%2712.31%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect y=%2714.77%27 width=%2724%27 height=%271.23%27 fill=%27%23b22234%27/%3E%3Crect width=%2710%27 height=%278.6%27 fill=%27%233c3b6e%27/%3E%3C/svg%3E", ar: "data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 16%27%3E%3Crect width=%2724%27 height=%275.4%27 fill=%27%23ce1126%27/%3E%3Crect y=%275.3%27 width=%2724%27 height=%275.4%27 fill=%27%23fff%27/%3E%3Crect y=%2710.6%27 width=%2724%27 height=%275.4%27 fill=%27%23000%27/%3E%3Ccircle cx=%2712%27 cy=%278%27 r=%271.6%27 fill=%27%23c09300%27/%3E%3C/svg%3E" };
+function langPicker() {
+  const cur = window.xlLang.get(); const flag = (l) => h('img', { class: 'flag', src: FLAGS[l], alt: '', width: 24, height: 16 });
+  const menu = h('div', { class: 'langmenu', hidden: true, role: 'listbox' }, [['en', 'English'], ['ar', 'العربية']].map(([l, n]) => h('button', { type: 'button', class: 'langopt' + (l === cur ? ' on' : ''), role: 'option', 'aria-selected': String(l === cur), onclick: () => { menu.hidden = true; if (l !== cur) { window.xlLang.set(l); state.tabAnim = false; render(); } } }, flag(l), h('span', {}, n))));
+  const btn = h('button', { type: 'button', class: 'btn icon ghost langbtn', 'aria-label': 'Language', 'aria-haspopup': 'listbox', onclick: (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; } }, flag(cur));
+  const close = (e) => { if (!wrap.contains(e.target)) menu.hidden = true; }; document.addEventListener('click', close);
+  const wrap = h('div', { class: 'langwrap' }, btn, menu); return wrap;
+}
+function userChip() {
+  const nm = String(state.me.name || state.me.email || '?').trim(); const ini = (nm.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('') || '?').toUpperCase();
+  let hs = 0; for (const ch of String(state.me.email || nm)) hs = (hs * 31 + ch.codePointAt(0)) % 360;
+  return h('div', { class: 'userchip' }, h('span', { class: 'avatar', style: `background:hsl(${hs} 55% 45%)`, 'aria-hidden': 'true' }, ini), h('bdi', {}, nm));
+}
 function exportList(scope, unit, reason) {
   const q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '') + (scope === 'success' && state.sday ? `&day=${encodeURIComponent(state.sday)}` : '');
   fetch('/api/export?' + q, { credentials: 'same-origin' }).then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'حصل خطأ'); } const cd = r.headers.get('Content-Disposition') || ''; const nm = (cd.match(/filename="([^"]+)"/) || [])[1] || 'list.csv'; return r.blob().then((b) => ({ b, nm })); })
@@ -436,8 +449,9 @@ function shell(content) {
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
       h('nav', { class: 'nav' }, tabs.map(([k, l]) => h('button', { class: 'btn' + (state.tab === k ? ' on' : ''), onclick: () => { state.tabAnim = true; state.tab = k; render(); } }, l))),
+      langPicker(),
       themeBtn(),
-      h('div', { class: 'userchip' }, h('bdi', {}, state.me.name || state.me.email)),
+      userChip(),
       h('button', { class: 'btn ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'Sign out')),
     h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content)];
 }

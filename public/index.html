@@ -18,7 +18,7 @@
 <meta name="apple-mobile-web-app-title" content="X-Labs Charts">
 <meta name="application-name" content="X-Labs Charts">
 <meta name="theme-color" content="#092b59">
-<script>try{var t=localStorage.getItem("xl-theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t}catch(e){}</script>
+<script>try{var t=localStorage.getItem("xl-theme")||"light";document.documentElement.dataset.theme=t}catch(e){}</script>
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -29,6 +29,7 @@
 </head>
 <body>
 <div id="app"></div>
+<script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
