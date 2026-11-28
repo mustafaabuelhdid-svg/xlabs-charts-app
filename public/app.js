@@ -241,16 +241,14 @@ function pieTable(rows, total) {
   return h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: counts && i === 0 ? 'hide-sm' : '' }, x)))), tb));
 }
 function miniTable(t) {
-  if (!t || !t.shipments) return null;
-  const row = (label, p, sh, me) => h('tr', {}, h('td', {}, label), h('td', { class: 'num' }, p), h('td', { class: 'num' }, fmt(sh)), h('td', { class: 'num' }, fmt(me)));
-  return h('table', { class: 'tbl mini' },
-    h('thead', {}, h('tr', {}, ['الوصف', 'الشحنات %', 'الشحنات', 'العدادات'].map((x) => h('th', {}, x)))),
-    h('tbody', {},
-      row('عدادات فيها مشاكل (حالة مسجلة)', pct(t.problemShipments / t.shipments), t.problemShipments, t.problemMeters),
-      row('عدادات بدون حالة', pct(t.naShipments / t.shipments), t.naShipments, t.naMeters)));
+  // Meters whose status is not known yet ("جاري العمل عليها"): only two values, as the client engineer asked.
+  if (!t || t.naMeters == null) return null;
+  return h('div', { class: 'statbox' }, h('div', { class: 'stathead' }, 'جاري العمل عليها'), h('table', { class: 'tbl mini' },
+    h('thead', {}, h('tr', {}, ['عدد العدادات', 'إجمالي الشحنات'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, h('tr', {}, h('td', { class: 'num' }, fmt(t.naMeters)), h('td', { class: 'num' }, fmt(t.naShipments))))));
 }
 function chartPie(c) {
-  const rows = pieRows(c);
+  const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
   const total = rows.reduce((a, r) => a + Number(r.value), 0) || 1;
   const W = 400, H = 330, CX = 200, CY = 165, R = 140;
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'pie', role: 'img' });
@@ -287,7 +285,7 @@ function chartPie(c) {
   });
   const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${BLUE[i % BLUE.length]}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
-  const head = t && t.shipments ? h('span', Object.assign({ class: 'click' }, allClick()), `إجمالي الشحنات: ${fmt(t.shipments)}  |  إجمالي العدادات: ${fmt(t.meters)}  ⬇`) : null;
+  const head = t && t.shipments ? h('a', { class: 'click', href: '/api/meters?format=csv', download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
   const left = h('div', { class: 'pieside' }, s, legend);
   return { head, body: h('div', { class: 'piegrid' }, right, left) };
@@ -375,7 +373,7 @@ function renderForceChange() {
 }
 
 function shell(content) {
-  const tabs = [['dash', 'Dashboard'], ['history', 'History']];
+  const tabs = [['dash', 'Dashboard'], ['meters', 'Problem Meters'], ['visits', 'Technician Visits'], ['history', 'History']];
   if (state.me.role === 'admin') tabs.push(['users', 'Users']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
@@ -388,7 +386,7 @@ function shell(content) {
 }
 
 async function render() {
-  const view = { dash: viewDash, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
+  const view = { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -435,6 +433,45 @@ async function viewHistory() {
       h('a', { class: 'btn sm', href: '/api/report.csv?date=' + x.date, download: '' }, 'تنزيل')))));
   return [hero, warn, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'التقارير المحفوظة'), h('span', { class: 'meta' }, `${d.list.length} يوم`)),
     h('div', { class: 'cardbody', style: 'padding:0' }, d.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الشحنات', 'العدادات', '% مشاكل', 'يتمسح بعد', ''].map((x, i) => h('th', { class: i === 4 ? 'hide-sm' : '' }, x)))), h('tbody', {}, rows))) : h('p', { style: 'padding:16px' }, 'مفيش تقارير لسه.')))];
+}
+
+/* ---------- problem meters: one row per meter, no duplicates ---------- */
+function statChips(items) { return h('div', { class: 'chips' }, items.map(([l, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, fmt(v)), h('span', {}, l)))); }
+function listTable(rows, cols, opts = {}) {
+  const PAGE = 100; let q = '', page = 1, flt = 'all';
+  const wrap = h('div', {}), body = h('tbody'), more = h('button', { class: 'btn sm', style: 'display:none', onclick: () => { page++; draw(); } }, 'عرض المزيد'), cnt = h('span', { class: 'meta' });
+  const search = h('input', { type: 'search', placeholder: 'ابحث برقم العداد أو الوحدة أو المشكلة', oninput: (e) => { q = e.target.value.trim().toLowerCase(); page = 1; draw(); } });
+  const fsel = opts.filter ? h('select', { onchange: (e) => { flt = e.target.value; page = 1; draw(); } }, opts.filter.map(([v, l]) => h('option', { value: v }, l))) : null;
+  function draw() {
+    const list = rows.filter((x) => (flt === 'all' || opts.test(x, flt)) && (!q || cols.some((c) => String(c.v(x)).toLowerCase().includes(q))));
+    body.replaceChildren(...list.slice(0, page * PAGE).map((x) => h('tr', {}, cols.map((c) => h('td', { class: c.num ? 'num' : '' }, c.node ? c.node(x) : String(c.v(x)))))));
+    more.style.display = list.length > page * PAGE ? '' : 'none'; cnt.textContent = fmt(list.length) + ' صف';
+  }
+  draw();
+  wrap.append(h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, search, fsel, cnt),
+    h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c.h)))), body)), h('div', { style: 'text-align:center;margin-top:var(--s-3)' }, more));
+  return wrap;
+}
+async function viewMeters() {
+  const d = await api('/api/meters');
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل'), h('div', { class: 'sub' }, 'كل عداد مرة واحدة بدون تكرار، مع عدد شحناته', d.date ? [' · تقرير ', h('bdi', { dir: 'ltr' }, d.date)] : ''));
+  if (!d.available) return [hero, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'تفاصيل الشحنات لسه ما اترفعتش لليوم ده، فمفيش قايمة عدادات.')))];
+  const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
+  return [hero, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/meters?format=csv&date=' + d.date, download: '' }, 'تنزيل CSV'))),
+    h('div', { class: 'cardbody' }, statChips([['عدد العدادات', d.meters], ['إجمالي الشحنات', d.shipments]]), listTable(d.rows, cols)))];
+}
+/* ---------- technician visits: cumulative, resolved and not resolved ---------- */
+async function viewVisits() {
+  const d = await api('/api/visits');
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'زيارات الفنيين'), h('div', { class: 'sub' }, 'تراكمي (مش يومي): كل عداد نزل له فني، مشكلته، شحناته، وهل اتحلت'));
+  const note = !d.total ? h('p', { class: 'notice' }, 'لسه مفيش زيارات متسجلة. البيانات بتتضاف من الـ API (ingest-visits) أو من ملف الفنيين.') : null;
+  const badge = (x) => x.resolved === null ? h('span', { class: 'badge soft' }, 'غير محدد') : x.resolved ? h('span', { class: 'badge ok' }, 'اتحلت') : h('span', { class: 'badge warn' }, 'لسه');
+  const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true },
+    { h: 'اتحلت؟', v: (x) => (x.resolved === null ? 'غير محدد' : x.resolved ? 'اتحلت' : 'لسه'), node: badge }, { h: 'تاريخ الزيارة', v: (x) => x.visited, num: true }];
+  const flt = [['all', 'الكل'], ['resolved', 'اتحلت'], ['unresolved', 'لسه ما اتحلتش']];
+  const test = (x, f) => (f === 'resolved' ? x.resolved === true : x.resolved !== true);
+  return [hero, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'عدادات نزل لها فني'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/visits?format=csv', download: '' }, 'تنزيل CSV'))),
+    h('div', { class: 'cardbody' }, note, statChips([['عدادات نزل لها فني', d.total], ['اتحلت', d.resolved], ['لسه ما اتحلتش', d.unresolved], ['إجمالي شحناتها', d.shipments]]), listTable(d.rows, cols, { filter: flt, test })))];
 }
 
 async function viewUsers() {

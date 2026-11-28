@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT 
 CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS shipments(date TEXT NOT NULL, id TEXT, amount REAL, serial TEXT, unit TEXT, problem TEXT, sdate TEXT);
 CREATE INDEX IF NOT EXISTS shipments_dp ON shipments(date, problem);
+CREATE TABLE IF NOT EXISTS visits(serial TEXT PRIMARY KEY, resolved INTEGER, visited TEXT, problem TEXT, shipments INTEGER, note TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
 `);
@@ -41,6 +42,29 @@ const normDigits = (x) => String(x).replace(/[\u0660-\u0669]/g, (d) => String(d.
 const BOOT_HASH = 'ea24c14dd4e0f56038b78411304cf3c9:6dfc00ce6cac0cdfb30238337ed80098d2770b7ee55c2ce4af998910e9ade5e07b6c527c14329a6636bf2642d73763d0253aaaff14b84b11b5704a435faa97e5';
 const pwMatches = (typed, stored) => { const c = [...new Set([typed, normDigits(typed), typed.trim(), normDigits(typed).trim()])]; return c.some((p) => { try { return checkPass(p, stored); } catch { return false; } }); };
 const envVal = (k) => String(process.env[k] || '').trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
+// Default dashboard layout (v2, per the client engineer): 4 headline numbers in his order, then the problem breakdown.
+function addDefaultCharts(add) {
+  add('إجمالي الشحنات', { type: 'kpi', source: 'totals', metric: 'shipments', width: 'quarter' });
+  add('إجمالي العدادات لهذه الشحنات', { type: 'kpi', source: 'totals', metric: 'meters', width: 'quarter' });
+  add('إجمالي العدادات التي بها مشاكل', { type: 'kpi', source: 'totals', metric: 'problemMeters', width: 'quarter' });
+  add('إجمالي الشحنات لهذه العدادات', { type: 'kpi', source: 'totals', metric: 'problemShipments', width: 'quarter' });
+  add('تحليل مشاكل العدادات والشحنات', { type: 'pie', source: 'types', metric: 'shipments', width: 'full' });
+  add('أكتر العمارات', { type: 'hbar', source: 'buildings', metric: 'shipments', width: 'half' });
+  add('الشحنات على مدار اليوم', { type: 'line', source: 'hours', metric: 'shipments', width: 'half' });
+  add('نسبة المشاكل يوم بيوم', { type: 'line', source: 'history', metric: 'problemPct', width: 'full' });
+}
+const OLD_DEFAULT_TITLES = ['شحنة النهاردة', 'عداد', '% شحنات عليها مشكلة', 'عداد عليه مشكلة', 'تحليل مشاكل العدادات والشحنات', 'أكتر العمارات', 'الشحنات على مدار اليوم', 'نسبة المشاكل يوم بيوم'];
+function migrateLayoutV2() {
+  // Replace the old untouched default layout once. A customised layout (different titles) is left alone.
+  if (db.prepare("SELECT 1 FROM settings WHERE k='layout_v2'").get()) return;
+  const titles = db.prepare('SELECT title FROM charts ORDER BY position,id').all().map((x) => x.title);
+  if (titles.length === OLD_DEFAULT_TITLES.length && titles.every((t, i) => t === OLD_DEFAULT_TITLES[i])) {
+    db.prepare('DELETE FROM charts').run();
+    addDefaultCharts((title, cfg) => db.prepare('INSERT INTO charts(title,config,position) VALUES(?,?,?)').run(title, JSON.stringify(cfg), db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM charts').get().p));
+    console.log('Dashboard layout migrated to v2');
+  } else if (titles.length && titles[0] !== 'إجمالي الشحنات') console.log('Custom dashboard layout kept; v2 headline numbers not applied');
+  db.prepare("INSERT OR REPLACE INTO settings(k,v) VALUES('layout_v2','1')").run();
+}
 function bootstrap() {
   // The admin is synced from env on EVERY boot: create if missing, otherwise fix name/role/password so the env always wins.
   const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = normDigits(envVal('ADMIN_PASSWORD')); const aname = (envVal('ADMIN_NAME') || 'مصطفى').slice(0, 80);
@@ -64,15 +88,9 @@ function bootstrap() {
   }
   if (db.prepare('SELECT COUNT(*) c FROM charts').get().c === 0) {
     const add = (title, cfg) => db.prepare('INSERT INTO charts(title,config,position) VALUES(?,?,?)').run(title, JSON.stringify(cfg), db.prepare('SELECT COALESCE(MAX(position),0)+1 p FROM charts').get().p);
-    add('شحنة النهاردة', { type: 'kpi', source: 'totals', metric: 'shipments', width: 'quarter' });
-    add('عداد', { type: 'kpi', source: 'totals', metric: 'meters', width: 'quarter' });
-    add('% شحنات عليها مشكلة', { type: 'kpi', source: 'totals', metric: 'problemPct', width: 'quarter' });
-    add('عداد عليه مشكلة', { type: 'kpi', source: 'totals', metric: 'problemMeters', width: 'quarter' });
-    add('تحليل مشاكل العدادات والشحنات', { type: 'pie', source: 'types', metric: 'shipments', width: 'full' });
-    add('أكتر العمارات', { type: 'hbar', source: 'buildings', metric: 'shipments', width: 'half' });
-    add('الشحنات على مدار اليوم', { type: 'line', source: 'hours', metric: 'shipments', width: 'half' });
-    add('نسبة المشاكل يوم بيوم', { type: 'line', source: 'history', metric: 'problemPct', width: 'full' });
+    addDefaultCharts(add);
   }
+  migrateLayoutV2();
 }
 // ---------- retention (30 days) ----------
 const KEEP_DAYS = 30, WARN_DAYS = 4;
@@ -185,6 +203,33 @@ function currentUser(req) {
 }
 function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } }
 
+
+// ---------- problem meters (unique per meter) and technician visits ----------
+const NOSTATUS = "(problem IS NULL OR problem='' OR problem='N-A' OR problem='بدون حالة')";
+function latestShipDate() { const r = db.prepare('SELECT MAX(date) d FROM shipments').get(); return r && r.d; }
+function problemMeters(date) {
+  // One row per meter (no duplicates). A meter with several problem types shows its most frequent one.
+  const rows = db.prepare(`SELECT serial, unit, problem, COUNT(*) n FROM shipments WHERE date=? AND serial<>'' AND NOT ${NOSTATUS} GROUP BY serial, problem`).all(date);
+  const by = new Map();
+  for (const x of rows) { const e = by.get(x.serial) || { serial: x.serial, unit: x.unit, shipments: 0, problem: x.problem, top: 0 }; e.shipments += x.n; if (x.n > e.top) { e.top = x.n; e.problem = canonProblem(x.problem); e.unit = x.unit || e.unit; } by.set(x.serial, e); }
+  return [...by.values()].map(({ top, ...e }) => e).sort((a, b) => b.shipments - a.shipments || String(a.serial).localeCompare(String(b.serial)));
+}
+function visitsList() {
+  const d = latestShipDate(); const live = new Map();
+  if (d) for (const m of db.prepare(`SELECT serial, COUNT(*) n, MAX(problem) pr, MAX(unit) unit FROM shipments WHERE date=? AND serial<>'' GROUP BY serial`).all(d)) live.set(m.serial, m);
+  return db.prepare('SELECT * FROM visits ORDER BY visited DESC, serial').all().map((v) => { const l = live.get(v.serial); const pr = canonProblem(v.problem || (l && !/^(N-A|بدون حالة)?$/.test(l.pr || '') ? l.pr : '')) || '';
+    return { serial: v.serial, unit: (l && l.unit) || '', problem: pr, shipments: l ? l.n : (v.shipments || 0), resolved: v.resolved === null ? null : !!v.resolved, visited: v.visited || '', note: v.note || '' }; });
+}
+function ingestVisits(rows) {
+  const d = latestShipDate(); const up = db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,note,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET resolved=excluded.resolved, visited=COALESCE(excluded.visited,visited), problem=COALESCE(NULLIF(excluded.problem,''),problem), shipments=COALESCE(excluded.shipments,shipments), note=COALESCE(excluded.note,note), updated=CURRENT_TIMESTAMP");
+  let n = 0; db.exec('BEGIN');
+  try { for (const x of rows) { const serial = normDigits(String(x.serial ?? '')).trim(); if (!serial) continue;
+      const cnt = d ? db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=? AND serial=?').get(d, serial).c : 0;
+      up.run(serial, x.resolved === true || x.resolved === 1 || x.resolved === '1' || x.resolved === 'resolved' ? 1 : x.resolved === false || x.resolved === 0 || x.resolved === '0' || x.resolved === 'unresolved' ? 0 : null, /^\d{4}-\d{2}-\d{2}/.test(String(x.visited || '')) ? String(x.visited).slice(0, 10) : null, String(x.problem || ''), Number.isFinite(+x.shipments) && x.shipments !== '' && x.shipments != null ? +x.shipments : (cnt || null), x.note ? String(x.note).slice(0, 300) : null); n++; }
+    db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+  return n;
+}
+const ingestAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
 // ---------- routes ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 async function handle(req, res) {
@@ -209,6 +254,13 @@ async function handle(req, res) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Array.isArray(rows) || rows.length > 60000) return json(res, 400, { error: 'need date (YYYY-MM-DD) and rows[]' });
         if (date < cutoff()) return json(res, 400, { error: 'date is past the retention window' });
         importDetails(date, rows); return json(res, 200, { ok: true, date, rows: rows.length });
+      }
+      if (p === '/api/ingest-visits' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 6_000_000); const rows = Array.isArray(body) ? body : body.rows;
+        if (!Array.isArray(rows) || rows.length > 20000) return json(res, 400, { error: 'need rows[] of {serial, resolved, visited?, problem?, note?}' });
+        return json(res, 200, { ok: true, rows: ingestVisits(rows), total: db.prepare('SELECT COUNT(*) c FROM visits').get().c });
       }
       if (p === '/api/login' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
@@ -247,6 +299,25 @@ async function handle(req, res) {
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
+      if (p === '/api/meters' && method === 'GET') {
+        const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];
+        if (url.searchParams.get('format') === 'csv') {
+          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Shipments'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments])];
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="problem-meters-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
+        }
+        return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
+      }
+      if (p === '/api/visits' && method === 'GET') {
+        const rows = visitsList();
+        if (url.searchParams.get('format') === 'csv') {
+          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Shipments', 'Resolved', 'Visit date'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments, x.resolved === null ? '' : x.resolved ? 'resolved' : 'not resolved', x.visited])];
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="technician-visits.csv"', 'Cache-Control': 'no-store' });
+          return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
+        }
+        const res_ = rows.filter((x) => x.resolved === true).length, un = rows.filter((x) => x.resolved === false).length;
+        return json(res, 200, { total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
+      }
       if (p === '/api/report.csv' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);
         if (!row) return json(res, 404, { error: 'مفيش تقرير بالتاريخ ده' });
