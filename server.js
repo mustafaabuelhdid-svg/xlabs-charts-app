@@ -316,7 +316,8 @@ async function handle(req, res) {
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         const res_ = rows.filter((x) => x.resolved === true).length, un = rows.filter((x) => x.resolved === false).length;
-        return json(res, 200, { total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
+        const rs = new Map(); for (const x of rows.filter((x) => x.resolved === true)) { const k = x.note || 'غير محدد'; const e = rs.get(k) || { reason: k, meters: 0, shipments: 0 }; e.meters++; e.shipments += x.shipments; rs.set(k, e); }
+        return json(res, 200, { reasons: [...rs.values()].sort((a, b) => b.shipments - a.shipments), total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
       if (p === '/api/report.csv' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);

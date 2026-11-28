@@ -435,3 +435,5 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .badge.ok{background:rgba(63,176,138,.16);color:#1f7a5c}
 .statbox{margin-top:var(--s-4);max-width:340px}.stathead{font-weight:800;margin-bottom:var(--s-2);color:var(--c-ink)}
 .toolbar input[type=search]{min-width:220px;flex:1}
+
+.seg{display:flex;gap:var(--s-2);justify-content:center;flex-wrap:wrap;margin:0 0 var(--s-4)}

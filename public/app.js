@@ -250,6 +250,16 @@ function summaryCard(t) {
       h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments), row('جاري العمل عليها', t.naMeters, t.naShipments))))));
 }
 function miniTable() { return null; }
+function completedCard(v) {
+  // Completed shipments: resolved technician visits grouped by resolution reason (placeholder: the visit "note" until the real reason source is defined).
+  const rs = (v && v.reasons) || [];
+  const tm = rs.reduce((a, r) => ({ m: a.m + r.meters, s: a.s + r.shipments }), { m: 0, s: 0 });
+  const body = rs.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['تم الحل بواسطة', 'عدد العدادات', 'عدد الشحنات', 'النسبة'].map((x) => h('th', {}, x)))),
+    h('tbody', {}, rs.map((r) => h('tr', {}, h('td', { class: 'mean' }, r.reason), h('td', { class: 'num' }, fmt(r.meters)), h('td', { class: 'num' }, fmt(r.shipments)), h('td', { class: 'num' }, pct(tm.s ? r.shipments / tm.s : 0)))),
+      h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(tm.m)), h('td', { class: 'num' }, fmt(tm.s)), h('td', { class: 'num' }, '100.0%')))))
+    : h('p', { class: 'notice' }, 'لسه مفيش شحنات مكتملة متسجلة.');
+  return h('div', { class: 'card w-full t-summary', style: '--i:4' }, h('div', { class: 'cardhead' }, h('h3', {}, 'الشحنات المكتملة'), h('span', { class: 'meta' }, `${fmt(tm.s)} شحنة · ${fmt(tm.m)} عداد`)), h('div', { class: 'cardbody' }, body));
+}
 function chartPie(c) {
   const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
   const total = rows.reduce((a, r) => a + Number(r.value), 0) || 1;
@@ -416,10 +426,14 @@ async function viewDash() {
     h('h1', {}, 'تحليل مشاكل العدادات والشحنات'),
     h('div', { class: 'sub' }, 'تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)));
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
+  const vis = await api('/api/visits').catch(() => null);
   const body = d.charts.length
     ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); return cards; })())
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
-  return [hero, toolbar, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
+  const dv = state.dview || 'problems';
+  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'تحليل المشاكل'], ['completed', 'الشحنات المكتملة (اسم مؤقت)']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
+  if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, completedCard(vis))];
+  return [hero, toolbar, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
 async function viewHistory() {
