@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, c
 `);
 
 try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
+try { db.exec('ALTER TABLE visits ADD COLUMN reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
@@ -218,14 +219,14 @@ function visitsList() {
   const d = latestShipDate(); const live = new Map();
   if (d) for (const m of db.prepare(`SELECT serial, COUNT(*) n, MAX(problem) pr, MAX(unit) unit FROM shipments WHERE date=? AND serial<>'' GROUP BY serial`).all(d)) live.set(m.serial, m);
   return db.prepare('SELECT * FROM visits ORDER BY visited DESC, serial').all().map((v) => { const l = live.get(v.serial); const pr = canonProblem(v.problem || (l && !/^(N-A|بدون حالة)?$/.test(l.pr || '') ? l.pr : '')) || '';
-    return { serial: v.serial, unit: (l && l.unit) || '', problem: pr, shipments: l ? l.n : (v.shipments || 0), resolved: v.resolved === null ? null : !!v.resolved, visited: v.visited || '', note: v.note || '' }; });
+    return { serial: v.serial, unit: (l && l.unit) || '', problem: pr, shipments: l ? l.n : (v.shipments || 0), resolved: v.resolved === null ? null : !!v.resolved, visited: v.visited || '', note: v.note || '', reason: v.reason || v.note || '' }; });
 }
 function ingestVisits(rows) {
-  const d = latestShipDate(); const up = db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,note,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET resolved=excluded.resolved, visited=COALESCE(excluded.visited,visited), problem=COALESCE(NULLIF(excluded.problem,''),problem), shipments=COALESCE(excluded.shipments,shipments), note=COALESCE(excluded.note,note), updated=CURRENT_TIMESTAMP");
+  const d = latestShipDate(); const up = db.prepare("INSERT INTO visits(serial,resolved,visited,problem,shipments,note,reason,updated) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(serial) DO UPDATE SET reason=COALESCE(NULLIF(excluded.reason,''),reason),  resolved=excluded.resolved, visited=COALESCE(excluded.visited,visited), problem=COALESCE(NULLIF(excluded.problem,''),problem), shipments=COALESCE(excluded.shipments,shipments), note=COALESCE(excluded.note,note), updated=CURRENT_TIMESTAMP");
   let n = 0; db.exec('BEGIN');
   try { for (const x of rows) { const serial = normDigits(String(x.serial ?? '')).trim(); if (!serial) continue;
       const cnt = d ? db.prepare('SELECT COUNT(*) c FROM shipments WHERE date=? AND serial=?').get(d, serial).c : 0;
-      up.run(serial, x.resolved === true || x.resolved === 1 || x.resolved === '1' || x.resolved === 'resolved' ? 1 : x.resolved === false || x.resolved === 0 || x.resolved === '0' || x.resolved === 'unresolved' ? 0 : null, /^\d{4}-\d{2}-\d{2}/.test(String(x.visited || '')) ? String(x.visited).slice(0, 10) : null, String(x.problem || ''), Number.isFinite(+x.shipments) && x.shipments !== '' && x.shipments != null ? +x.shipments : (cnt || null), x.note ? String(x.note).slice(0, 300) : null); n++; }
+      up.run(serial, x.resolved === true || x.resolved === 1 || x.resolved === '1' || x.resolved === 'resolved' ? 1 : x.resolved === false || x.resolved === 0 || x.resolved === '0' || x.resolved === 'unresolved' ? 0 : null, /^\d{4}-\d{2}-\d{2}/.test(String(x.visited || '')) ? String(x.visited).slice(0, 10) : null, String(x.status || x.problem || ''), Number.isFinite(+x.shipments) && x.shipments !== '' && x.shipments != null ? +x.shipments : (cnt || null), x.note ? String(x.note).slice(0, 300) : null, x.reason ? String(x.reason).slice(0, 200) : null); n++; }
     db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
   return n;
 }
@@ -316,7 +317,7 @@ async function handle(req, res) {
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
         const res_ = rows.filter((x) => x.resolved === true).length, un = rows.filter((x) => x.resolved === false).length;
-        const rs = new Map(); for (const x of rows.filter((x) => x.resolved === true)) { const k = x.note || 'غير محدد'; const e = rs.get(k) || { reason: k, meters: 0, shipments: 0 }; e.meters++; e.shipments += x.shipments; rs.set(k, e); }
+        const rs = new Map(); for (const x of rows.filter((x) => x.resolved === true)) { const k = x.reason || 'غير محدد'; const e = rs.get(k) || { reason: k, meters: 0, shipments: 0 }; e.meters++; e.shipments += x.shipments; rs.set(k, e); }
         return json(res, 200, { reasons: [...rs.values()].sort((a, b) => b.shipments - a.shipments), total: rows.length, resolved: res_, unresolved: un, unknown: rows.length - res_ - un, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
       if (p === '/api/report.csv' && method === 'GET') {
