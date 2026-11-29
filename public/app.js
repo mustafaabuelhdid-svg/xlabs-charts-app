@@ -555,14 +555,14 @@ async function pendingView() {
     const cnt = h('span', { class: 'meta' }); const doneCnt = () => { cnt.textContent = `${fmt(m.rows.filter((r) => r.state === 'success').length)} تم الحل من ${fmt(m.rows.length)}`; }; doneCnt();
     const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist ship-edit' }, h('thead', {}, h('tr', {}, ['رقم الشحنة', 'القيمة', 'المشكلة الأصلية', 'حالة الشحنة', 'نوع المشكلة (تم الحل بواسطة)', ''].map((x) => h('th', {}, x)))),
       h('tbody', {}, m.rows.map((r) => {
-        const sel = h('select', { 'aria-label': 'حالة الشحنة', disabled: !r.id, oninput: () => dirty() }, h('option', { value: '', disabled: true, selected: !r.state }, 'اختار الحالة'), ...STATES.map(([v, l]) => h('option', { value: v, selected: r.state === v }, l)));
+        const sel = h('select', { 'aria-label': 'حالة الشحنة', disabled: !r.id || r.locked, oninput: () => dirty() }, h('option', { value: '', disabled: true, selected: !r.state }, 'اختار الحالة'), ...STATES.map(([v, l]) => h('option', { value: v, selected: r.state === v }, l)));
         // Not solved: the meter problems (screen, cable, no meter, modem). Solved: wiring, modem, other. In progress: no type.
         const fillNt = (keep) => { const o = optsFor(sel.value); nt.replaceChildren(h('option', { value: '', disabled: true, selected: !o.includes(keep) }, 'اختار نوع المشكلة'), ...o.map((v) => h('option', { value: v, selected: keep === v }, v))); nt.style.display = o.length ? '' : 'none'; nt.value = o.includes(keep) ? keep : ''; ex.style.display = sel.value === 'success' && false ? '' : 'none'; };
-        const nt = h('select', { 'aria-label': 'نوع المشكلة', disabled: !r.id, oninput: () => { ex.style.display = sel.value === 'success' && false ? '' : 'none'; dirty(); } });
+        const nt = h('select', { 'aria-label': 'نوع المشكلة', disabled: !r.id || r.locked, oninput: () => { ex.style.display = sel.value === 'success' && false ? '' : 'none'; dirty(); } });
         const ex = h('input', { type: 'text', maxlength: '200', value: r.extra || '', placeholder: 'اكتب المشكلة', 'aria-label': 'المشكلة التانية', style: 'margin-top:6px;' + (r.state === 'success' && false ? '' : 'display:none'), oninput: () => dirty() });
         sel.addEventListener('input', () => { fillNt(nt.value); }); fillNt(r.note);
         const msg = h('span', { class: 'ship-msg', role: 'status' });
-        const btn = h('button', { class: 'btn sm primary', disabled: !r.id, onclick: () => save() }, 'حفظ');
+        const btn = h('button', { class: 'btn sm primary', disabled: !r.id || r.locked, title: r.locked ? 'اتحلت قبل كده ومقفولة' : '', onclick: () => save() }, r.locked ? '🔒' : 'حفظ');
         const dirty = () => { btn.textContent = 'حفظ'; msg.textContent = ''; msg.classList.remove('ok'); };
         const save = async () => {
           if (!sel.value) { msg.textContent = 'اختار حالة الشحنة الأول'; msg.classList.remove('ok'); sel.focus(); return; }
@@ -570,7 +570,7 @@ async function pendingView() {
           if (sel.value === 'success' && false && !ex.value.trim()) { msg.textContent = 'اكتب المشكلة التانية'; msg.classList.remove('ok'); ex.focus(); return; }
           btn.disabled = true;
           try { await api('/api/shipment-status', { method: 'POST', body: { id: r.id, state: sel.value, note: sel.value === 'progress' ? '' : nt.value, extra: sel.value === 'success' ? ex.value.trim() : '' } }); r.state = sel.value; r.note = sel.value === 'progress' ? '' : nt.value; tr.className = 'st-' + r.state; msg.textContent = '✓ اتحفظ'; msg.classList.add('ok'); doneCnt(); if (m.rows.every((x) => x.state === 'success' && x.note) || m.rows.some((x) => x.state === 'field' && x.note)) apply(); }
-          catch (e) { msg.textContent = e.message || 'حصل خطأ'; msg.classList.remove('ok'); } btn.disabled = !r.id; };
+          catch (e) { msg.textContent = e.message || 'حصل خطأ'; msg.classList.remove('ok'); } btn.disabled = !r.id || r.locked; };
         const tr = h('tr', { class: r.state ? 'st-' + r.state : '' }, h('td', { class: 'num', dir: 'ltr' }, r.id || ''), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, r.problem ? (PLABEL[r.problem] || r.problem) : 'بدون حالة'), h('td', {}, sel), h('td', {}, nt, ex), h('td', { class: 'ship-act' }, btn, msg)); return tr; }),
         h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(m.amount)), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, '')))));
     res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العداد ', h('bdi', { dir: 'ltr' }, m.serial)), h('span', { class: 'meta' }, `${fmt(m.shipments)} شحنة · دلوقتي في ${gl}`)),
