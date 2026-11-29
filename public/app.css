@@ -510,3 +510,6 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .langopt:hover,.langopt:focus-visible{background:rgba(11,67,216,.08)}.langopt.on{opacity:.55}.langopt .flag{border-radius:2px;box-shadow:0 0 0 1px rgba(0,0,0,.15)}
 .avatar{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:50%;color:#fff;font-weight:700;font-size:.8rem;flex:none}
 html[dir=ltr] td.mean,html[dir=ltr] .tbl td.mean{text-align:left}
+
+.avbtn{all:unset;cursor:pointer;border-radius:50%;display:inline-flex}.avbtn:focus-visible{outline:2px solid var(--c-royal,#0b43d8);outline-offset:2px}
+img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px}

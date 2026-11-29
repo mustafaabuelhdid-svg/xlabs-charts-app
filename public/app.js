@@ -162,7 +162,17 @@ function langPicker() {
 function userChip() {
   const nm = String(state.me.name || state.me.email || '?').trim(); const ini = (nm.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('') || '?').toUpperCase();
   let hs = 0; for (const ch of String(state.me.email || nm)) hs = (hs * 31 + ch.codePointAt(0)) % 360;
-  return h('div', { class: 'userchip' }, h('span', { class: 'avatar', style: `background:hsl(${hs} 55% 45%)`, 'aria-hidden': 'true' }, ini), h('bdi', {}, nm));
+  const av = (photo, big) => photo ? h('img', { class: 'avatar' + (big ? ' pic' : ''), src: photo, alt: '' }) : h('span', { class: 'avatar', style: `background:hsl(${hs} 55% 45%)`, 'aria-hidden': 'true' }, ini);
+  const fi = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true });
+  const shrink = (file) => new Promise((ok, no) => { const u = URL.createObjectURL(file); const im = new Image(); im.onload = () => { const S = 160, cv = document.createElement('canvas'); cv.width = cv.height = S; const x = cv.getContext('2d'); const m = Math.min(im.width, im.height); x.drawImage(im, (im.width - m) / 2, (im.height - m) / 2, m, m, 0, 0, S, S); URL.revokeObjectURL(u); ok(cv.toDataURL('image/jpeg', 0.82)); }; im.onerror = () => no(new Error('الصورة مش مقروءة')); im.src = u; });
+  const btn = h('button', { type: 'button', class: 'avbtn', title: 'صورة البروفايل', 'aria-label': 'صورة البروفايل', onclick: () => { menu.hidden = !menu.hidden; } }, av(state.me.photo));
+  const up = h('button', { type: 'button', class: 'langopt', onclick: () => { menu.hidden = true; fi.click(); } }, state.me.photo ? 'تغيير الصورة' : 'ارفع صورة');
+  const rm = state.me.photo ? h('button', { type: 'button', class: 'langopt', onclick: async () => { menu.hidden = true; try { await api('/api/me/photo', { method: 'DELETE' }); state.me.photo = ''; render(); } catch (e) { toast(e.message || 'حصل خطأ'); } } }, 'شيل الصورة') : null;
+  const menu = h('div', { class: 'langmenu', hidden: true, style: 'direction:rtl' }, up, rm);
+  fi.addEventListener('change', async () => { const f = fi.files[0]; if (!f) return; if (f.size > 8_000_000) { toast('الصورة كبيرة قوي'); return; } try { const data = await shrink(f); const r = await api('/api/me/photo', { method: 'POST', body: { data } }); state.me.photo = r.photo; render(); toast('اتحفظت صورتك'); } catch (e) { toast(e.message || 'حصل خطأ'); } });
+  document.addEventListener('click', (e) => { if (!wrap.contains(e.target)) menu.hidden = true; });
+  const wrap = h('div', { class: 'langwrap' }, btn, menu, fi);
+  return h('div', { class: 'userchip' }, wrap, h('bdi', {}, nm));
 }
 function exportList(scope, unit, reason) {
   const q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '') + (scope === 'success' && state.sday ? `&day=${encodeURIComponent(state.sday)}` : '');
@@ -652,7 +662,7 @@ async function viewUsers() {
     catch (e) { err.textContent = e.message; }
   };
   const rows = users.map((u) => h('tr', {},
-    h('td', { class: 'mean nm' }, u.name || u.email),
+    h('td', { class: 'mean nm' }, u.photo ? h('img', { class: 'avatar sm', src: u.photo, alt: '', style: 'vertical-align:middle;margin-inline-end:8px' }) : null, u.name || u.email),
     h('td', { class: 'mean hide-sm' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', { class: 'rl' }, h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : 'soft') }, u.role === 'admin' ? 'أدمن' : 'مشاهد')),
     h('td', { class: 'act' }, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },

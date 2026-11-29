@@ -29,6 +29,7 @@ db.exec('CREATE TABLE IF NOT EXISTS shipment_status(date TEXT, id TEXT, status T
 try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'"); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN note TEXT'); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN extra TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN photo TEXT'); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN resolved_at TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
@@ -209,7 +210,7 @@ const attempts = new Map();
 function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
-  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
   if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
   return row;
 }
@@ -344,7 +345,13 @@ async function handle(req, res) {
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
-      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set } });
+      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
+      if (p === '/api/me/photo' && method === 'POST') {
+        const b = await readBody(req, 400_000); const d = String(b.data || '');
+        if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(d) || d.length > 150_000) return json(res, 400, { error: 'الصورة لازم تكون JPG/PNG/WebP وأقل من 100 كيلو' });
+        db.prepare('UPDATE users SET photo=? WHERE id=?').run(d, user.id); return json(res, 200, { ok: true, photo: d });
+      }
+      if (p === '/api/me/photo' && method === 'DELETE') { db.prepare('UPDATE users SET photo=NULL WHERE id=?').run(user.id); return json(res, 200, { ok: true }); }
       if (p === '/api/change-password' && method === 'POST') {
         const b = await readBody(req); const np = normDigits(String(b.password || '')).trim();
         if (np.length < 8) return json(res, 400, { error: 'الباسورد 8 حروف على الأقل' });
@@ -501,7 +508,7 @@ async function handle(req, res) {
         const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
         return json(res, 200, { key });
       }
-      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created FROM users ORDER BY id').all() });
+      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
         const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();
         if (nm.length < 2 || pw.length < 8) return json(res, 400, { error: 'الاسم (حرفين على الأقل) وباسورد 8 حروف على الأقل' });
