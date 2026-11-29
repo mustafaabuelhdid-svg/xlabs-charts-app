@@ -534,6 +534,13 @@ async function pendingView() {
         if (r.group === 'progress') { toast(`اتحفظت. العداد لسه في In Progress (${fmt(r.resolved)} من ${fmt(r.total)} اتحلت)`); return; }
         undoToast(m.serial, 'اتنقل لـ ' + GL0[r.group]); state.tabAnim = false; render(); } catch (e) { toast(e.message || 'حصل خطأ'); } };
     const gl = GL0[m.group];
+    if (m.group === 'success' || (m.rows.length && m.rows.every((x) => x.state === 'success'))) {
+      const rt = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['رقم الشحنة', 'القيمة', 'الحالة', 'نوع المشكلة (تم الحل بواسطة)'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, m.rows.map((x) => h('tr', { class: 'st-success' }, h('td', { class: 'num', dir: 'ltr' }, x.id || ''), h('td', { class: 'num' }, x.amount == null ? '' : fmt(x.amount)), h('td', {}, 'تم الحل'), h('td', {}, [x.note, x.extra].filter(Boolean).join(' - ') || '-'))))));
+      res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العداد ', h('bdi', { dir: 'ltr' }, m.serial)), h('span', { class: 'meta' }, `${fmt(m.shipments)} شحنة · تم الحل (Success Water)`)),
+        h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'الوحدة: ', h('bdi', { dir: 'ltr' }, m.unit || '-')), h('p', { class: 'notice' }, '✓ المشكلة اتحلت وتفاصيلها محفوظة.'), rt)));
+      return;
+    }
     const STATES = [['progress', 'لسه جاري العمل'], ['field', 'لم يتم حلها'], ['success', 'تم الحل']];
     const cnt = h('span', { class: 'meta' }); const doneCnt = () => { cnt.textContent = `${fmt(m.rows.filter((r) => r.state === 'success').length)} تم الحل من ${fmt(m.rows.length)}`; }; doneCnt();
     const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist ship-edit' }, h('thead', {}, h('tr', {}, ['رقم الشحنة', 'القيمة', 'المشكلة الأصلية', 'حالة الشحنة', 'نوع المشكلة (تم الحل بواسطة)', ''].map((x) => h('th', {}, x)))),
