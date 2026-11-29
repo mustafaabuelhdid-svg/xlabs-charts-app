@@ -220,7 +220,8 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const NOSTATUS = "(problem IS NULL OR problem='' OR problem='N-A' OR problem='بدون حالة')";
 function latestShipDate() { const r = db.prepare('SELECT MAX(date) d FROM shipments').get(); return r && r.d; }
 const manualSet = (resolvedOnly) => new Set(db.prepare('SELECT serial FROM visits WHERE manual=1' + (resolvedOnly ? ' AND resolved=1' : '')).all().map((x) => x.serial));
-const FIXED_REASONS = ['مشكلة توصيلات', 'مشكلة مودم', 'مشكلة تانية'];
+const FIXED_REASONS = ['مشكلة توصيلات', 'مشكلة مودم', 'مشكلة تانية']; // when the shipment is SOLVED
+const FIELD_REASONS = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; // when it is NOT solved
 const DEFAULT_REASONS = ['فني ميداني', 'حل عن بعد', 'إعادة تشغيل العداد', 'استبدال العداد', 'تغيير الشريحة', 'تم الحل من العميل'];
 function pendingMeters(date) {
   // "In progress" group: meters whose shipments have no status yet, one row per meter, minus the ones already given a manual result.
@@ -391,9 +392,9 @@ async function handle(req, res) {
         const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id) return json(res, 400, { error: 'رقم الشحنة مطلوب' });
         if (!['progress', 'field', 'success'].includes(state)) return json(res, 400, { error: 'اختار حالة الشحنة الأول' });
         const note = String(b.note || '').trim(); const extra = String(b.extra || '').trim().slice(0, 200);
-        if (!FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (note === FIXED_REASONS[2] && !extra) return json(res, 400, { error: 'اكتب المشكلة التانية' });
+        if (state === 'success' && !FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'field' && !FIELD_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'progress' && note) return json(res, 400, { error: 'اختار الحالة الأول' }); if (state === 'success' && note === FIXED_REASONS[2] && !extra) return json(res, 400, { error: 'اكتب المشكلة التانية' });
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
-        db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, note === FIXED_REASONS[2] ? extra : null, user.email, state === 'success' ? cairoDay() : null);
+        db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, state === 'success' && note === FIXED_REASONS[2] ? extra : null, user.email, state === 'success' ? cairoDay() : null);
         return json(res, 200, { ok: true });
       }
       if (p === '/api/meter-apply' && method === 'POST') {
