@@ -411,7 +411,7 @@ async function handle(req, res) {
         }
         return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows });
       }
-      if (p === '/api/pending' && method === 'GET') { const d = latestShipDate() || ''; const rows = d ? pendingMeters(d) : []; return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows }); }
+      if (p === '/api/pending' && method === 'GET') { const d = latestShipDate() || ''; const rows = d ? pendingMeters(d) : []; if (d) { const q = db.prepare("SELECT COALESCE(t.state,'progress') st FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?"); for (const r of rows) { const sts = q.all(d, r.serial).map((x) => x.st); r.status = sts.includes('field') ? 'field' : (sts.length && sts.every((x) => x === 'success') ? 'success' : ''); } } return json(res, 200, { date: d, available: rows.length > 0, meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows }); }
       if (p === '/api/meter-lookup' && method === 'GET') {
         const serial = normDigits(String(url.searchParams.get('serial') || '')).trim(); const d = latestShipDate(); if (!serial || !d) return json(res, 400, { error: 'اكتب رقم العداد' });
         const rows = db.prepare('SELECT id,amount,unit,problem,sdate FROM shipments WHERE date=? AND serial=? ORDER BY id').all(d, serial);
@@ -422,13 +422,38 @@ async function handle(req, res) {
       }
       if (p === '/api/shipment-status' && method === 'POST') {
         const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id) return json(res, 400, { error: 'رقم الشحنة مطلوب' });
-        if (!['progress', 'field', 'success'].includes(state)) return json(res, 400, { error: 'اختار حالة الشحنة الأول' });
-        const note = String(b.note || '').trim(); const extra = String(b.extra || '').trim().slice(0, 200);
-        if (state === 'success' && !FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'field' && !FIELD_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'progress' && note) return json(res, 400, { error: 'اختار الحالة الأول' });
+        if (!['field', 'success'].includes(state)) return json(res, 400, { error: 'اختار حالة الشحنة: تم الحل أو لم يُحل' });
+        const note = ''; const extra = '';
+        // the problem type lives on the METER (/api/meter-set); a shipment only has solved / not solved
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
         { const old = db.prepare("SELECT resolved_at, closed, state FROM shipment_status WHERE date=? AND id=?").get(d, id); if (old && (old.closed || (old.state === 'success' && old.resolved_at && old.resolved_at < cairoDay()))) return json(res, 409, { error: 'الشحنة دي اتحلت قبل كده ومقفولة' }); }
         db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, null, user.email, state === 'success' ? cairoDay() : null);
         return json(res, 200, { ok: true });
+      }
+      if (p === '/api/status-counter' && method === 'GET') {
+        // Meters by status with the problem type chosen on the meter. Latest report day.
+        const d = latestShipDate(); const out = { date: d || '', groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
+        if (d) { const v = db.prepare("SELECT v.resolved, COALESCE(NULLIF(TRIM(CASE WHEN v.resolved=1 THEN v.reason ELSE v.note END),''),'بدون نوع') k, (SELECT COUNT(*) FROM shipments s WHERE s.date=? AND s.serial=v.serial) n FROM visits v WHERE v.manual=1 AND EXISTS (SELECT 1 FROM shipments s WHERE s.date=? AND s.serial=v.serial)").all(d, d);
+          const acc = { success: new Map(), field: new Map() };
+          for (const r of v) { const g = r.resolved === 1 ? 'success' : 'field'; const G = out.groups[g]; G.meters++; G.shipments += r.n; const e = acc[g].get(r.k) || { label: r.k, meters: 0, shipments: 0 }; e.meters++; e.shipments += r.n; acc[g].set(r.k, e); }
+          for (const g of ['success', 'field']) out.groups[g].types = [...acc[g].values()].sort((a, b) => b.meters - a.meters);
+          const pm = pendingMeters(d); out.groups.progress = { meters: pm.length, shipments: pm.reduce((a, x) => a + x.shipments, 0), types: pm.length ? [{ label: 'بدون حالة', meters: pm.length, shipments: pm.reduce((a, x) => a + x.shipments, 0) }] : [] }; }
+        return json(res, 200, out);
+      }
+      if (p === '/api/meter-set' && method === 'POST') {
+        // Status of a whole METER: solved / not solved + its problem type. Applies to all its open shipments and moves it to Success Water / Field Water.
+        const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate(); const state = String(b.state || ''); const note = String(b.note || '').trim();
+        if (!serial || !d) return json(res, 400, { error: 'رقم العداد مطلوب' });
+        if (!['field', 'success'].includes(state)) return json(res, 400, { error: 'اختار الحالة: تم الحل أو لم يُحل' });
+        if (!(state === 'success' ? FIXED_REASONS : FIELD_REASONS).includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' });
+        const ships = db.prepare("SELECT s.id, t.state ost, t.closed, t.resolved_at FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial);
+        if (!ships.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
+        const locked = (x) => x.closed || (x.ost === 'success' && x.resolved_at && x.resolved_at < cairoDay());
+        if (ships.every(locked)) return json(res, 409, { error: 'العداد ده اتحل قبل كده ومقفول' });
+        const up = db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP");
+        for (const x of ships) if (!locked(x)) up.run(d, String(x.id), state, note, null, user.email, state === 'success' ? cairoDay() : null);
+        try { setManual(serial, state === 'success', note, user.email, state === 'field' ? note : null); } catch (e) { return json(res, e.code || 400, { error: e.message }); }
+        return json(res, 200, { ok: true, group: state });
       }
       if (p === '/api/meter-apply' && method === 'POST') {
         // Only when ALL of the meter's shipments are resolved (each with its own note) does it move to Success Water. Otherwise it stays In Progress.
@@ -462,6 +487,12 @@ async function handle(req, res) {
         const SL = { progress: 'لسه جاري العمل', field: 'لم يتم حلها', success: 'تم الحل' };
         const mm = new Map(); for (const x of list) { const k = x.serial || ''; const e = mm.get(k) || { n: 0, amt: 0 }; e.n++; e.amt += Number(x.amount) || 0; mm.set(k, e); }
         const grp = (x) => (isSucc(x) ? 'Success Water' : isNA(x) && man.get(x.serial) !== 0 ? 'In Progress' : 'Field Water');
+        if (unit === 'meters') { // meters list: meter number + problem + status only (no shipments)
+          const ms = new Map(); for (const x of list) { const k = x.serial || ''; const e = ms.get(k) || { serial: k, probs: new Set(), succ: false, field: false, any: false }; if (!isNA(x)) e.probs.add(canonProblem(x.problem)); const t = sst.get(String(x.id)); if (isSucc(x) || (t && t.state === 'success')) e.succ = true; if ((t && t.state === 'field') || man.get(x.serial) === 0) e.field = true; ms.set(k, e); }
+          const st = (e) => (scope === 'success' ? 'تم الحل' : e.field ? 'لم يُحل' : 'جاري العمل');
+          const ml = [...ms.values()].sort((a, b) => String(a.serial).localeCompare(String(b.serial))).map((e) => [e.serial, [...e.probs].join(' + '), st(e)]);
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          return res.end('\ufeff' + [['Meter Serial Number', 'Problem', 'Status'], ...ml].map((r2) => r2.map(csvCell).join(',')).join('\r\n')); }
         const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details', 'Solved on', 'Not solved type'];
         const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
           return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '', t && t.state === 'field' ? t.note || '' : '']; });

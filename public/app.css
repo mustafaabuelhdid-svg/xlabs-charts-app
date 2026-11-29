@@ -513,3 +513,13 @@ html[dir=ltr] td.mean,html[dir=ltr] .tbl td.mean{text-align:left}
 
 .avbtn{all:unset;cursor:pointer;border-radius:50%;display:inline-flex}.avbtn:focus-visible{outline:2px solid var(--c-royal,#0b43d8);outline-offset:2px}
 img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px}
+
+/* status counter: solved / not solved / in progress */
+.sc-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s-3,12px)}
+.sc-box{border:1px solid var(--line,#ddd);border-radius:12px;padding:14px}
+.sc-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.sc-lbl{font-weight:700}.sc-n{font-size:28px}.sc-sub{opacity:.7;font-size:12px}
+.sc-ok{border-inline-start:4px solid #1f9d55}.sc-bad{border-inline-start:4px solid #d64545}.sc-wip{border-inline-start:4px solid #e0a100}
+.sc-types{list-style:none;margin:10px 0 0;padding:0}.sc-types li{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid var(--line,#eee);font-size:13px}
+.sc-none{opacity:.6;margin:10px 0 0;font-size:13px}
+@media(max-width:800px){.sc-grid{grid-template-columns:1fr}}
