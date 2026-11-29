@@ -359,6 +359,18 @@ async function handle(req, res) {
         if (!Array.isArray(rows) || rows.length > 20000) return json(res, 400, { error: 'need rows[] of {serial, resolved, visited?, problem?, note?}' });
         return json(res, 200, { ok: true, rows: ingestVisits(rows), total: db.prepare('SELECT COUNT(*) c FROM visits').get().c });
       }
+      // machine READ of the app edits (meter status + problem type) so Drive can mirror them. Read-only. Bearer <ingest key>. ?day=YYYY-MM-DD (Cairo day, default today) or ?all=1
+      if (p === '/api/edits' && method === 'GET') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const day = url.searchParams.get('day') || cairoDay(); const all = url.searchParams.get('all') === '1';
+        if (!all && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json(res, 400, { error: 'day must be YYYY-MM-DD' });
+        const rows = db.prepare('SELECT serial, resolved, visited, problem, reason, note, by_user, updated FROM visits WHERE manual=1 ORDER BY updated, serial').all()
+          .map((v) => ({ serial: v.serial, state: v.resolved ? 'solved' : 'not_solved', problem_type: v.resolved ? (v.reason || '') : (v.note || ''), solved_date: v.resolved ? (v.visited || '') : '', original_problem: v.problem || '', by: v.by_user || '', edited_at: v.updated, edited_day: cairoDay(v.updated) }))
+          .filter((v) => all || v.edited_day === day);
+        const prog = latestShipDate();
+        return json(res, 200, { day: all ? 'all' : day, report_date: prog || '', count: rows.length, solved: rows.filter((x) => x.state === 'solved').length, not_solved: rows.filter((x) => x.state === 'not_solved').length, rows });
+      }
       if (p === '/api/login' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
