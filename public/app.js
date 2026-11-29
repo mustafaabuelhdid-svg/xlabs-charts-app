@@ -528,7 +528,7 @@ async function pendingView() {
     }
     let m; try { m = await api('/api/meter-lookup?serial=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
     const rs = (await api('/api/reasons').catch(() => ({ reasons: [] }))).reasons;
-    const dl = h('span', {}); const FR = ['مشكلة توصيلات', 'مشكلة مودم', 'مشكلة تانية']; const FF = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; const optsFor = (st) => (st === 'success' ? FR : st === 'field' ? FF : []);
+    const dl = h('span', {}); const FR = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; const FF = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; const optsFor = (st) => (st === 'success' ? FR : st === 'field' ? FF : []);
     const GL0 = { success: 'Success Water', field: 'Field Water', progress: 'In Progress' };
     const apply = async () => { try { const r = await api('/api/meter-apply', { method: 'POST', body: { serial: m.serial } });
         if (r.group === 'progress') { toast(`اتحفظت. العداد لسه في In Progress (${fmt(r.resolved)} من ${fmt(r.total)} اتحلت)`); return; }
@@ -540,9 +540,9 @@ async function pendingView() {
       h('tbody', {}, m.rows.map((r) => {
         const sel = h('select', { 'aria-label': 'حالة الشحنة', disabled: !r.id, oninput: () => dirty() }, h('option', { value: '', disabled: true, selected: !r.state }, 'اختار الحالة'), ...STATES.map(([v, l]) => h('option', { value: v, selected: r.state === v }, l)));
         // Not solved: the meter problems (screen, cable, no meter, modem). Solved: wiring, modem, other. In progress: no type.
-        const fillNt = (keep) => { const o = optsFor(sel.value); nt.replaceChildren(h('option', { value: '', disabled: true, selected: !o.includes(keep) }, 'اختار نوع المشكلة'), ...o.map((v) => h('option', { value: v, selected: keep === v }, v))); nt.style.display = o.length ? '' : 'none'; nt.value = o.includes(keep) ? keep : ''; ex.style.display = sel.value === 'success' && nt.value === FR[2] ? '' : 'none'; };
-        const nt = h('select', { 'aria-label': 'نوع المشكلة', disabled: !r.id, oninput: () => { ex.style.display = sel.value === 'success' && nt.value === FR[2] ? '' : 'none'; dirty(); } });
-        const ex = h('input', { type: 'text', maxlength: '200', value: r.extra || '', placeholder: 'اكتب المشكلة', 'aria-label': 'المشكلة التانية', style: 'margin-top:6px;' + (r.state === 'success' && r.note === FR[2] ? '' : 'display:none'), oninput: () => dirty() });
+        const fillNt = (keep) => { const o = optsFor(sel.value); nt.replaceChildren(h('option', { value: '', disabled: true, selected: !o.includes(keep) }, 'اختار نوع المشكلة'), ...o.map((v) => h('option', { value: v, selected: keep === v }, v))); nt.style.display = o.length ? '' : 'none'; nt.value = o.includes(keep) ? keep : ''; ex.style.display = sel.value === 'success' && false ? '' : 'none'; };
+        const nt = h('select', { 'aria-label': 'نوع المشكلة', disabled: !r.id, oninput: () => { ex.style.display = sel.value === 'success' && false ? '' : 'none'; dirty(); } });
+        const ex = h('input', { type: 'text', maxlength: '200', value: r.extra || '', placeholder: 'اكتب المشكلة', 'aria-label': 'المشكلة التانية', style: 'margin-top:6px;' + (r.state === 'success' && false ? '' : 'display:none'), oninput: () => dirty() });
         sel.addEventListener('input', () => { fillNt(nt.value); }); fillNt(r.note);
         const msg = h('span', { class: 'ship-msg', role: 'status' });
         const btn = h('button', { class: 'btn sm primary', disabled: !r.id, onclick: () => save() }, 'حفظ');
@@ -550,7 +550,7 @@ async function pendingView() {
         const save = async () => {
           if (!sel.value) { msg.textContent = 'اختار حالة الشحنة الأول'; msg.classList.remove('ok'); sel.focus(); return; }
           if (sel.value !== 'progress' && !nt.value) { msg.textContent = 'اختار نوع المشكلة'; msg.classList.remove('ok'); nt.focus(); return; }
-          if (sel.value === 'success' && nt.value === FR[2] && !ex.value.trim()) { msg.textContent = 'اكتب المشكلة التانية'; msg.classList.remove('ok'); ex.focus(); return; }
+          if (sel.value === 'success' && false && !ex.value.trim()) { msg.textContent = 'اكتب المشكلة التانية'; msg.classList.remove('ok'); ex.focus(); return; }
           btn.disabled = true;
           try { await api('/api/shipment-status', { method: 'POST', body: { id: r.id, state: sel.value, note: sel.value === 'progress' ? '' : nt.value, extra: sel.value === 'success' ? ex.value.trim() : '' } }); r.state = sel.value; r.note = sel.value === 'progress' ? '' : nt.value; tr.className = 'st-' + r.state; msg.textContent = '✓ اتحفظ'; msg.classList.add('ok'); doneCnt(); }
           catch (e) { msg.textContent = e.message || 'حصل خطأ'; msg.classList.remove('ok'); } btn.disabled = !r.id; };
