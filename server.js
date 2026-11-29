@@ -411,6 +411,7 @@ async function handle(req, res) {
         if (!sh.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
         const all = sh.every((x) => x.state === 'success'); let group = 'progress';
         try { if (all) { if (sh.some((x) => !x.note.trim())) return json(res, 400, { error: 'اكتب "تم الحل بواسطة" جنب كل شحنة' }); setManual(serial, true, [...new Set(sh.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'success'; }
+          else if (sh.some((x) => x.state === 'field')) { const fr = sh.filter((x) => x.state === 'field'); if (fr.some((x) => !x.note.trim())) return json(res, 400, { error: 'اختار نوع المشكلة جنب كل شحنة لم يتم حلها' }); setManual(serial, false, [...new Set(fr.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'field'; }
           else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) undoManual(serial); } catch (e) { return json(res, e.code || 400, { error: e.message }); }
         return json(res, 200, { ok: true, group, resolved: sh.filter((x) => x.state === 'success').length, total: sh.length });
       }
@@ -429,15 +430,15 @@ async function handle(req, res) {
         const reasonOf = (x) => man.get(x.serial) === 1 ? (notes.get(String(x.id)) || 'غير محدد') : (ing.get(x.serial) || '');
         const isSucc = (x) => man.get(x.serial) === 1 || ing.has(x.serial); let list;
         if (scope === 'success') { list = rows.filter(isSucc); if (dayQ) list = list.filter((x) => dayOf(x) === dayQ); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
-        else { const rest = rows.filter((x) => man.get(x.serial) !== 1); list = scope === 'total' ? rest : scope === 'problem' ? rest.filter((x) => !isNA(x)) : rest.filter(isNA); }
+        else { const rest = rows.filter((x) => man.get(x.serial) !== 1); const isPr = (x) => !isNA(x) || man.get(x.serial) === 0; list = scope === 'total' ? rest : scope === 'problem' ? rest.filter(isPr) : rest.filter((x) => !isPr(x)); }
         // ONE sheet: every meter with all of its shipments and every field (meter columns repeat on each shipment row)
         const sst = new Map(live ? db.prepare('SELECT id, state, note, extra FROM shipment_status WHERE date=?').all(d).map((x) => [String(x.id), x]) : []);
         const SL = { progress: 'لسه جاري العمل', field: 'لم يتم حلها', success: 'تم الحل' };
         const mm = new Map(); for (const x of list) { const k = x.serial || ''; const e = mm.get(k) || { n: 0, amt: 0 }; e.n++; e.amt += Number(x.amount) || 0; mm.set(k, e); }
-        const grp = (x) => (isSucc(x) ? 'Success Water' : isNA(x) ? 'In Progress' : 'Field Water');
-        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details', 'Solved on'];
+        const grp = (x) => (isSucc(x) ? 'Success Water' : isNA(x) && man.get(x.serial) !== 0 ? 'In Progress' : 'Field Water');
+        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details', 'Solved on', 'Not solved type'];
         const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
-          return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '']; });
+          return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '', t && t.state === 'field' ? t.note || '' : '']; });
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-shipments-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + [head, ...lines].map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
