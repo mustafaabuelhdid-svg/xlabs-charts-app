@@ -574,7 +574,7 @@ async function pendingView() {
         const tr = h('tr', { class: r.state ? 'st-' + r.state : '' }, h('td', { class: 'num', dir: 'ltr' }, r.id || ''), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, r.problem ? (PLABEL[r.problem] || r.problem) : 'بدون حالة'), h('td', {}, sel), h('td', {}, nt, ex), h('td', { class: 'ship-act' }, btn, msg)); return tr; }),
         h('tr', { class: 'total' }, h('td', { class: 'mean' }, 'الإجمالي'), h('td', { class: 'num' }, fmt(m.amount)), h('td', {}, ''), h('td', {}, ''), h('td', {}, ''), h('td', {}, '')))));
     res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العداد ', h('bdi', { dir: 'ltr' }, m.serial)), h('span', { class: 'meta' }, `${fmt(m.shipments)} شحنة · دلوقتي في ${gl}`)),
-      h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'الوحدة: ', h('bdi', { dir: 'ltr' }, m.unit || '-')), tbl,
+      h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'الوحدة: ', h('bdi', { dir: 'ltr' }, m.unit || '-')), m.rows.some((x) => x.closed) ? h('p', { class: 'notice' }, 'العداد ده رجعله شحنة جديدة: جرّب عليها تاني. الشحنات القديمة (🔒) مقفولة.') : null, tbl,
         h('div', { class: 'rd-actions', style: 'justify-content:flex-start;margin-top:var(--s-4)' }, h('button', { class: 'btn primary', onclick: apply }, 'حفظ ونقل العداد')), dl,
         h('p', { class: 'rd-sub' }, 'العداد بيروح Success Water بس لما كل شحناته "تم الحل" وكل شحنة ليها نوع المشكلة. غير كده يفضل هنا في In Progress.'))));
   }

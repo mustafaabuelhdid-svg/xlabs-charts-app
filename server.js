@@ -30,6 +30,7 @@ try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAUL
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN note TEXT'); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN extra TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN photo TEXT'); } catch {}
+try { db.exec('ALTER TABLE shipment_status ADD COLUMN closed INTEGER DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE shipment_status ADD COLUMN resolved_at TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
@@ -145,12 +146,18 @@ function importDetails(date, rows) {
 }
 function lockSolvedAndReopen(date, rows, known) {
   // 1) carry every earlier "solved" shipment status (with its type and solve day) onto today's rows, so old solved shipments never reset
-  const prior = db.prepare("SELECT note, extra, resolved_at, by_user FROM shipment_status WHERE id=? AND state='success' AND date<>? ORDER BY date DESC LIMIT 1");
-  const has = db.prepare('SELECT 1 FROM shipment_status WHERE date=? AND id=?'); const put = db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,'success',?,?,?,CURRENT_TIMESTAMP,?)");
+  const prior = db.prepare("SELECT state, note, extra, resolved_at, by_user, closed FROM shipment_status WHERE id=? AND (state IN ('success','field') OR closed=1) AND date<>? ORDER BY date DESC LIMIT 1");
+  const has = db.prepare('SELECT 1 FROM shipment_status WHERE date=? AND id=?'); const put = db.prepare('INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at,closed) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?)');
   const newBySerial = new Map();
-  for (const r of rows) { if (r.id == null) continue; const id = String(r.id);
-    if (known.has(id)) { if (!has.get(date, id)) { const p = prior.get(id, date); if (p) put.run(date, id, p.note, p.extra, p.by_user, p.resolved_at); } }
-    else if (r.serial) newBySerial.set(String(r.serial), (newBySerial.get(String(r.serial)) || 0) + 1); }
+  for (const r of rows) { if (r.id != null && r.serial && !known.has(String(r.id))) newBySerial.set(String(r.serial), (newBySerial.get(String(r.serial)) || 0) + 1); }
+  // retry meters: already solved, or already known as a problem meter, and a NEW shipment arrived. Their old shipments are closed (locked); only the new one is open.
+  const hadField = db.prepare("SELECT 1 FROM shipment_status ss JOIN shipments s ON s.date=ss.date AND s.id=ss.id WHERE s.serial=? AND ss.state='field' LIMIT 1");
+  const retry = new Set([...newBySerial.keys()].filter((sr) => db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(sr) || hadField.get(sr)));
+  for (const r of rows) { if (r.id == null) continue; const id = String(r.id); if (!known.has(id)) continue; const isRetry = !!(r.serial && retry.has(String(r.serial)));
+    if (has.get(date, id)) { if (isRetry) db.prepare("UPDATE shipment_status SET closed=1 WHERE date=? AND id=? AND state<>'success'").run(date, id); continue; }
+    const p = prior.get(id, date);
+    if (p) put.run(date, id, p.state, p.note, p.extra, p.by_user, p.state === 'success' ? p.resolved_at : null, p.closed || (isRetry && p.state === 'field') ? 1 : 0);
+    else if (isRetry) put.run(date, id, 'progress', '', null, 'auto', null, 1); }
   // 2) a solved meter reopens ONLY when a brand-new shipment arrives for it; the old ones stay closed
   for (const [serial] of newBySerial) { const v = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial); if (v && v.manual === 1 && v.resolved === 1) { try { undoManual(serial); console.log('Meter reopened by a new shipment:', serial); } catch {} }
     // a meter already known as a problem meter (some shipment of it was marked "not solved" with a meter problem type) goes straight to Field Water
@@ -411,7 +418,7 @@ async function handle(req, res) {
         if (!rows.length) return json(res, 404, { error: 'العداد ده مش موجود في تقرير ' + d });
         const v = db.prepare('SELECT resolved, reason, note, manual FROM visits WHERE serial=?').get(serial);
         const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const solvedIds = new Set(db.prepare("SELECT id FROM shipment_status WHERE date=? AND state='success'").all(d).map((x) => String(x.id)));
-        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.filter((x) => !solvedIds.has(String(x.id))).some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT state, note, extra, resolved_at FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { locked: !!(st && st.state === 'success' && st.resolved_at && st.resolved_at < cairoDay()), state: st ? st.state : '', note: st ? st.note || '' : '', extra: st ? st.extra || '' : '', id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
+        return json(res, 200, { date: d, serial, unit: rows.find((x) => x.unit)?.unit || '', shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), group: v && v.manual ? (v.resolved ? 'success' : 'field') : rows.filter((x) => !solvedIds.has(String(x.id))).some((x) => !na(x)) ? 'field' : 'progress', visit: v ? { resolved: v.resolved === null ? null : !!v.resolved, reason: v.reason || '', note: v.note || '', manual: !!v.manual } : null, rows: rows.map((x) => { const st = db.prepare('SELECT state, note, extra, resolved_at, closed FROM shipment_status WHERE date=? AND id=?').get(d, String(x.id)); return { closed: !!(st && st.closed), locked: !!(st && (st.closed || (st.state === 'success' && st.resolved_at && st.resolved_at < cairoDay()))), state: st ? st.state : '', note: st ? st.note || '' : '', extra: st ? st.extra || '' : '', id: x.id, amount: x.amount, unit: x.unit || '', problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' }; }) });
       }
       if (p === '/api/shipment-status' && method === 'POST') {
         const b = await readBody(req); const d = latestShipDate(); const id = String(b.id ?? '').trim(); const state = String(b.state || ''); if (!d || !id) return json(res, 400, { error: 'رقم الشحنة مطلوب' });
@@ -419,17 +426,17 @@ async function handle(req, res) {
         const note = String(b.note || '').trim(); const extra = String(b.extra || '').trim().slice(0, 200);
         if (state === 'success' && !FIXED_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'field' && !FIELD_REASONS.includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' }); if (state === 'progress' && note) return json(res, 400, { error: 'اختار الحالة الأول' });
         if (!db.prepare('SELECT 1 FROM shipments WHERE date=? AND id=?').get(d, id)) return json(res, 404, { error: 'الشحنة دي مش في التقرير' });
-        { const old = db.prepare("SELECT resolved_at FROM shipment_status WHERE date=? AND id=? AND state='success'").get(d, id); if (old && old.resolved_at && old.resolved_at < cairoDay()) return json(res, 409, { error: 'الشحنة دي اتحلت قبل كده ومقفولة' }); }
+        { const old = db.prepare("SELECT resolved_at, closed, state FROM shipment_status WHERE date=? AND id=?").get(d, id); if (old && (old.closed || (old.state === 'success' && old.resolved_at && old.resolved_at < cairoDay()))) return json(res, 409, { error: 'الشحنة دي اتحلت قبل كده ومقفولة' }); }
         db.prepare("INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?) ON CONFLICT(date,id) DO UPDATE SET resolved_at=CASE WHEN excluded.state='success' THEN COALESCE(CASE WHEN shipment_status.state='success' THEN shipment_status.resolved_at END, excluded.resolved_at) ELSE NULL END, state=excluded.state, note=excluded.note, extra=excluded.extra, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP").run(d, id, state, note, null, user.email, state === 'success' ? cairoDay() : null);
         return json(res, 200, { ok: true });
       }
       if (p === '/api/meter-apply' && method === 'POST') {
         // Only when ALL of the meter's shipments are resolved (each with its own note) does it move to Success Water. Otherwise it stays In Progress.
         const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate();
-        const sh = d ? db.prepare("SELECT s.id, COALESCE(t.state,'progress') state, COALESCE(t.note,'') note FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial) : [];
+        const sh = d ? db.prepare("SELECT s.id, COALESCE(t.state,'progress') state, COALESCE(t.note,'') note, COALESCE(t.closed,0) closed FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial) : [];
         if (!sh.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
-        const all = sh.every((x) => x.state === 'success'); let group = 'progress';
-        try { if (all) { if (sh.some((x) => !x.note.trim())) return json(res, 400, { error: 'اكتب "تم الحل بواسطة" جنب كل شحنة' }); setManual(serial, true, [...new Set(sh.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'success'; }
+        const open = sh.filter((x) => !x.closed); const all = open.length > 0 && open.every((x) => x.state === 'success'); let group = 'progress';
+        try { if (all) { if (open.some((x) => !x.note.trim())) return json(res, 400, { error: 'اكتب "تم الحل بواسطة" جنب كل شحنة' }); setManual(serial, true, [...new Set(open.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'success'; }
           else if (sh.some((x) => x.state === 'field')) { const fr = sh.filter((x) => x.state === 'field'); if (fr.some((x) => !x.note.trim())) return json(res, 400, { error: 'اختار نوع المشكلة جنب كل شحنة لم يتم حلها' }); setManual(serial, false, [...new Set(fr.map((x) => x.note.trim()))].join(' + '), user.email, null); group = 'field'; }
           else if (db.prepare('SELECT 1 FROM visits WHERE serial=? AND manual=1').get(serial)) undoManual(serial); } catch (e) { return json(res, e.code || 400, { error: e.message }); }
         return json(res, 200, { ok: true, group, resolved: sh.filter((x) => x.state === 'success').length, total: sh.length });
