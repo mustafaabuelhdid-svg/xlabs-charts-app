@@ -1,0 +1,262 @@
+{
+ "date": "2026-11-30",
+ "totals": {
+  "shipments": 2413,
+  "meters": 1040,
+  "problemShipments": 2097,
+  "problemMeters": 789,
+  "naShipments": 316,
+  "naMeters": 251,
+  "amount": 603186,
+  "problemAmount": 522366
+ },
+ "types": [
+  {
+   "key": "شاشه العداد لاتعمل",
+   "raw": "شاشه العداد لاتعمل",
+   "label": "شاشة العداد لا تعمل",
+   "meters": 366,
+   "shipments": 1232
+  },
+  {
+   "key": "timed out",
+   "raw": "timed out",
+   "label": "انتهت مهلة الاتصال بالعداد",
+   "meters": 311,
+   "shipments": 579
+  },
+  {
+   "key": "لا يوجد عداد",
+   "raw": "لا يوجد عداد",
+   "label": "لا يوجد عداد في الوحدة",
+   "meters": 59,
+   "shipments": 163
+  },
+  {
+   "key": "مشاكل سلك",
+   "raw": "مشاكل سلك",
+   "label": "مشاكل في الكابل / السلك",
+   "meters": 33,
+   "shipments": 83
+  },
+  {
+   "key": "[Errno 104] Connection reset by peer",
+   "raw": "[Errno 104] Connection reset by peer",
+   "label": "العداد قطع الاتصال",
+   "meters": 14,
+   "shipments": 34
+  },
+  {
+   "key": "DLMS Add Charge operation failed",
+   "raw": "DLMS Add Charge operation failed",
+   "label": "فشلت عملية الشحن (DLMS)",
+   "meters": 3,
+   "shipments": 3
+  },
+  {
+   "key": "modem off",
+   "raw": "modem off",
+   "label": "الموديم مطفأ",
+   "meters": 2,
+   "shipments": 2
+  },
+  {
+   "key": "battery off",
+   "raw": "battery off",
+   "label": "البطارية مطفأة",
+   "meters": 1,
+   "shipments": 1
+  },
+  {
+   "key": "N-A",
+   "raw": "N-A",
+   "label": "بدون حالة (غير موجود في شيت المشاكل)",
+   "meters": 251,
+   "shipments": 316
+  }
+ ],
+ "buildings": [
+  {
+   "code": "GCB663",
+   "shipments": 56,
+   "meters": 17,
+   "problem": 56
+  },
+  {
+   "code": "GCB554",
+   "shipments": 48,
+   "meters": 15,
+   "problem": 41
+  },
+  {
+   "code": "GCB517",
+   "shipments": 36,
+   "meters": 13,
+   "problem": 36
+  },
+  {
+   "code": "GCB427",
+   "shipments": 34,
+   "meters": 9,
+   "problem": 33
+  },
+  {
+   "code": "GCB409",
+   "shipments": 33,
+   "meters": 11,
+   "problem": 33
+  },
+  {
+   "code": "GCB671",
+   "shipments": 35,
+   "meters": 12,
+   "problem": 33
+  },
+  {
+   "code": "GCB666",
+   "shipments": 33,
+   "meters": 12,
+   "problem": 32
+  },
+  {
+   "code": "GCB590",
+   "shipments": 31,
+   "meters": 7,
+   "problem": 31
+  },
+  {
+   "code": "GCB594",
+   "shipments": 30,
+   "meters": 8,
+   "problem": 30
+  },
+  {
+   "code": "GCB383",
+   "shipments": 35,
+   "meters": 14,
+   "problem": 30
+  }
+ ],
+ "hours": [
+  {
+   "h": 0,
+   "shipments": 35,
+   "problem": 33
+  },
+  {
+   "h": 1,
+   "shipments": 20,
+   "problem": 17
+  },
+  {
+   "h": 2,
+   "shipments": 11,
+   "problem": 10
+  },
+  {
+   "h": 3,
+   "shipments": 17,
+   "problem": 16
+  },
+  {
+   "h": 4,
+   "shipments": 14,
+   "problem": 13
+  },
+  {
+   "h": 5,
+   "shipments": 13,
+   "problem": 12
+  },
+  {
+   "h": 6,
+   "shipments": 7,
+   "problem": 7
+  },
+  {
+   "h": 7,
+   "shipments": 16,
+   "problem": 14
+  },
+  {
+   "h": 8,
+   "shipments": 112,
+   "problem": 104
+  },
+  {
+   "h": 9,
+   "shipments": 227,
+   "problem": 201
+  },
+  {
+   "h": 10,
+   "shipments": 218,
+   "problem": 196
+  },
+  {
+   "h": 11,
+   "shipments": 241,
+   "problem": 210
+  },
+  {
+   "h": 12,
+   "shipments": 232,
+   "problem": 195
+  },
+  {
+   "h": 13,
+   "shipments": 298,
+   "problem": 257
+  },
+  {
+   "h": 14,
+   "shipments": 262,
+   "problem": 217
+  },
+  {
+   "h": 15,
+   "shipments": 212,
+   "problem": 173
+  },
+  {
+   "h": 16,
+   "shipments": 98,
+   "problem": 85
+  },
+  {
+   "h": 17,
+   "shipments": 68,
+   "problem": 59
+  },
+  {
+   "h": 18,
+   "shipments": 71,
+   "problem": 66
+  },
+  {
+   "h": 19,
+   "shipments": 68,
+   "problem": 62
+  },
+  {
+   "h": 20,
+   "shipments": 44,
+   "problem": 36
+  },
+  {
+   "h": 21,
+   "shipments": 48,
+   "problem": 40
+  },
+  {
+   "h": 22,
+   "shipments": 33,
+   "problem": 32
+  },
+  {
+   "h": 23,
+   "shipments": 48,
+   "problem": 42
+  }
+ ]
+}
