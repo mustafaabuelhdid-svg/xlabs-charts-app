@@ -574,8 +574,8 @@ async function pendingView() {
   if (d && d.available) {
     const SB = { success: ['ok', 'تم الحل'], field: ['bad', 'لم يُحل'] };
     const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الحالة', v: () => '', node: (x) => { x._c = x._c || meterCtl(x.serial, { state: x.status === 'success' || x.status === 'field' ? x.status : '', note: '' }); return x._c.st; } }, { h: 'نوع المشكلة', v: () => '', node: (x) => x._c.nt }, { h: '', v: () => '', node: (x) => h('span', { class: 'ship-act' }, x._c.btn, x._c.msg) }];
-    const lt = listTable(d.rows, cols, { filter: [['all', 'الكل'], ['success', 'تم الحل'], ['field', 'لم يُحل'], ['none', 'بدون حالة']], test: (x, f) => (f === 'none' ? !x.status : x.status === f) });
-    out.append(h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'اختار حالة العداد ونوع المشكلة واضغط حفظ. العداد بيروح Success Water أو Field Water.'), lt))); }
+    const lt = listTable(d.rows, cols, { filter: [['all', 'الكل'], ['success', 'تم الحل'], ['field', 'لم يُحل'], ['none', 'بدون حالة']], test: (x, f) => (f === 'none' ? !x.status : x.status === f), needQuery: true });
+    out.append(h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'ابحث برقم العداد، اختار حالته ونوع المشكلة واضغط حفظ. العداد بيروح Success Water أو Field Water.'), lt))); }
   out.append(find);
   return out;
 }
@@ -632,9 +632,9 @@ function listTable(rows, cols, opts = {}) {
   const search = h('input', { type: 'search', placeholder: 'ابحث برقم العداد أو الوحدة أو المشكلة', oninput: (e) => { q = e.target.value.trim().toLowerCase(); page = 1; draw(); } });
   const fsel = opts.filter ? h('select', { onchange: (e) => { flt = e.target.value; page = 1; draw(); } }, opts.filter.map(([v, l]) => h('option', { value: v }, l))) : null;
   function draw() {
-    const list = rows.filter((x) => (flt === 'all' || opts.test(x, flt)) && (!q || cols.some((c) => String(c.v(x)).toLowerCase().includes(q))));
+    const list = (opts.needQuery && !q) ? [] : rows.filter((x) => (flt === 'all' || opts.test(x, flt)) && (!q || cols.some((c) => String(c.v(x)).toLowerCase().includes(q))));
     body.replaceChildren(...list.slice(0, page * PAGE).map((x) => h('tr', opts.onRow ? { class: 'rowlink', style: 'cursor:pointer', onclick: () => opts.onRow(x) } : {}, cols.map((c) => h('td', { class: c.num ? 'num' : '' }, c.node ? c.node(x) : String(c.v(x)))))));
-    more.style.display = list.length > page * PAGE ? '' : 'none'; cnt.textContent = fmt(list.length) + ' صف';
+    more.style.display = list.length > page * PAGE ? '' : 'none'; cnt.textContent = (opts.needQuery && !q) ? 'ابحث برقم العداد عشان يظهر' : fmt(list.length) + ' صف';
   }
   draw();
   wrap.append(h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, search, fsel, cnt),
