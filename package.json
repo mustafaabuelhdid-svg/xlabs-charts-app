@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "type": "commonjs",
-  "scripts": { "start": "node server.js", "test": "node --test tests/api.test.js" },
+  "scripts": { "start": "node server.js", "test": "node --test tests/api.test.js tests/lifecycle.test.js" },
   "engines": { "node": ">=22.13" }
 }

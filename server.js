@@ -11,8 +11,11 @@ const BUILD = String(Math.max(...['server.js', 'public/app.js', 'public/app.css'
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
+// Adds a column; only the harmless "already exists" error is ignored, anything else is logged.
+function addCol(sql) { try { db.exec(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) console.error('schema change failed:', sql, e.message); } }
 db.exec(`
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT, role TEXT NOT NULL DEFAULT 'viewer', pass TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS reports(date TEXT PRIMARY KEY, json TEXT NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -23,19 +26,19 @@ CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS charts(id INTEGER PRIMARY KEY, title TEXT NOT NULL, config TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0);
 `);
 
-try { db.exec('ALTER TABLE shipments ADD COLUMN sdate TEXT'); } catch {}
-try { db.exec('ALTER TABLE visits ADD COLUMN reason TEXT'); } catch {}
+addCol('ALTER TABLE shipments ADD COLUMN sdate TEXT');
+addCol('ALTER TABLE visits ADD COLUMN reason TEXT');
 db.exec('CREATE TABLE IF NOT EXISTS shipment_status(date TEXT, id TEXT, status TEXT, done INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(date,id))');
-try { db.exec("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'"); } catch {}
-try { db.exec('ALTER TABLE shipment_status ADD COLUMN note TEXT'); } catch {}
-try { db.exec('ALTER TABLE shipment_status ADD COLUMN extra TEXT'); } catch {}
-try { db.exec('ALTER TABLE users ADD COLUMN photo TEXT'); } catch {}
-try { db.exec('ALTER TABLE shipment_status ADD COLUMN closed INTEGER DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE shipment_status ADD COLUMN resolved_at TEXT'); } catch {}
-try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
-try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
-try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
+addCol("ALTER TABLE shipment_status ADD COLUMN state TEXT NOT NULL DEFAULT 'progress'");
+addCol('ALTER TABLE shipment_status ADD COLUMN note TEXT');
+addCol('ALTER TABLE shipment_status ADD COLUMN extra TEXT');
+addCol('ALTER TABLE users ADD COLUMN photo TEXT');
+addCol('ALTER TABLE shipment_status ADD COLUMN closed INTEGER DEFAULT 0');
+addCol('ALTER TABLE shipment_status ADD COLUMN resolved_at TEXT');
+addCol('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0');
+addCol('ALTER TABLE visits ADD COLUMN prev TEXT');
+addCol('ALTER TABLE visits ADD COLUMN by_user TEXT');
+addCol('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0');
 db.exec('CREATE TABLE IF NOT EXISTS proj_ship_status(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, id))');
 db.exec('CREATE TABLE IF NOT EXISTS proj_auto(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, prev_state TEXT, prev_reason TEXT, prev_by TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, id))');
 db.exec("CREATE TABLE IF NOT EXISTS pull_requests(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, status TEXT NOT NULL DEFAULT 'pending', done_at TEXT, note TEXT)");
@@ -118,10 +121,10 @@ const ELEC_REASONS = {
 db.exec('CREATE TABLE IF NOT EXISTS proj_reasons(id INTEGER PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, UNIQUE(project, kind, label))');
 if (!db.prepare('SELECT 1 FROM proj_reasons LIMIT 1').get()) { const ri = db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)'); for (const [pk, o] of Object.entries(ELEC_REASONS)) for (const kind of ['problem', 'solved']) o[kind].forEach((l, i) => ri.run(pk, kind, l, i)); }
 const reasonsFor = (pk) => { const o = { problem: [], solved: [] }; for (const r of db.prepare('SELECT id, kind, label FROM proj_reasons WHERE project=? AND active=1 ORDER BY sort, id').all(pk)) o[r.kind].push({ id: r.id, label: r.label }); return o; };
-try { db.exec('ALTER TABLE proj_reasons ADD COLUMN label_en TEXT'); } catch {}
+addCol('ALTER TABLE proj_reasons ADD COLUMN label_en TEXT');
 const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش مطابقة للسيستم': 'SIM does not match the system', 'تم حل مشكلة الشريحة': 'SIM issue fixed', 'عمل ريست/إعادة تشغيل للمودم': 'Modem reset / restart', 'تركيب مودم آخر لتسجيل الشحنة': 'Installed another modem to register the shipment', 'الباقة خلصت (الشريحة)': 'Data plan ran out (SIM)', 'المودم أوفلاين': 'Modem offline', 'إعادة تشغيل المودم فقط': 'Modem restart only', 'السيرفر مود (شحنة أولية)': 'Server mode (initial shipment)', 'تعديل السيرفر مود': 'Server mode adjusted', 'مطابقة الشريحة مع السيستم': 'SIM matched with the system', 'إعادة تشغيل المودم': 'Modem restart', 'محتاج إعادة تشغيل للمودم': 'Modem needs a restart', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين': 'Shared connection (extension), modem came online' };
-try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
-try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
+addCol('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT');
+addCol('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT');
 for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare("UPDATE proj_reasons SET label=? WHERE label=? AND project<>'water'").run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
 // one-time (2026-11-30): electricity reason lists as set by the user. Old reasons are switched off (active=0), never deleted, so recorded statuses keep their text.
 const ELEC_REASONS_V2 = {
@@ -137,8 +140,8 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='elec_reasons_v2'").get()) {
   }
   db.exec("INSERT OR REPLACE INTO settings(k,v) VALUES('elec_reasons_v2','1')");
 }
-try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'"); } catch {}
-try { db.exec("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''"); } catch {}
+addCol("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'");
+addCol("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''");
 const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
@@ -305,11 +308,11 @@ function lockSolvedAndReopen(date, rows, known) {
     if (p) put.run(date, id, p.state, p.note, p.extra, p.by_user, p.state === 'success' ? p.resolved_at : null, p.closed || (isRetry && p.state === 'field') ? 1 : 0);
     else if (isRetry) put.run(date, id, 'progress', '', null, 'auto', null, 1); }
   // 2) a solved meter reopens ONLY when a brand-new shipment arrives for it; the old ones stay closed
-  for (const [serial] of newBySerial) { const v = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial); if (v && v.manual === 1 && v.resolved === 1) { try { undoManual(serial); console.log('Meter reopened by a new shipment:', serial); } catch {} }
+  for (const [serial] of newBySerial) { const v = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial); if (v && v.manual === 1 && v.resolved === 1) { try { undoManual(serial); console.log('Meter reopened by a new shipment:', serial); } catch (e) { console.error('undoManual failed', serial, e.message); } }
     // a meter already known as a problem meter (some shipment of it was marked "not solved" with a meter problem type) goes straight to Field Water
     const cur = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial);
     if (!(cur && cur.manual === 1)) { const fr = db.prepare("SELECT DISTINCT ss.note FROM shipment_status ss JOIN shipments s ON s.date=ss.date AND s.id=ss.id WHERE s.serial=? AND ss.state='field' AND ss.note<>''").all(serial).map((x) => x.note);
-      if (fr.length) { try { setManual(serial, false, fr.join(' + '), 'auto', null); console.log('Known problem meter sent to Field Water:', serial); } catch {} } } }
+      if (fr.length) { try { setManual(serial, false, fr.join(' + '), 'auto', null); console.log('Known problem meter sent to Field Water:', serial); } catch (e) { console.error('auto field failed', serial, e.message); } } } }
 }
 function loadDetailSeeds() {
   const dir = path.join(__dirname, 'seed', 'details'); if (!fs.existsSync(dir)) return;
@@ -378,7 +381,9 @@ function cleanChart(b) {
 
 // ---------- auth ----------
 const attempts = new Map();
-function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
+// The proxy (Railway) appends the real client address at the END of x-forwarded-for; the first entries can be forged by the caller.
+function clientIp(req) { const x = String(req.headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean); return x.length ? x[x.length - 1] : (req.socket.remoteAddress || 'unknown'); }
+function rateLimited(ip) { const now = Date.now(); if (attempts.size > 5000) for (const [k, v] of attempts) if (!v.some((t) => now - t < 15 * 60_000)) attempts.delete(k); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
   const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.perms,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
@@ -458,7 +463,7 @@ function adjustRep(rep) {
 }
 const cairoDay = (t) => { const x = t ? new Date(String(t).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(String(t)) ? '' : 'Z')) : new Date(); return isNaN(x) ? '' : x.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }); };
 // old rows solved before the date was stored: best available date is the last time the row was saved
-try { for (const r of db.prepare("SELECT date, id, updated FROM shipment_status WHERE state='success' AND resolved_at IS NULL").all()) db.prepare('UPDATE shipment_status SET resolved_at=? WHERE date=? AND id=?').run(cairoDay(r.updated), r.date, r.id); } catch {}
+try { for (const r of db.prepare("SELECT date, id, updated FROM shipment_status WHERE state='success' AND resolved_at IS NULL").all()) db.prepare('UPDATE shipment_status SET resolved_at=? WHERE date=? AND id=?').run(cairoDay(r.updated), r.date, r.id); } catch (e) { console.error('resolved_at backfill failed', e.message); }
 function setManual(serial, resolved, reason, who, note) {
   const d = latestShipDate(); const rows = d ? db.prepare('SELECT problem, COUNT(*) n FROM shipments WHERE date=? AND serial=? GROUP BY problem').all(d, serial) : [];
   if (!rows.length) throw Object.assign(new Error('العداد ده مش في تقرير النهارده'), { code: 404 });
@@ -544,7 +549,7 @@ const AUDITED = { '/api/meter-set': 'meter', '/api/meter-apply': 'meter', '/api/
 async function handle(req, res) {
   const p = new URL(req.url, 'http://x').pathname; const ent = req.method === 'POST' ? AUDITED[p] : null; if (!ent) return handleCore(req, res);
   let key = '', before = null, actor = null;
-  try { const u = currentUser(req); actor = u && u.email; const b = await readBody(req); key = ent === 'meter' ? normDigits(String(b.serial || '')).trim() : String(b.id ?? '').trim(); before = key ? (ent === 'meter' ? meterState(key) : shipState(key)) : null; } catch {}
+  try { const u = currentUser(req); actor = u && u.email; const b = await readBody(req); key = ent === 'meter' ? normDigits(String(b.serial || '')).trim() : String(b.id ?? '').trim(); before = key ? (ent === 'meter' ? meterState(key) : shipState(key)) : null; } catch (e) { if (e.message !== 'bad json' && e.message !== 'too large') console.error('audit pre-read failed', e.message); }
   await handleCore(req, res);
   try { if (key && res.statusCode === 200) audit(actor, p.slice(5), ent, key, before, ent === 'meter' ? meterState(key) : shipState(key)); } catch (e) { console.error('audit failed', e.message); }
 }
@@ -562,7 +567,7 @@ async function handleCore(req, res) {
       }
       // machine ingest of per-shipment details (rows never go through Git): Bearer <key created by the admin in the panel>
       if (p === '/api/ingest-details' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get();
         const hv = crypto.createHash('sha256').update(tok).digest('hex');
         if (!tok || !row || row.v.length !== hv.length || !crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
@@ -579,7 +584,7 @@ async function handleCore(req, res) {
       }
       // problem map (serial -> problem type from the problems sheet). Replaces the whole map. Bearer <ingest key>.
       if (p === '/api/problem-map' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 2_000_000); const rows = Array.isArray(body) ? body : body.rows;
         if (!Array.isArray(rows) || rows.length < 1 || rows.length > 20000) return json(res, 400, { error: 'need rows[] of [serial, problem]' });
@@ -589,7 +594,7 @@ async function handleCore(req, res) {
       }
       // one-time import of the water problem list into the DB (source of truth from now on). Also keeps problem_map in sync.
       if (p === '/api/water-problems' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 4_000_000); const rows = body && body.rows;
         if (!Array.isArray(rows) || rows.length < 1 || rows.length > 20000) return json(res, 400, { error: 'need rows[]' });
@@ -603,7 +608,7 @@ async function handleCore(req, res) {
       }
       // the ERP puller pushes its raw recharge rows here (hourly, cumulative snapshot). Validates, then replaces that Cairo day's shipments and rebuilds its report.
       if (p === '/api/ingest-pull' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows; const proj = Array.isArray(body) || !body.project ? 'water' : String(body.project).trim().toLowerCase(); const psrc = proj === 'water' ? 'erp-puller' : 'erp-puller:' + proj.slice(0, 20);
         const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
@@ -665,7 +670,7 @@ async function handleCore(req, res) {
         return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, solved: svw.solved, reopened: svw.reopened, cancelled, no_serial: noSerial });
       }
       if (p === '/api/ingest-visits' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 6_000_000); const rows = Array.isArray(body) ? body : body.rows;
         if (!Array.isArray(rows) || rows.length > 20000) return json(res, 400, { error: 'need rows[] of {serial, resolved, visited?, problem?, note?}' });
@@ -673,7 +678,7 @@ async function handleCore(req, res) {
       }
       // pull-now: the admin asks (POST /api/pull-requests, session); the puller polls GET /api/pull-request and confirms with POST /api/pull-request/done. Bearer <ingest key>.
       if ((p === '/api/pull-request' && method === 'GET') || (p === '/api/pull-request/done' && method === 'POST')) {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         db.exec("UPDATE pull_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-30 minutes')");
         if (method === 'GET') { const r = db.prepare("SELECT id, at FROM pull_requests WHERE status='pending' ORDER BY id LIMIT 1").get(); return json(res, 200, { pending: !!r, id: r ? r.id : null, requested_at: r ? r.at : null }); }
@@ -682,7 +687,7 @@ async function handleCore(req, res) {
       }
       // machine READ of the app edits (meter status + problem type) so Drive can mirror them. Read-only. Bearer <ingest key>. ?day=YYYY-MM-DD (Cairo day, default today) or ?all=1
       if (p === '/api/edits' && method === 'GET') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const day = url.searchParams.get('day') || cairoDay(); const all = url.searchParams.get('all') === '1';
         if (!all && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return json(res, 400, { error: 'day must be YYYY-MM-DD' });
@@ -693,7 +698,7 @@ async function handleCore(req, res) {
         return json(res, 200, { day: all ? 'all' : day, report_date: prog || '', count: rows.length, solved: rows.filter((x) => x.state === 'solved').length, not_solved: rows.filter((x) => x.state === 'not_solved').length, rows });
       }
       if (p === '/api/login' && method === 'POST') {
-        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
         const lg = String(email || '').trim(); const u = db.prepare('SELECT * FROM users WHERE email=?').get(lg.toLowerCase()) || (lg ? db.prepare('SELECT * FROM users').all().find((x) => x.name && normName(x.name) === normName(lg)) : undefined);
         const typed = String(password || ''); if (!u || !(pwMatches(typed, u.pass) || (!u.pw_set && u.role === 'admin' && pwMatches(typed, BOOT_HASH)))) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'اليوزر أو الباسورد غلط' }); }
@@ -1115,5 +1120,18 @@ bootstrap();
 loadDetailSeeds();
 purgeOld();
 setInterval(purgeOld, 3600_000).unref();
-setInterval(() => db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()), 3600_000).unref();
-http.createServer((req, res) => { handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));
+setInterval(() => { try { db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()); } catch (e) { console.error('session purge failed', e.message); } }, 3600_000).unref();
+const server = http.createServer((req, res) => { handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));
+
+// Graceful shutdown: stop taking requests, let running ones finish, close the database cleanly (Railway sends SIGTERM on every deploy).
+let stopping = false;
+function shutdown(sig) {
+  if (stopping) return; stopping = true; console.log(sig + ' received, shutting down');
+  const force = setTimeout(() => { console.error('forced exit'); process.exit(1); }, 8000); force.unref();
+  server.close(() => { try { db.close(); } catch (e) { console.error('db close failed', e.message); } process.exit(0); });
+  if (server.closeIdleConnections) server.closeIdleConnections();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('unhandledRejection', (e) => console.error('unhandledRejection', e && e.stack || e));
+process.on('uncaughtException', (e) => { console.error('uncaughtException', e && e.stack || e); shutdown('uncaughtException'); });
