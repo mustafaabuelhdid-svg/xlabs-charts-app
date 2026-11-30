@@ -49,14 +49,16 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_1'").get()) {
   db.exec("DELETE FROM pulls WHERE status='rejected'; DELETE FROM pulls WHERE status='ok' AND source='erp-puller' AND added=0 AND removed=0 AND EXISTS (SELECT 1 FROM pulls p2 WHERE p2.id>pulls.id AND p2.date=pulls.date AND p2.rows=pulls.rows AND p2.meters=pulls.meters AND p2.source='erp-puller' AND p2.status='ok'); INSERT OR REPLACE INTO settings(k,v) VALUES('pulls_clean_1','1');");
 }
 db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
-CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);`);
+CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);
+CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT NULL, reason TEXT, resolved INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial));`);
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
   const sh = db.prepare('SELECT COUNT(*) c FROM proj_rows WHERE project=? AND day=?').get(project, d).c;
   const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM proj_rows WHERE project=? AND day=? AND serial<>''").get(project, d).c;
-  const pm = db.prepare("SELECT COUNT(DISTINCT serial) c FROM proj_rows WHERE project=? AND day=? AND serial<>'' AND problem=1").get(project, d).c;
-  const ps = db.prepare("SELECT COUNT(*) c FROM proj_rows WHERE project=? AND day=? AND serial IN (SELECT serial FROM proj_rows WHERE project=? AND day=? AND serial<>'' AND problem=1)").get(project, d, project, d).c;
+  // problems are set only in the app (technician flow, table proj_problems), never derived from the ERP rows
+  const pm = db.prepare("SELECT COUNT(DISTINCT r.serial) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
+  const ps = db.prepare("SELECT COUNT(*) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
   return { day: d, totals: [sh, mt, pm, ps] };
 }
 // ---------- helpers ----------
@@ -504,8 +506,8 @@ async function handleCore(req, res) {
           db.exec('BEGIN');
           try { db.prepare('DELETE FROM proj_rows WHERE project=? AND day=?').run(proj, day);
             for (const r of rows) { const id = String(r.ID).trim(); let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); if (!ser && known.has(id)) ser = known.get(id); if (!ser) noSer++; if (Number(r.Docstatus) === 2) canc++;
-              const rc = r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']); const prob = r.Problem != null && r.Problem !== '' ? (String(r.Problem).trim().toUpperCase() === 'N-A' ? 0 : 1) : (/^failed$/i.test(rc.trim()) ? 1 : 0);
-              ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), ser ? prob : 0); }
+              const rc = r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']);
+              ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0); }
             db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
           db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
           const ids = new Set(rows.map((r) => String(r.ID).trim())); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
