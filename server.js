@@ -37,6 +37,7 @@ try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
+db.exec('CREATE TABLE IF NOT EXISTS water_problems(serial TEXT PRIMARY KEY, problem TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'open\', updated TEXT, source TEXT, imported_at TEXT DEFAULT CURRENT_TIMESTAMP)');
 db.exec('CREATE TABLE IF NOT EXISTS problem_map(serial TEXT PRIMARY KEY, problem TEXT NOT NULL)');
 db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, actor TEXT, action TEXT, entity TEXT, key TEXT, old TEXT, new TEXT);
 CREATE INDEX IF NOT EXISTS audit_key ON audit(entity, key);
@@ -416,6 +417,7 @@ const EXPORTS = {
   recharge_events: "SELECT id, at AS 'الوقت (UTC)', rid, serial, event, old, new FROM recharge_events ORDER BY id DESC",
   pulls: "SELECT id, at AS 'الوقت (UTC)', date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC",
   shipments_latest: "SELECT date, id, amount, serial, unit, problem, sdate FROM shipments WHERE date=(SELECT MAX(date) FROM shipments)",
+  water_problems: "SELECT serial AS 'رقم العداد', problem AS 'المشكلة', CASE WHEN status='solved' THEN 'محلول' ELSE 'مفتوح' END AS 'الحالة', updated AS 'آخر تحديث', source AS 'المصدر' FROM water_problems ORDER BY serial",
   solved_shipments: "SELECT project AS 'المشروع', id, serial, unit, amount, tx AS 'وقت العملية', solved_at AS 'اتحلت (UTC)', reopened_at AS 'رجعت (UTC)' FROM solved_shipments ORDER BY solved_at DESC",
   shipment_status: "SELECT date, id, state, note, closed, resolved_at, by_user, updated FROM shipment_status ORDER BY updated DESC",
 };
@@ -494,6 +496,20 @@ async function handleCore(req, res) {
         const ins = db.prepare('INSERT OR REPLACE INTO problem_map(serial, problem) VALUES(?,?)'); db.exec('BEGIN');
         try { db.exec('DELETE FROM problem_map'); for (const r of rows) { const sr = String(r[0] ?? '').trim(), pr = String(r[1] ?? '').trim(); if (sr && pr) ins.run(sr, pr); } db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'failed' }); }
         return json(res, 200, { ok: true, meters: db.prepare('SELECT COUNT(*) c FROM problem_map').get().c });
+      }
+      // one-time import of the water problem list into the DB (source of truth from now on). Also keeps problem_map in sync.
+      if (p === '/api/water-problems' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 4_000_000); const rows = body && body.rows;
+        if (!Array.isArray(rows) || rows.length < 1 || rows.length > 20000) return json(res, 400, { error: 'need rows[]' });
+        const ins = db.prepare("INSERT INTO water_problems(serial,problem,status,updated,source) VALUES(?,?,?,?,'drive import 2026-11-30') ON CONFLICT(serial) DO UPDATE SET problem=excluded.problem, status=excluded.status, updated=excluded.updated");
+        db.exec('BEGIN');
+        try { if (body.mode === 'replace') db.exec('DELETE FROM water_problems');
+          for (const r of rows) { const sr = normDigits(String(r.serial || '')).trim(), pr = String(r.problem || '').trim(); if (sr && pr) ins.run(sr, pr, r.status === 'solved' ? 'solved' : 'open', String(r.updated || '')); }
+          db.exec('DELETE FROM problem_map; INSERT INTO problem_map(serial, problem) SELECT serial, problem FROM water_problems;'); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'failed' }); }
+        const g = (q) => db.prepare(q).get().c;
+        return json(res, 200, { ok: true, meters: g('SELECT COUNT(*) c FROM water_problems'), open: g("SELECT COUNT(*) c FROM water_problems WHERE status='open'"), solved: g("SELECT COUNT(*) c FROM water_problems WHERE status='solved'"), reasons: g('SELECT COUNT(DISTINCT problem) c FROM water_problems'), problem_map: g('SELECT COUNT(*) c FROM problem_map') });
       }
       // the ERP puller pushes its raw recharge rows here (hourly, cumulative snapshot). Validates, then replaces that Cairo day's shipments and rebuilds its report.
       if (p === '/api/ingest-pull' && method === 'POST') {
