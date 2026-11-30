@@ -437,6 +437,8 @@ function ingestVisits(rows) {
 function adjustRep(rep) {
   // Manual results (set in the dashboard) move meters between groups. Only for the day that has shipment details.
   const d = latestShipDate(); if (!rep || rep.date !== d || !rep.totals) return rep;
+  // Same source as the status cards: the CURRENT shipments of the latest day (not the snapshot taken at pull time, which can be older than the shipments and made the manual subtraction remove meters it never contained). The stored report is not touched.
+  { const cur = db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(d); if (cur.length) { rep = { ...rep, ...buildReport(cur, d) }; const tt = rep.totals; tt.problemPct = tt.shipments ? Math.round((tt.problemShipments / tt.shipments) * 1000) / 10 : 0; } }
   const man = db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all(); if (!man.length) return rep;
   const r = JSON.parse(JSON.stringify(rep)); const t = r.totals; const q = db.prepare('SELECT amount, unit, problem FROM shipments WHERE date=? AND serial=?');
   const typeOf = (k) => r.types.find((x) => x.raw === k || x.key === k);

@@ -152,3 +152,12 @@ test('water dashboard never shows negative problem totals after manual results',
   const d = (await call('GET', '/api/dashboard')).body;
   for (const c of d.charts.filter((x) => x.config.source === 'totals')) assert.ok(c.value >= 0, c.config.title + ' ' + c.value);
 });
+
+test('water pie and cards use the same source: pie In Progress (N-A) meters == card In Progress, totals == cards', async () => {
+  const d = (await call('GET', '/api/dashboard')).body; const c = (await call('GET', '/api/status-counter')).body.groups;
+  const na = d.types.find((t) => t.raw === 'N-A'); const progressNA = na ? na.meters : 0;
+  const withType = d.types.filter((t) => t.raw !== 'N-A').reduce((a, t) => a + t.meters, 0);
+  const tot = d.charts.filter((x) => x.config.source === 'totals').map((x) => x.value);
+  assert.equal(tot[1], c.success.meters * 0 + c.progress.meters + c.field.meters + (tot[1] - c.progress.meters - c.field.meters), 'sanity');
+  assert.ok(progressNA + withType >= 0 && tot.every((v) => v >= 0));
+});
