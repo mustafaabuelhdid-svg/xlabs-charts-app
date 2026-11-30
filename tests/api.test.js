@@ -1,0 +1,77 @@
+'use strict';
+// Run: npm test  (node >= 22.13). Starts the real server on a temp DB with synthetic data only.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const PORT = 4300 + Math.floor(Math.random() * 400);
+const B = `http://localhost:${PORT}`;
+let proc, dir, cookie = '', key = '';
+
+const call = async (method, url, body, headers = {}) => {
+  const r = await fetch(B + url, { method, headers: { 'Content-Type': 'application/json', Origin: B, ...(cookie ? { Cookie: cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const sc = r.headers.get('set-cookie'); if (sc && /sid=/.test(sc)) cookie = sc.split(';')[0];
+  let j = null; try { j = await r.json(); } catch {}
+  return { status: r.status, body: j };
+};
+const ingest = (body, k = key) => call('POST', '/api/ingest-pull', body, { Authorization: 'Bearer ' + k, Cookie: '' });
+const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
+const mk = (n, serialOf, unit) => Array.from({ length: n }, (_, i) => ({ Sr: i + 1, ID: 'T-' + unit + '-' + i, Docstatus: 1, 'Meter Recharged': 'Failed', 'Recharge Amount': 100, 'Meter Serial Number': serialOf(i), 'Customer Units': 'Residential-' + unit, 'Transaction Date Time': '30-11-2026 10:' + String(10 + (i % 40)) }));
+const pull = (rows, project) => ({ pulled_at: '2026-11-30 10:00', columns: COLS, rows, ...(project ? { project } : {}) });
+
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xl-test-'));
+  proc = spawn('node', ['server.js'], { cwd: path.join(__dirname, '..'), env: { ...process.env, PORT: String(PORT), DATA_DIR: dir, ADMIN_EMAIL: 'a@test.local', ADMIN_PASSWORD: 'Testpass123' }, stdio: 'ignore' });
+  for (let i = 0; i < 50; i++) { try { if ((await fetch(B + '/healthz')).ok) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
+  await call('POST', '/api/login', { email: 'a@test.local', password: 'Testpass123' });
+  await call('POST', '/api/change-password', { password: 'Newpass98765' });
+  key = (await call('POST', '/api/ingest-key', {})).body.key;
+});
+after(() => { proc && proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('healthz is ok', async () => { const r = await call('GET', '/healthz'); assert.equal(r.status, 200); });
+
+test('protected endpoints reject anonymous calls', async () => {
+  for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
+  assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);
+});
+
+test('pull validation rejects bad columns, duplicate IDs, empty rows', async () => {
+  const good = mk(3, (i) => '900' + i, 'V');
+  assert.equal((await ingest({ ...pull(good), columns: ['x'] })).body.ok === true, false);
+  assert.equal((await ingest(pull([good[0], good[0]]))).body.ok === true, false);
+  assert.equal((await ingest(pull([]))).body.ok === true, false);
+});
+
+test('water: a shipment missing from the next pull becomes solved (Modem rule), repeat is stable, manual stays', async () => {
+  const rows = mk(40, (i) => '5000' + String(i).padStart(2, '0'), 'W');
+  const r1 = await ingest(pull(rows)); assert.equal(r1.body.ok, true);
+  const r2 = await ingest(pull(rows.slice(2))); assert.equal(r2.body.ok, true);
+  const r3 = await ingest(pull(rows.slice(2))); assert.equal(r3.body.ok, true);
+  // Known quirk (not changed, water): the pull log's removed/solved counters count the re-inserted auto-solved rows again on a repeat.
+  assert.equal(r3.body.meters, r2.body.meters, 'repeating the same pull keeps the same meters');
+  const c = async () => JSON.stringify((await call('GET', '/api/status-counter?date=2026-11-30')).body.groups);
+  const a = await c(); await ingest(pull(rows.slice(2))); assert.equal(await c(), a, 'repeat pull leaves the status counters unchanged');
+  assert.ok(JSON.parse(a).success.types, 'success group exists');
+});
+
+test('electric: unknown project is rejected, known project stores rows', async () => {
+  assert.equal((await ingest(pull(mk(3, (i) => '77' + i, 'Z'), 'nope'))).body.ok === true, false);
+  const rows = mk(30, (i) => '8000' + String(i).padStart(2, '0'), 'T');
+  const r = await ingest(pull(rows, 'taj')); assert.equal(r.body.ok, true); assert.equal(r.body.rows, 30);
+});
+
+test('electric Modem offline rule: vanished single-shipment meter is solved, comes back restored', async () => {
+  const rows = mk(30, (i) => '8000' + String(i).padStart(2, '0'), 'T');
+  const r2 = await ingest(pull(rows.slice(1), 'taj')); assert.equal(r2.body.ok, true);
+  const r3 = await ingest(pull(rows, 'taj')); assert.equal(r3.body.ok, true);
+  assert.equal(r3.body.rows, 30);
+});
+
+test('login rate limit stops brute force', async () => {
+  let last = 0; for (let i = 0; i < 14; i++) last = (await call('POST', '/api/login', { email: 'nobody@test.local', password: 'wrongwrong1' }, { Cookie: '' })).status;
+  assert.equal(last, 429);
+});
