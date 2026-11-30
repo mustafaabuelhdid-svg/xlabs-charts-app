@@ -278,7 +278,7 @@ function pieTable(rows, total) {
 async function pullBar() {
   const r = await api('/api/pulls').catch(() => null); if (!r) return null;
   const last = r.last; const head = last ? ['آخر سحب: ', h('b', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) · ', fmt(last.rows), ' شحنة · ', fmt(last.meters), ' عداد', last.added ? ' · +' + fmt(last.added) + ' جديدة' : '', last.removed ? ' · -' + fmt(last.removed) + ' اختفت' : ''] : ['لسه مفيش سحب مسجّل'];
-  const rows = r.list.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date), h('td', {}, fmt(x.rows)), h('td', {}, fmt(x.meters)), h('td', {}, x.added ? '+' + fmt(x.added) : '0'), h('td', {}, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, x.status === 'ok' ? 'تم' : x.status)));
+  const rows = r.list.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date), h('td', {}, fmt(x.rows)), h('td', {}, fmt(x.meters)), h('td', {}, x.added ? '+' + fmt(x.added) : '0'), h('td', {}, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, x.status === 'ok' ? 'تم' : (x.status === 'rejected' ? 'مرفوض: ' + (x.note || '') : x.status))));
   return h('details', { class: 'pullbar' }, h('summary', {}, ...head),
     r.list.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['وقت السحب', 'تاريخ التقرير', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : null);
 }

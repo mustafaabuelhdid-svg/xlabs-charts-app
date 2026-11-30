@@ -37,6 +37,7 @@ try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
+db.exec('CREATE TABLE IF NOT EXISTS problem_map(serial TEXT PRIMARY KEY, problem TEXT NOT NULL)');
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
@@ -377,6 +378,47 @@ async function handle(req, res) {
         const mt = db.prepare('SELECT COUNT(DISTINCT serial) c FROM shipments WHERE date=? AND serial IS NOT NULL').get(date).c;
         db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(date, rows.length, mt, added, removed, String(body.source || 'api').slice(0, 40), 'ok', String(body.note || '').slice(0, 200)); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
         return json(res, 200, { ok: true, date, rows: rows.length, report: reportBuilt, added, removed });
+      }
+      // problem map (serial -> problem type from the problems sheet). Replaces the whole map. Bearer <ingest key>.
+      if (p === '/api/problem-map' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 2_000_000); const rows = Array.isArray(body) ? body : body.rows;
+        if (!Array.isArray(rows) || rows.length < 1 || rows.length > 20000) return json(res, 400, { error: 'need rows[] of [serial, problem]' });
+        const ins = db.prepare('INSERT OR REPLACE INTO problem_map(serial, problem) VALUES(?,?)'); db.exec('BEGIN');
+        try { db.exec('DELETE FROM problem_map'); for (const r of rows) { const sr = String(r[0] ?? '').trim(), pr = String(r[1] ?? '').trim(); if (sr && pr) ins.run(sr, pr); } db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'failed' }); }
+        return json(res, 200, { ok: true, meters: db.prepare('SELECT COUNT(*) c FROM problem_map').get().c });
+      }
+      // the ERP puller pushes its raw recharge rows here (hourly, cumulative snapshot). Validates, then replaces that Cairo day's shipments and rebuilds its report.
+      if (p === '/api/ingest-pull' && method === 'POST') {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows;
+        const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
+        const reject = (why) => { db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(cairoDay(), Array.isArray(rows) ? rows.length : 0, 0, 0, 0, 'erp-puller', 'rejected', why.slice(0, 200)); return json(res, 422, { ok: false, rejected: true, reason: why }); };
+        if (!Array.isArray(rows) || !rows.length || rows.length > 60000) return reject('need rows[] (1..60000)');
+        const keys = Object.keys(rows[0] || {}); const bodyCols = Array.isArray(body.columns) ? body.columns : keys;
+        if (COLS.some((c) => !keys.includes(c)) || COLS.some((c, i) => bodyCols[i] !== c)) return reject('columns changed: expected ' + COLS.join(', '));
+        const idsSeen = new Set(); for (const r of rows) { const id = r.ID == null ? '' : String(r.ID).trim(); if (!id) return reject('row without ID'); if (idsSeen.has(id)) return reject('duplicate ID ' + id); idsSeen.add(id); }
+        const lastRows = Number((db.prepare("SELECT v FROM settings WHERE k='last_pull_rows'").get() || {}).v || 0);
+        if (lastRows && rows.length < 0.95 * lastRows) return reject(`row count dropped from ${lastRows} to ${rows.length} (over 5%)`);
+        const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(body.pulled_at || '')); const day = m ? m[1] : cairoDay();
+        if (day < cutoff()) return reject('date is past the retention window');
+        const sidOf = new Map(db.prepare("SELECT id, MAX(serial) serial FROM shipments WHERE serial IS NOT NULL AND serial<>'' GROUP BY id").all().map((x) => [x.id, x.serial]));
+        const pm = new Map(db.prepare('SELECT serial, problem FROM problem_map').all().map((x) => [x.serial, x.problem]));
+        const fdate = (x) => { const t = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})/.exec(String(x || '')); return t ? `${t[3]}-${t[2]}-${t[1]} ${t[4]}:${t[5]}` : ''; };
+        let fromCache = 0, noSerial = 0, cancelled = 0, badDate = 0;
+        const out = rows.map((r) => { let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); const id = String(r.ID).trim();
+          if (!ser && sidOf.has(id)) { ser = sidOf.get(id); fromCache++; } if (!ser) noSerial++; if (Number(r.Docstatus) === 2) cancelled++; const dt = fdate(r['Transaction Date Time']); if (!dt) badDate++;
+          return { id, amount: r['Recharge Amount'], serial: ser, unit: r['Customer Units'] || '', problem: (ser && pm.get(ser)) || 'N-A', date: dt }; });
+        const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(day).map((x) => x.id)); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
+        importDetails(day, out); saveReport(buildReport(db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(day), day));
+        db.prepare("INSERT INTO settings(k,v) VALUES('last_pull_rows',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(String(rows.length));
+        const ids = new Set(out.map((x) => x.id)); const added = [...ids].filter((x) => !prevAny.has(x)).length, removed = [...before].filter((x) => !ids.has(x)).length;
+        const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM shipments WHERE date=? AND serial IS NOT NULL AND serial<>''").get(day).c;
+        const note = [fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
+        db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, mt, added, removed, 'erp-puller', 'ok', note); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
+        return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, cancelled, no_serial: noSerial });
       }
       if (p === '/api/ingest-visits' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
