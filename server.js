@@ -77,6 +77,7 @@ if (!db.prepare('SELECT 1 FROM proj_reasons LIMIT 1').get()) { const ri = db.pre
 const reasonsFor = (pk) => { const o = { problem: [], solved: [] }; for (const r of db.prepare('SELECT id, kind, label FROM proj_reasons WHERE project=? AND active=1 ORDER BY sort, id').all(pk)) o[r.kind].push({ id: r.id, label: r.label }); return o; };
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
+try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'"); } catch {}
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
@@ -86,6 +87,18 @@ function projTotals(project) {
   const pm = db.prepare("SELECT COUNT(DISTINCT r.serial) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
   const ps = db.prepare("SELECT COUNT(*) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
   return { day: d, totals: [sh, mt, pm, ps] };
+}
+// Electricity dashboard: same numbers/shape as water, problems come only from the technician records (proj_problems)
+function projProbMap(pr) { return new Map(db.prepare('SELECT serial, reason, resolved, solved_reason FROM proj_problems WHERE project=?').all(pr).map((x) => [x.serial, x])); }
+function projReports(pr) {
+  const days = db.prepare('SELECT DISTINCT day FROM proj_rows WHERE project=? ORDER BY day').all(pr).map((x) => x.day); const pm = projProbMap(pr); const q = db.prepare('SELECT serial, unit, amount, tx FROM proj_rows WHERE project=? AND day=?');
+  return days.map((d) => buildReport(q.all(pr, d).map((r) => { const e = r.serial && pm.get(r.serial); return { serial: r.serial, unit: r.unit, amount: r.amount, date: r.tx, problem: e ? (e.resolved ? SOLVED_KEY : e.reason) : 'N-A' }; }), d));
+}
+function projMeterLists(pr) {
+  const day = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!day) return { day: null, meters: [] };
+  const pm = projProbMap(pr); const by = new Map();
+  for (const r of db.prepare('SELECT serial, unit, amount FROM proj_rows WHERE project=? AND day=?').all(pr, day)) { const k = r.serial || ''; if (!k) continue; const e = by.get(k) || { serial: k, unit: r.unit || '', shipments: 0, amount: 0 }; e.shipments++; e.amount += Number(r.amount) || 0; by.set(k, e); }
+  return { day, meters: [...by.values()].map((m) => { const e = pm.get(m.serial); return Object.assign(m, e ? { group: e.resolved ? 'success' : 'field', reason: e.reason, solved_reason: e.solved_reason } : { group: 'progress' }); }) };
 }
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
@@ -189,7 +202,7 @@ function saveReport(r) {
 const canonProblem = (p) => { const k = String(p ?? '').trim(); return (TYPE_MERGE[k] && TYPE_MERGE[k].key) || k; };
 
 // Report numbers from the shipment rows (same shape the daily report file had). Used when a pull sends report:true.
-const NA_KEY = 'N-A';
+const NA_KEY = 'N-A'; const SOLVED_KEY = '__solved';
 const REPORT_LABELS = { 'شاشه العداد لاتعمل': 'شاشة العداد لا تعمل', 'timed out': 'انتهت مهلة الاتصال بالعداد', 'N-A': 'بدون حالة (غير موجود في شيت المشاكل)', 'لا يوجد عداد': 'لا يوجد عداد في الوحدة', 'مشاكل سلك': 'مشاكل في الكابل / السلك', 'كابل': 'مشكلة في الكابل', '[Errno 104] Connection reset by peer': 'العداد قطع الاتصال', 'DLMS Add Charge operation failed': 'فشلت عملية الشحن (DLMS)', 'modem off': 'الموديم مطفأ', 'battery off': 'البطارية مطفأة', 'مشكله في السلك': 'مشكلة في السلك', 'مفكوك': 'العداد مفكوك' };
 function buildReport(rows, date) {
   const ship = new Map(), met = new Map(), bld = new Map(), hours = new Array(24).fill(0), hprob = new Array(24).fill(0), allm = new Set(); let amt = 0, amtp = 0;
@@ -198,13 +211,13 @@ function buildReport(rows, date) {
     ship.set(p, (ship.get(p) || 0) + 1); if (!met.has(p)) met.set(p, new Set()); met.get(p).add(key); allm.add(key);
     const u = String(r.unit || ''); const parts = u.split('-'); const b = parts.length >= 3 ? parts[1] : 'غير معروف'; const e = bld.get(b) || [0, new Set(), 0]; e[0]++; e[1].add(key);
     const h = r.date && /^\d{4}-\d{2}-\d{2}[ T]\d{2}/.test(String(r.date)) ? Number(String(r.date).slice(11, 13)) : 0; hours[h]++;
-    const isp = p !== NA_KEY; if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
-  const tot = rows.length, na = ship.get(NA_KEY) || 0;
-  const order = [...ship.keys()].filter((k) => k !== NA_KEY).sort((a, b) => ship.get(b) - ship.get(a));
+    const isp = p !== NA_KEY && p !== SOLVED_KEY; if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
+  const tot = rows.length, na = ship.get(NA_KEY) || 0, sol = ship.get(SOLVED_KEY) || 0, solM = met.get(SOLVED_KEY) ? met.get(SOLVED_KEY).size : 0;
+  const order = [...ship.keys()].filter((k) => k !== NA_KEY && k !== SOLVED_KEY).sort((a, b) => ship.get(b) - ship.get(a));
   const types = order.map((k) => ({ key: k, raw: k, label: REPORT_LABELS[k] || k, meters: met.get(k).size, shipments: ship.get(k) }));
   if (na) types.push({ key: NA_KEY, raw: NA_KEY, label: REPORT_LABELS['N-A'], meters: met.get(NA_KEY).size, shipments: na });
   const top = [...bld.entries()].sort((a, b) => b[1][2] - a[1][2]).slice(0, 10);
-  return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na, problemMeters: allm.size - (met.get(NA_KEY) ? met.get(NA_KEY).size : 0), naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
+  return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na - sol, problemMeters: allm.size - (met.get(NA_KEY) ? met.get(NA_KEY).size : 0) - solM, naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
 }
 function importDetails(date, rows) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Array.isArray(rows)) throw new Error('invalid details');
@@ -607,7 +620,7 @@ async function handleCore(req, res) {
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
-      if (p === '/api/me') return json(res, 200, { user: { email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
+      if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
       if (p === '/api/me/photo' && method === 'POST') {
         const b = await readBody(req, 400_000); const d = String(b.data || '');
         if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(d) || d.length > 150_000) return json(res, 400, { error: 'الصورة لازم تكون JPG/PNG/WebP وأقل من 100 كيلو' });
@@ -684,6 +697,39 @@ async function handleCore(req, res) {
       if (p === '/api/proj-meters' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         return json(res, 200, { list: db.prepare('SELECT serial, reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? ORDER BY resolved, updated DESC LIMIT 500').all(pr) });
+      }
+      if (p === '/api/proj-dashboard' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        const reports = projReports(pr); const dates = reports.map((r) => r.date); const q = url.searchParams.get('date'); const date = dates.includes(q) ? q : dates[dates.length - 1] || '';
+        const di = dates.indexOf(date); const prevDate = di > 0 ? dates[di - 1] : null;
+        const charts = reports.length ? db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => { const o = resolveChart(r, reports, date); if (prevDate && o.config.source === 'totals') { o.prevValue = resolveChart(r, reports, prevDate).value; o.prevDate = prevDate; } return o; }) : [];
+        const rep = reports.find((r) => r.date === date); const tot = new Map();
+        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A') continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
+        const top = [...tot.values()].sort((a, b) => b.sum - a.sum).slice(0, 3);
+        return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend: { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) } });
+      }
+      if (p === '/api/proj-status-counter' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        const L = projMeterLists(pr); const out = { date: L.day || '', groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
+        const acc = { success: new Map(), field: new Map(), progress: new Map() };
+        for (const m of L.meters) { const g = m.group; const key = g === 'success' ? (m.solved_reason || 'غير محدد') : g === 'field' ? (m.reason || 'غير محدد') : 'بدون حالة'; const G = out.groups[g]; G.meters++; G.shipments += m.shipments; const e = acc[g].get(key) || { label: key, meters: 0, shipments: 0 }; e.meters++; e.shipments += m.shipments; acc[g].set(key, e); }
+        for (const g of Object.keys(acc)) out.groups[g].types = [...acc[g].values()].sort((a, b) => b.meters - a.meters);
+        return json(res, 200, out);
+      }
+      if (p === '/api/proj-pending' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        const L = projMeterLists(pr); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: rows.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount })) });
+      }
+      if (p === '/api/proj-export' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        const scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
+        const L = projMeterLists(pr); if (!L.day) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
+        const want = (m) => scope === 'total' ? true : scope === 'problem' ? m.group === 'field' : scope === 'progress' ? m.group === 'progress' : scope === 'success' ? m.group === 'success' && (!reasonQ || m.solved_reason === reasonQ) : false;
+        const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Field', success: 'Success' }; let lines;
+        if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Shipments', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
+        else { const by = new Map(ms.map((m) => [m.serial, m])); lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Status', 'Problem', 'Solved by', 'Time'], ...db.prepare('SELECT id, amount, serial, unit, tx FROM proj_rows WHERE project=? AND day=? ORDER BY serial, id').all(pr, L.day).filter((r) => by.has(r.serial || '')).map((r) => { const m = by.get(r.serial || ''); return [r.id, r.amount, r.serial, r.unit, GL[m.group], m.reason || '', m.solved_reason || '', r.tx || '']; })]; }
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + pr + '-' + scope + '-' + unit + '.csv"', 'Cache-Control': 'no-store' });
+        return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
       if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
       if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
@@ -893,7 +939,7 @@ async function handleCore(req, res) {
         const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
         return json(res, 200, { key });
       }
-      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo FROM users ORDER BY id').all() });
+      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo,lang FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
         const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();
         if (nm.length < 2 || pw.length < 8) return json(res, 400, { error: 'الاسم (حرفين على الأقل) وباسورد 8 حروف على الأقل' });
@@ -916,6 +962,7 @@ async function handleCore(req, res) {
           if (db.prepare('SELECT id,email,name FROM users').all().some((x) => x.id !== id && ((x.name && normName(x.name) === normName(nm)) || x.email === nm.toLowerCase()))) return json(res, 400, { error: 'الاسم ده مستخدم' });
           db.prepare('UPDATE users SET name=? WHERE id=?').run(nm, id);
         }
+        if (b.lang !== undefined) { if (!['ar', 'en'].includes(b.lang)) return json(res, 400, { error: 'لغة غلط' }); db.prepare('UPDATE users SET lang=? WHERE id=?').run(b.lang, id); }
         if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); }
         return json(res, 200, { ok: true });
       }

@@ -46,6 +46,7 @@
     [/^تنبيه: (\d+) (?:تقارير|تقرير) \(من (.+) إلى (.+)\) هتتمسح (.+)\.$/, (m, a, f, t, w) => `Warning: ${a} report(s) (${f} to ${t}) will be deleted ${w}.`],
     [/^الشحنات المكتملة · (.+)$/, (m, a) => `Completed shipments · ${a}`], [/^الجدول فيه (.+) شحنة من (.+)، باقي التفاصيل لسه مش مرفوعة\.?$/, (m, a, b) => `The table has ${a} of ${b} shipments, the rest of the details are not uploaded yet.`],
   ];
+  Object.assign(D, { 'لوحة التحكم': 'Dashboard', 'عدادات المشاكل': 'Problem Meters', 'زيارات الفنيين': 'Technician Visits', 'السجل': 'History', 'المستخدمين': 'Users', 'قاعدة البيانات': 'Database', 'تسجيل الخروج': 'Sign out', 'المشاريع': 'Projects', 'كل المشاريع': 'All projects', 'لم يُحل': 'Not solved', 'جاري العمل': 'In Progress', 'تم الحل': 'Solved', 'المشروع': 'Project', 'اللغة': 'Language', 'عربي': 'Arabic', 'اتحفظت اللغة': 'Language saved', 'اختر الحالة': 'Choose status', 'اختر السبب': 'Choose reason', 'الحالة': 'Status', 'السبب': 'Reason', 'اكتب رقم العداد': 'Enter the meter number', 'اتنقل لـ تم الحل': 'Moved to Solved', 'اتنقل لـ لم يُحل': 'Moved to Not solved' });
   for (const k of Object.keys(D)) { const t = k.trim(); if (t !== k && !(t in D)) D[t] = D[k].trim(); }
   const AR = /[\u0600-\u06FF]/; const tr = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
   const ATTR = ['placeholder', 'title', 'aria-label'];
