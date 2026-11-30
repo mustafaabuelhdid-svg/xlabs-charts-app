@@ -72,7 +72,7 @@ test('electric Modem offline rule: vanished single-shipment meter is solved, com
 });
 
 test('login rate limit stops brute force', async () => {
-  let last = 0; for (let i = 0; i < 14; i++) last = (await call('POST', '/api/login', { email: 'nobody@test.local', password: 'wrongwrong1' }, { Cookie: '' })).status;
+  let last = 0; for (let i = 0; i < 14; i++) last = (await call('POST', '/api/login', { email: 'nobody@test.local', password: 'wrongwrong1' }, { Cookie: '', 'X-Forwarded-For': '7.7.7.7' })).status;
   assert.equal(last, 429);
 });
 
@@ -99,7 +99,8 @@ test('static: index versions app/theme/i18n, those are cached long and compresse
 
 test('water building search shows the new status and reason per meter and per shipment', async () => {
   const rows = mk(4, (i) => '6100' + i, 'GCB777-GCA00x').map((r, i) => ({ ...r, 'Customer Units': 'Residential-GCB777-GCA00' + i }));
-  assert.equal((await ingest(pull(rows))).body.ok, true);
+  const base = mk(40, (i) => '5000' + String(i).padStart(2, '0'), 'W').slice(2); // keep the earlier water rows so the 5% drop guard stays quiet
+  const ir = await ingest(pull([...base, ...rows])); assert.equal(ir.body.ok, true, JSON.stringify(ir.body));
   assert.equal((await call('POST', '/api/meter-set', { serial: '61000', state: 'field', note: 'سلك العداد' })).status, 200);
   assert.equal((await call('POST', '/api/meter-set', { serial: '61001', state: 'success', note: 'مشكلة توصيلات' })).status, 200);
   const r = (await call('GET', '/api/building-lookup?b=GCB777')).body; assert.ok(r.meters.length === 4);
