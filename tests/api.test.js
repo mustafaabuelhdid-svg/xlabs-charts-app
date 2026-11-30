@@ -86,3 +86,7 @@ test('backup: runs, passes the restore self-test, shows in status; stays admin-o
   assert.ok(fs.existsSync(path.join(dir, 'backups', st.body.files[0])));
   assert.equal((await call('POST', '/api/db/backup-now', {}, { Cookie: '' })).status, 401);
 });
+
+test('schema_version: baseline migration applied once and visible in status', async () => {
+  const st = await call('GET', '/api/db/backup-status'); assert.equal(st.body.schema, 1);
+});

@@ -575,6 +575,24 @@ function backupIfDue() {
     if (hr >= 3 && ld !== cairoDay()) runBackup();
   } catch (e) { console.error('backup failed', e.message); }
 }
+
+// ---------- numbered schema migrations ----------
+// Every change to the data layout from now on is a new entry here. Each runs once, inside a transaction, after an automatic safety copy.
+// Version 1 = the layout as it was before this runner existed (tables above, addCol columns, elec_reasons_v2, dashboard layout v2). It changes nothing.
+db.exec('CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)');
+const MIGRATIONS = [
+  { version: 1, name: 'baseline (existing layout, no data change)', up: () => {} },
+];
+function runMigrations() {
+  const done = new Set(db.prepare('SELECT version FROM schema_version').all().map((r) => r.version));
+  for (const m of MIGRATIONS.slice().sort((a, b) => a.version - b.version)) {
+    if (done.has(m.version)) continue;
+    if (m.version > 1) { fs.mkdirSync(BACKUP_DIR, { recursive: true }); const f = path.join(BACKUP_DIR, 'pre-migration-v' + m.version + '.db'); try { fs.unlinkSync(f); } catch {} db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`); }
+    db.exec('BEGIN');
+    try { m.up(); db.prepare('INSERT INTO schema_version(version,name,applied_at) VALUES(?,?,?)').run(m.version, m.name, new Date().toISOString()); db.exec('COMMIT'); console.log('migration applied: v' + m.version, m.name); }
+    catch (e) { db.exec('ROLLBACK'); console.error('MIGRATION FAILED v' + m.version, e.message); throw e; }
+  }
+}
 // ---------- routes ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 const STATIC = new Map();
@@ -1089,7 +1107,7 @@ async function handleCore(req, res) {
         const sheets = Object.keys(EXPORTS).map((k) => { const rows = db.prepare(EXPORTS[k]).all(); return { name: k, cols: rows.length ? Object.keys(rows[0]) : [], rows }; });
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="xlabs-database-${cairoDay()}.xlsx"`, 'Cache-Control': 'no-store' }); return res.end(xlsxBuffer(sheets));
       }
-      if (p === '/api/db/backup-status' && method === 'GET') { const r = db.prepare("SELECT v FROM settings WHERE k='last_backup'").get(); return json(res, 200, { last: r ? JSON.parse(r.v) : null, files: fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).sort() : [] }); }
+      if (p === '/api/db/backup-status' && method === 'GET') { const r = db.prepare("SELECT v FROM settings WHERE k='last_backup'").get(); return json(res, 200, { schema: db.prepare('SELECT MAX(version) v FROM schema_version').get().v, last: r ? JSON.parse(r.v) : null, files: fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).sort() : [] }); }
       if (p === '/api/db/backup-now' && method === 'POST') { try { return json(res, 200, runBackup()); } catch (e) { console.error('backup failed', e.message); return json(res, 500, { error: 'backup failed' }); } }
       if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
       if (p === '/api/meter-history' && method === 'GET') {
@@ -1151,6 +1169,7 @@ async function handleCore(req, res) {
   if (ent.br && /\bbr\b/.test(ae)) { hdr['Content-Encoding'] = 'br'; body = ent.br; } else if (ent.gz && /\bgzip\b/.test(ae)) { hdr['Content-Encoding'] = 'gzip'; body = ent.gz; }
   hdr['Content-Length'] = body.length; res.writeHead(200, hdr); return res.end(body);
 }
+runMigrations();
 bootstrap();
 loadDetailSeeds();
 purgeOld();
