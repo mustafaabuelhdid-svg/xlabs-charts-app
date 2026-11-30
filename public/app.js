@@ -263,7 +263,7 @@ function pieTable(rows, total) {
   const tb = h('tbody');
   rows.forEach((r) => {
     if (counts) tb.append(h('tr', Object.assign({}, drill(r)),
-      h('td', { class: 'raw hide-sm' }, r.raw || r.label),
+      h('td', { class: 'raw hide-sm' }, String(r.raw || '').startsWith('__solved') ? 'Success' : (r.raw || r.label)),
       h('td', { class: 'mean' }, r.label),
       h('td', { class: 'num' }, fmt(r.meters ?? 0)),
       h('td', { class: 'num' }, fmt(r.shipments ?? r.value)),
