@@ -841,7 +841,7 @@ async function viewProject() {
 }
 
 async function projFlow(pk) {
-  const RR = (await api('/api/proj-reasons')).reasons[pk]; const R = { problem: RR.problem.map((x) => x.label), solved: RR.solved.map((x) => x.label) }; const admin = state.me && state.me.role === 'admin'; const L = (await api('/api/proj-meters?project=' + pk)).list; const HL = (await api('/api/proj-history?project=' + pk)).list;
+  const RR = (await api('/api/proj-reasons')).reasons[pk]; const R = { problem: RR.problem.map((x) => x.label), solved: RR.solved.map((x) => x.label) }; const admin = state.me && state.me.role === 'admin'; 
   const err = h('div', { class: 'err', role: 'alert' }); const info = h('div', { class: 'pf-info' });
   const serial = h('input', { placeholder: 'رقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter') look(); } });
   const stSel = h('select', { 'aria-label': 'الحالة', onchange: fillReasons }, h('option', { value: '' }, 'اختر الحالة'), h('option', { value: 'problem' }, 'لم يُحل'), h('option', { value: 'solved' }, 'تم الحل'));
@@ -849,11 +849,18 @@ async function projFlow(pk) {
   function fillReasons() { reason.replaceChildren(h('option', { value: '' }, 'اختر السبب'), ...(R[stSel.value] || []).map((x) => h('option', { value: x }, x))); reason.disabled = !stSel.value; }
   fillReasons();
   const ms = meterSearch(pk, serial);
-  async function look() { err.textContent = ''; info.textContent = ''; ms.go(); const sr = serial.value.trim(); if (!sr) return; try { const r = await api('/api/proj-meter?project=' + pk + '&serial=' + encodeURIComponent(sr));
+  const recBox = h('div', {}); const histBox = h('div', {});
+  const hl = (e) => { const f = (v) => { try { const o = JSON.parse(v); return o ? o.state + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } }; return h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))); };
+  async function showRecords(sr) { if (!sr) { recBox.replaceChildren(); histBox.replaceChildren(); return; }
+    const L = ((await api('/api/proj-meters?project=' + pk)).list || []).filter((m) => String(m.serial) === sr); const HL = ((await api('/api/proj-history?project=' + pk)).list || []).filter((e) => (e.key || '').split(':')[1] === sr);
+    const rows = L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
+    recBox.replaceChildren(h('h4', {}, 'حالة العداد المسجلة'), rows.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['العداد', 'الحالة', 'السبب', 'آخر تحديث', 'بواسطة'].map((x) => h('th', {}, x)))), h('tbody', {}, rows))) : h('p', { class: 'notice' }, 'مفيش حالة متسجلة للعداد ده.'));
+    histBox.replaceChildren(h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'), HL.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الوقت', 'مين', 'العداد', 'قبل', 'بعد'].map((x) => h('th', {}, x)))), h('tbody', {}, HL.map(hl)))) : h('p', { class: 'notice' }, 'مفيش سجل للعداد ده.')); }
+  async function look() { err.textContent = ''; info.textContent = ''; ms.go(); const sr = serial.value.trim(); await showRecords(sr).catch(() => {}); if (!sr) return; try { const r = await api('/api/proj-meter?project=' + pk + '&serial=' + encodeURIComponent(sr));
     if (!r.shipments.length) { err.textContent = 'العداد ده مش في آخر سحب للمشروع'; return; }
     info.textContent = 'عدد الشحنات: ' + r.shipments.length + (r.state ? ' · الحالة: ' + (r.state.resolved ? 'تم الحل (' + (r.state.solved_reason || '') + ')' : 'لم يُحل (' + r.state.reason + ')') : ' · مفيش حالة متسجلة'); } catch (e) { err.textContent = e.message; } }
-  async function save() { err.textContent = ''; if (!serial.value.trim()) { err.textContent = 'اكتب رقم العداد'; return; } if (!stSel.value) { err.textContent = 'اختر الحالة'; return; } if (!reason.value) { err.textContent = 'اختر السبب'; return; } try { await api('/api/proj-meter', { method: 'POST', body: { project: pk, serial: serial.value.trim(), state: stSel.value, reason: reason.value } }); toast('اتسجل'); await render(); } catch (e) { err.textContent = e.message; } }
-  const rows = L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
+  async function save() { err.textContent = ''; if (!serial.value.trim()) { err.textContent = 'اكتب رقم العداد'; return; } if (!stSel.value) { err.textContent = 'اختر الحالة'; return; } if (!reason.value) { err.textContent = 'اختر السبب'; return; } try { await api('/api/proj-meter', { method: 'POST', body: { project: pk, serial: serial.value.trim(), state: stSel.value, reason: reason.value } }); toast('اتسجل'); await look(); } catch (e) { err.textContent = e.message; } }
+  const rowsOld = [].map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
   const reasonAdmin = () => {
     if (!admin) return null; const e2 = h('div', { class: 'err', role: 'alert' });
     const call = async (path, body) => { e2.textContent = ''; try { await api(path, { method: 'POST', body }); await render(); } catch (e) { e2.textContent = e.message; } };
@@ -864,10 +871,7 @@ async function projFlow(pk) {
   };
   return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تسجيل حالة عداد')),
     h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, serial, h('button', { class: 'btn', onclick: look }, 'بحث'), stSel, reason, h('button', { class: 'btn primary', onclick: save }, 'حفظ')), info, err, ms, reasonAdmin(),
-      h('h4', {}, 'العدادات اللي ليها مشكلة / اتحلت'),
-      rows.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['العداد', 'الحالة', 'السبب', 'آخر تحديث', 'بواسطة'].map((x) => h('th', {}, x)))), h('tbody', {}, rows))) : h('p', { class: 'notice' }, 'مفيش عدادات متسجلة لسه.'),
-      h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'),
-      HL.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الوقت', 'مين', 'العداد', 'قبل', 'بعد'].map((x) => h('th', {}, x)))), h('tbody', {}, HL.map((e) => { const f = (v) => { try { const o = JSON.parse(v); return o ? o.state + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } }; return h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))); })))) : h('p', { class: 'notice' }, 'مفيش سجل لسه.')));
+      recBox, histBox));
 }
 
 function meterSearch(pk, ext) {
