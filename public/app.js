@@ -529,7 +529,7 @@ async function viewDash() {
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'لم يُحل'], ['pending', PENDING_NAME], ['completed', 'تم الحل']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, meterSearch('water'), await waterReasonAdmin()];
+  return [hero, toolbar, pb, sw, meterSearch('water'), await waterReasonAdmin(), body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
 
