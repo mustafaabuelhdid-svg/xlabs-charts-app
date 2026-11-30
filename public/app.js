@@ -783,13 +783,13 @@ async function viewElecDash(pk, p) {
     const tb = (cols, r) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, r)));
     hero.querySelector('h1').textContent = p.name + ' · العدادات المكتملة'; hero.querySelector('.sub').textContent = L.length + ' عداد اتحل';
     return [chips, hero, toolbar, sw, L.length ? h('div', { class: 'grid' }, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب سبب الحل')), h('div', { class: 'cardbody' }, tb(['سبب الحل', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, dlNum(fmt(v), 'success', 'meters', k))))))),
-      h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي اتحلت'), dlNum('تنزيل', 'success', 'meters')), h('div', { class: 'cardbody' }, tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))))) : h('p', { class: 'notice' }, 'فاضي لحد ما الفني يسجل عدادات اتحلت.'), flow];
+      h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي اتحلت'), dlNum('تنزيل', 'success', 'meters')), h('div', { class: 'cardbody' }, tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))))) : h('p', { class: 'notice' }, 'فاضي لحد ما الفني يسجل عدادات اتحلت.'), flow, meterSearch(pk)];
   }
   const stc = await api('/api/proj-status-counter?project=' + pk).catch(() => null);
   const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); const cc = counterCard(stc); if (cc) cards.splice(sc ? 5 : 4, 0, cc);
   const pd = await api('/api/proj-pending?project=' + pk).catch(() => null);
   const pend = pd && pd.rows.length ? h('details', { class: 'card w-full pf-admin' }, h('summary', {}, 'جاري العمل عليها: ' + fmt(pd.meters) + ' عداد (اضغط للعرض)'), listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'الشحنات', v: (x) => x.shipments }])) : null;
-  return [chips, hero, toolbar, sw, h('div', { class: 'grid' }, cards), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, pend, flow];
+  return [chips, hero, toolbar, sw, h('div', { class: 'grid' }, cards), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, pend, flow, meterSearch(pk)];
 }
 async function viewProject() {
   const cur = state.project; const p = PROJECTS.find((x) => x.key === cur);
