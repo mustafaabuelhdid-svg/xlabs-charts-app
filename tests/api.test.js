@@ -147,3 +147,8 @@ test('in-progress lists carry the shipment date (electric per shipment, water fi
   assert.ok(r0 && r0.dates.length === r0.ids.length && /2026/.test(r0.dates[0]), JSON.stringify(r0));
   const w = (await call('GET', '/api/pending')).body; assert.ok(w.rows.length > 0 && w.rows.every((x) => typeof x.sdate === 'string'));
 });
+
+test('water dashboard never shows negative problem totals after manual results', async () => {
+  const d = (await call('GET', '/api/dashboard')).body;
+  for (const c of d.charts.filter((x) => x.config.source === 'totals')) assert.ok(c.value >= 0, c.config.title + ' ' + c.value);
+});

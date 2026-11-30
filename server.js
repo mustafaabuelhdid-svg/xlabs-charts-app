@@ -460,6 +460,9 @@ function adjustRep(rep) {
       for (const [c, n] of bc) { const b = r.buildings.find((x) => x.code === c); if (b) b.problem += n; }
     }
   }
+  // display only: subtracting manual results from a stored report that never contained those meters must not go below zero
+  for (const k of ['shipments', 'meters', 'problemShipments', 'problemMeters', 'naShipments', 'naMeters', 'amount', 'problemAmount']) if (typeof t[k] === 'number' && t[k] < 0) t[k] = 0;
+  for (const b of r.buildings || []) for (const k of ['shipments', 'problem', 'meters']) if (b[k] < 0) b[k] = 0;
   r.types = r.types.filter((x) => x.shipments > 0 || x.meters > 0).sort((a, b) => b.shipments - a.shipments);
   t.problemPct = t.shipments ? Math.round((t.problemShipments / t.shipments) * 1000) / 10 : 0;
   return r;
