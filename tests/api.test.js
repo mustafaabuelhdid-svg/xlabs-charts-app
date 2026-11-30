@@ -96,3 +96,15 @@ test('static: index versions app/theme/i18n, those are cached long and compresse
   const r = await fetch(B + m[1], { headers: { 'Accept-Encoding': 'br, gzip' } }); assert.match(r.headers.get('cache-control'), /immutable/); assert.match(r.headers.get('content-encoding') || '', /br|gzip/);
   const r2 = await fetch(B + '/', { headers: { 'If-None-Match': (await fetch(B + '/')).headers.get('etag') } }); assert.equal(r2.status, 304);
 });
+
+test('water building search shows the new status and reason per meter and per shipment', async () => {
+  const rows = mk(4, (i) => '6100' + i, 'GCB777-GCA00x').map((r, i) => ({ ...r, 'Customer Units': 'Residential-GCB777-GCA00' + i }));
+  assert.equal((await ingest(pull(rows))).body.ok, true);
+  assert.equal((await call('POST', '/api/meter-set', { serial: '61000', state: 'field', note: 'سلك العداد' })).status, 200);
+  assert.equal((await call('POST', '/api/meter-set', { serial: '61001', state: 'success', note: 'مشكلة توصيلات' })).status, 200);
+  const r = (await call('GET', '/api/building-lookup?b=GCB777')).body; assert.ok(r.meters.length === 4);
+  const g = Object.fromEntries(r.meters.map((m) => [m.serial, [m.group, m.reason]]));
+  assert.deepEqual(g['61000'], ['field', 'سلك العداد']); assert.deepEqual(g['61001'], ['success', 'مشكلة توصيلات']); assert.equal(g['61002'][0], 'progress');
+  const s = Object.fromEntries(r.rows.map((x) => [x.serial, [x.status, x.reason]]));
+  assert.deepEqual(s['61000'], ['field', 'سلك العداد']); assert.deepEqual(s['61001'], ['success', 'مشكلة توصيلات']); assert.deepEqual(s['61002'], ['progress', '']);
+});

@@ -1017,10 +1017,19 @@ async function handleCore(req, res) {
         const mnum = b.match(/^(?:GCB)?(\d{1,4})$/); const codes = mnum ? [...new Set(['GCB' + String(+mnum[1]).padStart(3, '0'), 'GCB' + String(+mnum[1])])] : [b]; if (mnum) b = codes[0];
         const rows = db.prepare("SELECT id,amount,serial,unit,problem,sdate FROM shipments WHERE date=? AND (" + codes.map(() => 'instr(unit,?)>0').join(' OR ') + ") ORDER BY serial, id").all(d, ...codes.map((c) => '-' + c + '-'));
         if (!rows.length) return json(res, 404, { error: 'مفيش شحنات للمبنى ' + b + ' في تقرير ' + d });
-        const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const man = new Map(db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]));
-        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0, amount: 0, problem: false }; e.shipments++; e.amount += Number(x.amount) || 0; if (!na(x)) e.problem = true; mm.set(x.serial, e); }
-        const meters = [...mm.values()].map((e) => ({ serial: e.serial, unit: e.unit, shipments: e.shipments, amount: e.amount, group: man.has(e.serial) ? (man.get(e.serial) ? 'success' : 'field') : e.problem ? 'field' : 'progress' }));
-        return json(res, 200, { date: d, building: b, meters, shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), rows: rows.map((x) => ({ id: x.id || '', serial: x.serial || '', unit: x.unit || '', amount: x.amount, problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' })) });
+        // Same meter rules as /api/meter-lookup (read-only): a manual meter state wins; otherwise Field when an unsolved shipment has a problem type; otherwise In Progress.
+        const na = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة';
+        const vis = new Map(db.prepare('SELECT serial, resolved, reason, note, manual FROM visits').all().map((x) => [x.serial, x]));
+        const sst = new Map(db.prepare("SELECT id, state, note FROM shipment_status WHERE date=?").all(d).map((x) => [String(x.id), x]));
+        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0, amount: 0, problem: false }; e.shipments++; e.amount += Number(x.amount) || 0; const sv = sst.get(String(x.id)); if (!na(x) && !(sv && sv.state === 'success')) e.problem = true; mm.set(x.serial, e); }
+        const metaOf = (e) => { const v = vis.get(e.serial); const group = v && v.manual ? (v.resolved ? 'success' : 'field') : e.problem ? 'field' : 'progress'; return { group, reason: v && v.manual ? (v.resolved ? v.reason : v.note) || '' : '' }; };
+        const meters = [...mm.values()].map((e) => { const g = metaOf(e); return { serial: e.serial, unit: e.unit, shipments: e.shipments, amount: e.amount, group: g.group, reason: g.reason }; });
+        const gm = new Map(meters.map((m) => [m.serial, m]));
+        return json(res, 200, { date: d, building: b, meters, shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), rows: rows.map((x) => {
+          const m = gm.get(x.serial || '') || {}; const sv = sst.get(String(x.id)); const prob = na(x) ? '' : canonProblem(x.problem);
+          const status = m.group === 'success' || (sv && sv.state === 'success') ? 'success' : m.group === 'field' || prob ? 'field' : 'progress';
+          const reason = status === 'success' ? ((sv && sv.state === 'success' && sv.note) || (m.group === 'success' ? m.reason : '') || '') : status === 'field' ? (m.group === 'field' && m.reason) || prob || '' : '';
+          return { id: x.id || '', serial: x.serial || '', unit: x.unit || '', amount: x.amount, problem: prob, status, reason, sdate: x.sdate || '' }; }) });
       }
       if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT r, SUM(c) c FROM (SELECT reason r, COUNT(*) c FROM visits WHERE manual=0 AND reason IS NOT NULL AND reason<>'' GROUP BY reason UNION ALL SELECT note r, COUNT(*) c FROM shipment_status WHERE note IS NOT NULL AND note<>'' GROUP BY note) GROUP BY r ORDER BY c DESC").all().map((x) => x.r); return json(res, 200, { reasons: waterReasons().solved, field: waterReasons().field, all: reasonsFor('water'), legacy: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
       if (p === '/api/visit-set' && method === 'POST') {

@@ -554,11 +554,11 @@ async function pendingView() {
     res.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
     if (kind === 'building') {
       let bd; try { bd = await api('/api/building-lookup?b=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
-      const GL = { success: 'تم الحل', field: 'لم يُحل', progress: 'جاري العمل' };
-      const mt = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['رقم العداد', 'الوحدة', 'عدد الشحنات', 'القيمة', 'موجود في', ''].map((x) => h('th', {}, x)))),
-        h('tbody', {}, bd.meters.map((x) => h('tr', {}, h('td', { class: 'num', dir: 'ltr' }, x.serial || '-'), h('td', { dir: 'ltr' }, x.unit), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.amount)), h('td', {}, GL[x.group]), h('td', {}, x.serial ? h('button', { class: 'btn sm', onclick: () => look(x.serial, 'meter') }, 'فتح العداد') : ''))))));
-      const st = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الوحدة', 'رقم العداد', 'رقم الشحنة', 'القيمة', 'الحالة'].map((x) => h('th', {}, x)))),
-        h('tbody', {}, bd.rows.map((r) => h('tr', {}, h('td', { class: 'num' }, r.sdate || bd.date), h('td', { dir: 'ltr' }, r.unit), h('td', { class: 'num', dir: 'ltr' }, r.serial), h('td', { class: 'num', dir: 'ltr' }, r.id), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, r.problem ? (PLABEL[r.problem] || r.problem) : 'جاري العمل'))))));
+      const GL = { success: 'Success', field: 'Field', progress: 'In Progress' }; // the tab names
+      const mt = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['رقم العداد', 'الوحدة', 'عدد الشحنات', 'القيمة', 'موجود في', 'السبب', ''].map((x) => h('th', {}, x)))),
+        h('tbody', {}, bd.meters.map((x) => h('tr', {}, h('td', { class: 'num', dir: 'ltr' }, x.serial || '-'), h('td', { dir: 'ltr' }, x.unit), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.amount)), h('td', {}, GL[x.group]), h('td', {}, x.reason || '-'), h('td', {}, x.serial ? h('button', { class: 'btn sm', onclick: () => look(x.serial, 'meter') }, 'فتح العداد') : ''))))));
+      const st = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الوحدة', 'رقم العداد', 'رقم الشحنة', 'القيمة', 'الحالة', 'السبب'].map((x) => h('th', {}, x)))),
+        h('tbody', {}, bd.rows.map((r) => h('tr', {}, h('td', { class: 'num' }, r.sdate || bd.date), h('td', { dir: 'ltr' }, r.unit), h('td', { class: 'num', dir: 'ltr' }, r.serial), h('td', { class: 'num', dir: 'ltr' }, r.id), h('td', { class: 'num' }, r.amount == null ? '' : fmt(r.amount)), h('td', {}, GL[r.status] || 'In Progress'), h('td', {}, r.reason ? (PLABEL[r.reason] || r.reason) : '-'))))));
       res.replaceChildren(h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'المبنى ', h('bdi', { dir: 'ltr' }, bd.building)), h('span', { class: 'meta' }, `${fmt(bd.meters.length)} عداد · ${fmt(bd.shipments)} شحنة`)),
         h('div', { class: 'cardbody' }, h('h4', {}, 'العدادات'), mt, h('h4', { style: 'margin-top:var(--s-4)' }, 'الشحنات'), st)));
       return;
