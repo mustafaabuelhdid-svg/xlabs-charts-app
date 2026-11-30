@@ -437,7 +437,7 @@ function ingestVisits(rows) {
 function adjustRep(rep) {
   // Manual results (set in the dashboard) move meters between groups. Only for the day that has shipment details.
   const d = latestShipDate(); if (!rep || rep.date !== d || !rep.totals) return rep;
-  const man = db.prepare('SELECT serial, resolved, reason FROM visits WHERE manual=1').all(); if (!man.length) return rep;
+  const man = db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all(); if (!man.length) return rep;
   const r = JSON.parse(JSON.stringify(rep)); const t = r.totals; const q = db.prepare('SELECT amount, unit, problem FROM shipments WHERE date=? AND serial=?');
   const typeOf = (k) => r.types.find((x) => x.raw === k || x.key === k);
   const bump = (k, label, dm, ds) => { let e = typeOf(k); if (!e) { if (dm < 0 || ds < 0) return; e = { key: k, raw: k, label, meters: 0, shipments: 0 }; r.types.push(e); } e.meters += dm; e.shipments += ds; };
@@ -452,7 +452,6 @@ function adjustRep(rep) {
       const seen = new Set(); for (const x of rows) { const k = isNA(x) ? 'N-A' : canonProblem(x.problem); const e = typeOf(k); if (e) { e.shipments -= 1; if (!seen.has(k)) { e.meters -= 1; seen.add(k); } } }
       const bc = new Map(); for (const x of rows) { const c = (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1]; if (c) { const e = bc.get(c) || { n: 0, p: 0 }; e.n++; if (!isNA(x)) e.p++; bc.set(c, e); } }
       for (const [c, v] of bc) { const b = r.buildings.find((x) => x.code === c); if (b) { b.shipments -= v.n; b.problem -= v.p; b.meters -= 1; } }
-      bump(SOLVED_KEY + ':' + (String(m.reason || '').trim() || 'غير محدد'), 'Success · ' + (String(m.reason || '').trim() || 'غير محدد'), 1, rows.length); // display only (pie/table): totals above are untouched
     } else if (na.length && !pr.length) {
       // result "not resolved": the meter leaves "in progress" and becomes a field problem
       t.naShipments -= na.length; t.naMeters -= 1; t.problemShipments += na.length; t.problemMeters += 1; t.problemAmount += amt(na);
@@ -788,7 +787,7 @@ async function handleCore(req, res) {
         const rep = reports.find((r) => r.date === date);
         // trend: the 3 problem types with the most shipments across all stored days
         const tot = new Map();
-        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A' || isSolvedKey(k)) continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
+        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A') continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
         const top = [...tot.values()].sort((a, b) => b.sum - a.sum).slice(0, 3);
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
