@@ -159,7 +159,7 @@ function projTotals(project) {
 function projProbMap(pr) { return new Map(db.prepare('SELECT serial, reason, resolved, solved_reason FROM proj_problems WHERE project=?').all(pr).map((x) => [x.serial, x])); }
 function projReports(pr) {
   const days = db.prepare('SELECT DISTINCT day FROM proj_rows WHERE project=? ORDER BY day').all(pr).map((x) => x.day); const pm = projProbMap(pr); const q = db.prepare('SELECT serial, unit, amount, tx FROM proj_rows WHERE project=? AND day=?');
-  return days.map((d) => buildReport(q.all(pr, d).map((r) => { const e = r.serial && pm.get(r.serial); return { serial: r.serial, unit: r.unit, amount: r.amount, date: r.tx, problem: e ? (e.resolved ? SOLVED_KEY + ':' + (e.solved_reason || 'غير محدد') : e.reason) : 'N-A' }; }), d));
+  return days.map((d) => buildReport(q.all(pr, d).map((r) => { const e = r.serial && pm.get(r.serial); return { serial: r.serial, unit: r.unit, amount: r.amount, date: r.tx, problem: e ? (e.resolved ? SOLVED_KEY : e.reason) : 'N-A' }; }), d));
 }
 function projMeterLists(pr) {
   const day = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!day) return { day: null, meters: [] };
@@ -269,8 +269,7 @@ function saveReport(r) {
 const canonProblem = (p) => { const k = String(p ?? '').trim(); return (TYPE_MERGE[k] && TYPE_MERGE[k].key) || k; };
 
 // Report numbers from the shipment rows (same shape the daily report file had). Used when a pull sends report:true.
-const NA_KEY = 'N-A'; const SOLVED_KEY = '__solved'; // electricity: solved meters are keyed '__solved:<reason>' so the pie can show them; water never produces these keys
-const isSolvedKey = (k) => k === SOLVED_KEY || String(k).startsWith(SOLVED_KEY + ':');
+const NA_KEY = 'N-A'; const SOLVED_KEY = '__solved';
 const REPORT_LABELS = { 'شاشه العداد لاتعمل': 'شاشة العداد لا تعمل', 'timed out': 'انتهت مهلة الاتصال بالعداد', 'N-A': 'بدون حالة (غير موجود في شيت المشاكل)', 'لا يوجد عداد': 'لا يوجد عداد في الوحدة', 'مشاكل سلك': 'مشاكل في الكابل / السلك', 'كابل': 'مشكلة في الكابل', '[Errno 104] Connection reset by peer': 'العداد قطع الاتصال', 'DLMS Add Charge operation failed': 'فشلت عملية الشحن (DLMS)', 'modem off': 'الموديم مطفأ', 'battery off': 'البطارية مطفأة', 'مشكله في السلك': 'مشكلة في السلك', 'مفكوك': 'العداد مفكوك' };
 function buildReport(rows, date) {
   const ship = new Map(), met = new Map(), bld = new Map(), hours = new Array(24).fill(0), hprob = new Array(24).fill(0), allm = new Set(); let amt = 0, amtp = 0;
@@ -279,10 +278,10 @@ function buildReport(rows, date) {
     ship.set(p, (ship.get(p) || 0) + 1); if (!met.has(p)) met.set(p, new Set()); met.get(p).add(key); allm.add(key);
     const u = String(r.unit || ''); const parts = u.split('-'); const b = parts.length >= 3 ? parts[1] : 'غير معروف'; const e = bld.get(b) || [0, new Set(), 0]; e[0]++; e[1].add(key);
     const h = r.date && /^\d{4}-\d{2}-\d{2}[ T]\d{2}/.test(String(r.date)) ? Number(String(r.date).slice(11, 13)) : 0; hours[h]++;
-    const isp = p !== NA_KEY && !isSolvedKey(p); if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
-  const tot = rows.length, na = ship.get(NA_KEY) || 0, sol = [...ship.entries()].filter(([k]) => isSolvedKey(k)).reduce((a, [, n]) => a + n, 0), solM = new Set([...met.entries()].filter(([k]) => isSolvedKey(k)).flatMap(([, v]) => [...v])).size;
+    const isp = p !== NA_KEY && p !== SOLVED_KEY; if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
+  const tot = rows.length, na = ship.get(NA_KEY) || 0, sol = ship.get(SOLVED_KEY) || 0, solM = met.get(SOLVED_KEY) ? met.get(SOLVED_KEY).size : 0;
   const order = [...ship.keys()].filter((k) => k !== NA_KEY && k !== SOLVED_KEY).sort((a, b) => ship.get(b) - ship.get(a));
-  const types = order.map((k) => ({ key: k, raw: k, label: REPORT_LABELS[k] || (k.startsWith(SOLVED_KEY + ':') ? 'Success · ' + k.slice(SOLVED_KEY.length + 1) : k), meters: met.get(k).size, shipments: ship.get(k) }));
+  const types = order.map((k) => ({ key: k, raw: k, label: REPORT_LABELS[k] || k, meters: met.get(k).size, shipments: ship.get(k) }));
   if (na) types.push({ key: NA_KEY, raw: NA_KEY, label: REPORT_LABELS['N-A'], meters: met.get(NA_KEY).size, shipments: na });
   const top = [...bld.entries()].sort((a, b) => b[1][2] - a[1][2]).slice(0, 10);
   return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na - sol, problemMeters: allm.size - (met.get(NA_KEY) ? met.get(NA_KEY).size : 0) - solM, naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
@@ -879,7 +878,7 @@ async function handleCore(req, res) {
         const di = dates.indexOf(date); const prevDate = di > 0 ? dates[di - 1] : null;
         const charts = reports.length ? db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => { const o = resolveChart(r, reports, date); if (prevDate && o.config.source === 'totals') { o.prevValue = resolveChart(r, reports, prevDate).value; o.prevDate = prevDate; } return o; }) : [];
         const rep = reports.find((r) => r.date === date); const tot = new Map();
-        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A' || isSolvedKey(k)) continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
+        for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A') continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
         const top = [...tot.values()].sort((a, b) => b.sum - a.sum).slice(0, 3);
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend: { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) } });
       }
