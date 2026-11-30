@@ -905,7 +905,7 @@ async function handleCore(req, res) {
         const scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
         const L = projMeterLists(pr); if (!L.day) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
         const want = (m) => scope === 'total' ? true : scope === 'problem' ? m.group === 'field' : scope === 'progress' ? m.group === 'progress' : scope === 'success' ? m.group === 'success' && (!reasonQ || m.solved_reason === reasonQ) : false;
-        const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Field', success: 'Success' }; let lines;
+        const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Failed', success: 'Success' }; let lines;
         if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Shipments', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
         else { const by = new Map(ms.map((m) => [m.serial, m])); lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Status', 'Problem', 'Solved by', 'Time'], ...db.prepare('SELECT id, amount, serial, unit, tx FROM proj_rows WHERE project=? AND day=? ORDER BY serial, id').all(pr, L.day).filter((r) => by.has(r.serial || '')).map((r) => { const m = by.get(r.serial || ''); return [r.id, r.amount, r.serial, r.unit, GL[m.group], m.reason || '', m.solved_reason || '', r.tx || '']; })]; }
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + pr + '-' + scope + '-' + unit + '.csv"', 'Cache-Control': 'no-store' });

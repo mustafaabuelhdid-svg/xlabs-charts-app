@@ -296,10 +296,10 @@ function summaryCard(t) {
 }
 function miniTable() { return null; }
 function allStatusView(stc) {
-  // One place for every status of the project: Success, Failed (= Field, not solved) and In Progress, with a pie (meters) and the reasons under each. Read-only, from the same status counter the cards use.
+  // One place for every status of the project: Success, Failed (not solved) and In Progress, with a pie (meters) and the reasons under each. Read-only, from the same status counter the cards use.
   if (!stc || !stc.groups) return h('p', { class: 'notice' }, 'لسه مفيش بيانات.');
-  const G = stc.groups; const defs = [['Success', G.success], ['Failed (Field)', G.field], ['In Progress', G.progress]]; const tot = defs.reduce((a, [, g]) => a + g.meters, 0) || 1;
-  const pie = chartPie({ rows: defs.filter(([, g]) => g.meters > 0).map(([l, g]) => ({ label: l, value: g.meters })), config: { type: 'pie', width: 'full', colors: { 'Success': '#16a34a', 'Failed (Field)': '#dc2626', 'In Progress': '#f59e0b' } } });
+  const G = stc.groups; const defs = [['Success', G.success], ['Failed', G.field], ['In Progress', G.progress]]; const tot = defs.reduce((a, [, g]) => a + g.meters, 0) || 1;
+  const pie = chartPie({ rows: defs.filter(([, g]) => g.meters > 0).map(([l, g]) => ({ label: l, value: g.meters })), config: { type: 'pie', width: 'full', colors: { 'Success': '#16a34a', 'Failed': '#dc2626', 'In Progress': '#f59e0b' } } });
   const pieCard = h('div', { class: 'card w-full t-pie', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'كل الحالات · تحليل الحالة'), h('span', { class: 'meta' }, 'عدد العدادات')), h('div', { class: 'cardbody' }, pie.body.lastChild));
   const trs = []; for (const [l, g] of defs) { trs.push(h('tr', { class: 'tot' }, h('td', {}, h('b', {}, l)), h('td', { class: 'num' }, fmt(g.meters)), h('td', { class: 'num' }, fmt(g.shipments)), h('td', { class: 'num' }, (Math.round((g.meters / tot) * 1000) / 10) + '%'))); for (const t of (g.types || [])) trs.push(h('tr', {}, h('td', {}, '   ' + t.label), h('td', { class: 'num' }, fmt(t.meters)), h('td', { class: 'num' }, fmt(t.shipments)), h('td', {}, ''))); }
   const tbl = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'كل الحالات · الجدول')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الحالة', 'العدادات', 'الشحنات', 'النسبة'].map((x) => h('th', {}, x)))), h('tbody', {}, trs)))));
@@ -537,7 +537,7 @@ async function viewDash() {
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
   const dv = state.dview || 'problems';
   const vis = dv === 'completed' ? await api('/api/visits' + (state.sday ? '?day=' + encodeURIComponent(state.sday) : '')).catch(() => null) : null;
-  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field'], ['pending', 'In Progress'], ['completed', 'Success'], ['all', 'All Status']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
+  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Failed'], ['pending', 'In Progress'], ['completed', 'Success'], ['all', 'All Status']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'all') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'كل الحالات'; return [hero, toolbar, sw, allStatusView(stc)]; }
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
@@ -566,7 +566,7 @@ async function pendingView() {
     res.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
     if (kind === 'building') {
       let bd; try { bd = await api('/api/building-lookup?b=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
-      const GL = { success: 'Success', field: 'Field', progress: 'In Progress' }; // the tab names
+      const GL = { success: 'Success', field: 'Failed', progress: 'In Progress' }; // the tab names
       const mt = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['رقم العداد', 'الوحدة', 'عدد الشحنات', 'القيمة', 'موجود في', 'السبب', ''].map((x) => h('th', {}, x)))),
         h('tbody', {}, bd.meters.map((x) => h('tr', {}, h('td', { class: 'num', dir: 'ltr' }, x.serial || '-'), h('td', { dir: 'ltr' }, x.unit), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.amount)), h('td', {}, GL[x.group]), h('td', {}, x.reason || '-'), h('td', {}, x.serial ? h('button', { class: 'btn sm', onclick: () => look(x.serial, 'meter') }, 'فتح العداد') : ''))))));
       const st = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الوحدة', 'رقم العداد', 'رقم الشحنة', 'القيمة', 'الحالة', 'السبب'].map((x) => h('th', {}, x)))),
@@ -659,7 +659,7 @@ function meterCtl(serial, init, done) {
 function counterCard(c) {
   // Two boxes (solved / not solved) with the problem types, plus in progress. Counted in meters.
   if (!c || !c.groups) return null; const G = c.groups; if (!(G.success.meters + G.field.meters + G.progress.meters)) return null;
-  const defs = [['success', 'Success', 'ok'], ['field', 'Field', 'bad'], ['progress', 'In Progress', 'wip']];
+  const defs = [['success', 'Success', 'ok'], ['field', 'Failed', 'bad'], ['progress', 'In Progress', 'wip']];
   const box = ([k, label, cls]) => { const g = G[k]; return h('div', { class: 'sc-box sc-' + cls, 'data-status': k }, h('div', { class: 'sc-head' }, h('span', { class: 'sc-lbl' }, label), h('b', { class: 'sc-n' }, fmt(g.meters)), h('span', { class: 'sc-sub' }, `عداد · ${fmt(g.shipments)} شحنة`)),
     g.types.length ? h('ul', { class: 'sc-types' }, g.types.map((t) => h('li', {}, h('span', {}, t.label), h('span', {}, h('b', {}, fmt(t.meters)), h('small', { style: 'opacity:.7;margin-inline-start:6px' }, `عداد · ${fmt(t.shipments)} شحنة`))))) : h('p', { class: 'sc-none' }, 'لا يوجد')); };
   return h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'عداد حالة العدادات'), h('span', { class: 'meta' }, 'مع نوع المشكلة')), h('div', { class: 'cardbody' }, h('div', { class: 'sc-grid' }, defs.map(box))));
@@ -812,7 +812,7 @@ async function viewElecDash(pk, p) {
     h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { state.date = e.target.value; render(); } }, d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x))),
     h('button', { class: 'btn sm', disabled: di >= d.dates.length - 1, onclick: () => go(di + 1) }, 'التالي')) : null;
   const dv = ['completed', 'pending', 'all'].includes(state.dview) ? state.dview : 'problems';
-  const sw = h('div', { class: 'seg', role: 'tablist' }, [['completed', 'Success'], ['pending', 'In Progress'], ['problems', 'Field'], ['all', 'All Status']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = false; render(); } }, l)));
+  const sw = h('div', { class: 'seg', role: 'tablist' }, [['completed', 'Success'], ['pending', 'In Progress'], ['problems', 'Failed'], ['all', 'All Status']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = false; render(); } }, l)));
   const flow = await projFlow(pk); const chips = projChips();
   if (!d.dates.length) return [chips, hero, sw, h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما الـpuller يسحب.'), flow];
   if (dv === 'all') { hero.querySelector('h1').textContent = p.name + ' · كل الحالات'; return [chips, hero, toolbar, sw, allStatusView(await api('/api/proj-status-counter?project=' + pk).catch(() => null)), flow, meterSearch(pk)]; }
@@ -904,7 +904,7 @@ async function projFlow(pk) {
   const bBox = h('div', {}); const bErr = h('div', { class: 'err', role: 'alert' });
   async function lookBuilding() { bErr.textContent = ''; bBox.replaceChildren(); const q = bld.value.trim(); if (!q) { bld.focus(); return; }
     try { const r = await api('/api/proj-building?project=' + pk + '&b=' + encodeURIComponent(q));
-      const rows = r.meters.map((m) => h('tr', {}, h('td', { dir: 'ltr', class: 'num', 'data-l': window.xlLang.tr('العداد') }, m.serial), h('td', { dir: 'ltr', 'data-l': window.xlLang.tr('الوحدة') }, m.unit), h('td', { class: 'num', 'data-l': window.xlLang.tr('الشحنات') }, m.shipments), h('td', { 'data-l': 'State' }, ({ success: 'Success', field: 'Field' }[m.group] || 'In Progress') + (m.reason ? ' · ' + m.reason : '')), h('td', {}, h('button', { class: 'btn sm', onclick: () => { serial.value = m.serial; look(); serial.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح العداد'))));
+      const rows = r.meters.map((m) => h('tr', {}, h('td', { dir: 'ltr', class: 'num', 'data-l': window.xlLang.tr('العداد') }, m.serial), h('td', { dir: 'ltr', 'data-l': window.xlLang.tr('الوحدة') }, m.unit), h('td', { class: 'num', 'data-l': window.xlLang.tr('الشحنات') }, m.shipments), h('td', { 'data-l': 'State' }, ({ success: 'Success', field: 'Failed' }[m.group] || 'In Progress') + (m.reason ? ' · ' + m.reason : '')), h('td', {}, h('button', { class: 'btn sm', onclick: () => { serial.value = m.serial; look(); serial.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح العداد'))));
       bBox.replaceChildren(h('h4', {}, 'المبنى ', h('bdi', { dir: 'ltr' }, r.building), ' · ' + r.meters.length + ' عداد · ' + r.shipments + ' شحنة'), h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini ship-stack' }, h('thead', {}, h('tr', {}, ['العداد', 'الوحدة', 'الشحنات', 'State', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows)))); } catch (e) { bErr.textContent = e.message || 'حصل خطأ'; } }
   return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد أو مبنى')),
     h('div', { class: 'cardbody' }, h('div', { class: 'toolbar pf-find' }, h('span', { class: 'lbl' }, 'العداد'), serial, h('button', { class: 'btn primary', onclick: look }, 'عرض شحنات العداد')), h('div', { class: 'toolbar pf-find' }, h('span', { class: 'lbl' }, 'المبنى'), bld, h('button', { class: 'btn primary', onclick: lookBuilding }, 'عرض شحنات المبنى')), bErr, bBox, info, err, shipBox, ms, reasonAdmin(),
