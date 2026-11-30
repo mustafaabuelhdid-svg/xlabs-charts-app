@@ -1157,7 +1157,7 @@ async function handleCore(req, res) {
   if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); return res.end('not found'); }
   const ext = path.extname(full); const st = fs.statSync(full); let ent = STATIC.get(full);
   if (!ent || ent.mtime !== st.mtimeMs) {
-    let raw = fs.readFileSync(full); if (path.basename(full) === 'index.html') raw = Buffer.from(raw.toString('utf8').replace(/(\/(?:app|theme)\.(?:js|css))"/g, '$1?v=' + BUILD + '"'));
+    let raw = fs.readFileSync(full); if (path.basename(full) === 'index.html') raw = Buffer.from(raw.toString('utf8').replace(/(\/(?:app|theme|i18n)\.(?:js|css))"/g, '$1?v=' + BUILD + '"'));
     const comp = ['.html', '.js', '.css', '.svg'].includes(ext) && raw.length > 800;
     ent = { mtime: st.mtimeMs, raw, gz: comp ? zlib.gzipSync(raw, { level: 9 }) : null, br: comp ? zlib.brotliCompressSync(raw) : null, etag: '"' + crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) + '"' }; STATIC.set(full, ent);
   }

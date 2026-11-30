@@ -90,3 +90,9 @@ test('backup: runs, passes the restore self-test, shows in status; stays admin-o
 test('schema_version: baseline migration applied once and visible in status', async () => {
   const st = await call('GET', '/api/db/backup-status'); assert.equal(st.body.schema, 1);
 });
+
+test('static: index versions app/theme/i18n, those are cached long and compressed', async () => {
+  const html = await (await fetch(B + '/')).text(); const m = /src="(\/i18n\.js\?v=\d+)"/.exec(html); assert.ok(m, 'i18n.js is versioned');
+  const r = await fetch(B + m[1], { headers: { 'Accept-Encoding': 'br, gzip' } }); assert.match(r.headers.get('cache-control'), /immutable/); assert.match(r.headers.get('content-encoding') || '', /br|gzip/);
+  const r2 = await fetch(B + '/', { headers: { 'If-None-Match': (await fetch(B + '/')).headers.get('etag') } }); assert.equal(r2.status, 304);
+});
