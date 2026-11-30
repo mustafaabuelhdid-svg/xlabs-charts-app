@@ -763,15 +763,17 @@ function projNav() {
 async function viewProject() {
   const cur = state.project; const p = PROJECTS.find((x) => x.key === cur);
   let vals = [0, 0, 0, 0]; const rows = [];
+  const pj = (await api('/api/projects').catch(() => ({ projects: {} }))).projects || {}; const pt = (k) => (pj[k] && pj[k].totals) || [0, 0, 0, 0]; let dayNote = '';
+  if (cur !== 'all') { vals = pt(cur); if (pj[cur] && pj[cur].day) dayNote = pj[cur].day; }
   if (cur === 'all') {
     const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : '')).catch(() => null);
     const w = d ? d.charts.slice(0, 4).map((c) => Number(c.value) || 0) : [0, 0, 0, 0];
-    PROJECTS.forEach((x) => rows.push([x.name, ...(x.key === 'water' ? w : [0, 0, 0, 0])]));
-    vals = w;
+    PROJECTS.forEach((x) => rows.push([x.name, ...(x.key === 'water' ? w : pt(x.key))]));
+    vals = [0, 1, 2, 3].map((i) => rows.reduce((s, r) => s + (Number(r[i + 1]) || 0), 0));
   }
   const hero = h('div', { class: 'hero' }, h('h1', {}, cur === 'all' ? 'كل المشاريع' : p.name), h('div', { class: 'sub' }, cur === 'all' ? 'إجمالي المشاريع الخمسة' : (p.kind === 'electric' ? 'مشروع كهرباء' : 'مشروع مياه')));
   const cards = KPI_TITLES.map((t, i) => chartCard({ title: t, value: vals[i], config: { type: 'kpi', width: 'quarter' } }, i));
-  const note = cur === 'all' ? h('p', { class: 'notice' }, 'المياه من البيانات الحالية، ومشاريع الكهرباء لسه فاضية لحد ما تتضاف بياناتها.') : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.');
+  const note = cur === 'all' ? null : (dayNote ? h('p', { class: 'notice' }, 'آخر بيانات: ' + dayNote) : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.'));
   const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
   return [hero, h('div', { class: 'grid' }, ...cards), tbl, note];
 }

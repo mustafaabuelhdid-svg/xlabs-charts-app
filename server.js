@@ -48,6 +48,17 @@ CREATE INDEX IF NOT EXISTS recharge_events_serial ON recharge_events(serial);`);
 if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_1'").get()) {
   db.exec("DELETE FROM pulls WHERE status='rejected'; DELETE FROM pulls WHERE status='ok' AND source='erp-puller' AND added=0 AND removed=0 AND EXISTS (SELECT 1 FROM pulls p2 WHERE p2.id>pulls.id AND p2.date=pulls.date AND p2.rows=pulls.rows AND p2.meters=pulls.meters AND p2.source='erp-puller' AND p2.status='ok'); INSERT OR REPLACE INTO settings(k,v) VALUES('pulls_clean_1','1');");
 }
+db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
+CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);`);
+const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
+function projTotals(project) {
+  const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
+  const sh = db.prepare('SELECT COUNT(*) c FROM proj_rows WHERE project=? AND day=?').get(project, d).c;
+  const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM proj_rows WHERE project=? AND day=? AND serial<>''").get(project, d).c;
+  const pm = db.prepare("SELECT COUNT(DISTINCT serial) c FROM proj_rows WHERE project=? AND day=? AND serial<>'' AND problem=1").get(project, d).c;
+  const ps = db.prepare("SELECT COUNT(*) c FROM proj_rows WHERE project=? AND day=? AND serial IN (SELECT serial FROM proj_rows WHERE project=? AND day=? AND serial<>'' AND problem=1)").get(project, d, project, d).c;
+  return { day: d, totals: [sh, mt, pm, ps] };
+}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
@@ -472,17 +483,35 @@ async function handleCore(req, res) {
       if (p === '/api/ingest-pull' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
-        const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows;
+        const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows; const proj = Array.isArray(body) || !body.project ? 'water' : String(body.project).trim().toLowerCase(); const psrc = proj === 'water' ? 'erp-puller' : 'erp-puller:' + proj.slice(0, 20);
         const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
-        const reject = (why) => { db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(cairoDay(), Array.isArray(rows) ? rows.length : 0, 0, 0, 0, 'erp-puller', 'rejected', why.slice(0, 200)); return json(res, 422, { ok: false, rejected: true, reason: why }); };
+        const reject = (why) => { db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(cairoDay(), Array.isArray(rows) ? rows.length : 0, 0, 0, 0, psrc, 'rejected', why.slice(0, 200)); return json(res, 422, { ok: false, rejected: true, reason: why }); };
+        if (proj !== 'water' && !PROJ_KEYS.includes(proj)) return reject('unknown project ' + proj.slice(0, 30) + ' (use ' + ['water', ...PROJ_KEYS].join('/') + ')');
         if (!Array.isArray(rows) || !rows.length || rows.length > 60000) return reject('need rows[] (1..60000)');
         const keys = Object.keys(rows[0] || {}); const bodyCols = Array.isArray(body.columns) ? body.columns : keys;
         if (COLS.some((c) => !keys.includes(c)) || COLS.some((c, i) => bodyCols[i] !== c)) return reject('columns changed: expected ' + COLS.join(', '));
         const idsSeen = new Set(); for (const r of rows) { const id = r.ID == null ? '' : String(r.ID).trim(); if (!id) return reject('row without ID'); if (idsSeen.has(id)) return reject('duplicate ID ' + id); idsSeen.add(id); }
-        const lastRows = Number((db.prepare("SELECT v FROM settings WHERE k='last_pull_rows'").get() || {}).v || 0);
+        const lrKey = proj === 'water' ? 'last_pull_rows' : 'last_pull_rows_' + proj; const lastRows = Number((db.prepare('SELECT v FROM settings WHERE k=?').get(lrKey) || {}).v || 0);
         if (lastRows && rows.length < 0.95 * lastRows) return reject(`row count dropped from ${lastRows} to ${rows.length} (over 5%)`);
         const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(body.pulled_at || '')); const day = m ? m[1] : cairoDay();
         if (day < cutoff()) return reject('date is past the retention window');
+        if (proj !== 'water') { // electricity project: stored per project, never touches the water tables
+          const fd = (x) => { const t = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})/.exec(String(x || '')); return t ? `${t[3]}-${t[2]}-${t[1]} ${t[4]}:${t[5]}` : ''; };
+          const known = new Map(db.prepare("SELECT id, MAX(serial) serial FROM proj_rows WHERE project=? AND serial<>'' GROUP BY id").all(proj).map((x) => [x.id, x.serial]));
+          const prevIds = new Set(db.prepare('SELECT id FROM proj_rows WHERE project=? AND day=?').all(proj, day).map((x) => x.id)); const everIds = new Set(db.prepare('SELECT DISTINCT id FROM proj_rows WHERE project=?').all(proj).map((x) => x.id));
+          let noSer = 0, canc = 0;
+          const ins = db.prepare('INSERT INTO proj_rows(project,day,id,serial,unit,amount,docstatus,recharged,tx,problem) VALUES(?,?,?,?,?,?,?,?,?,?)');
+          db.exec('BEGIN');
+          try { db.prepare('DELETE FROM proj_rows WHERE project=? AND day=?').run(proj, day);
+            for (const r of rows) { const id = String(r.ID).trim(); let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); if (!ser && known.has(id)) ser = known.get(id); if (!ser) noSer++; if (Number(r.Docstatus) === 2) canc++;
+              const rc = r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']); const prob = r.Problem != null && r.Problem !== '' ? (String(r.Problem).trim().toUpperCase() === 'N-A' ? 0 : 1) : (/^failed$/i.test(rc.trim()) ? 1 : 0);
+              ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), ser ? prob : 0); }
+            db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
+          db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
+          const ids = new Set(rows.map((r) => String(r.ID).trim())); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
+          db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc].filter(Boolean).join(' '));
+          return json(res, 200, { ok: true, project: proj, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer });
+        }
         const sidOf = new Map(db.prepare("SELECT id, MAX(serial) serial FROM shipments WHERE serial IS NOT NULL AND serial<>'' GROUP BY id").all().map((x) => [x.id, x.serial]));
         const pm = new Map(db.prepare('SELECT serial, problem FROM problem_map').all().map((x) => [x.serial, x.problem]));
         const fdate = (x) => { const t = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})/.exec(String(x || '')); return t ? `${t[3]}-${t[2]}-${t[1]} ${t[4]}:${t[5]}` : ''; };
@@ -561,6 +590,7 @@ async function handleCore(req, res) {
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
+      if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
       if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
       if (p === '/api/meters' && method === 'GET') {
