@@ -671,7 +671,12 @@ async function handleCore(req, res) {
         if (COLS.some((c) => !keys.includes(c)) || COLS.some((c, i) => bodyCols[i] !== c)) return reject('columns changed: expected ' + COLS.join(', '));
         const idsSeen = new Set(); for (const r of rows) { const id = r.ID == null ? '' : String(r.ID).trim(); if (!id) return reject('row without ID'); if (idsSeen.has(id)) return reject('duplicate ID ' + id); idsSeen.add(id); }
         const lrKey = proj === 'water' ? 'last_pull_rows' : 'last_pull_rows_' + proj; const lastRows = Number((db.prepare('SELECT v FROM settings WHERE k=?').get(lrKey) || {}).v || 0);
-        if (lastRows && rows.length < 0.95 * lastRows) return reject(`row count dropped from ${lastRows} to ${rows.length} (over 5%)`);
+        if (lastRows && rows.length < 0.95 * lastRows) {
+          // One-time, exact override: the puller must state the exact old and new row counts. It only matches this one drop (the stored count then changes, so it cannot be replayed), and the 5% guard stays on for every other pull.
+          const ad = body && !Array.isArray(body) && body.accept_drop; const okDrop = ad && Number(ad.from) === lastRows && Number(ad.to) === rows.length && rows.length >= 0.5 * lastRows;
+          if (!okDrop) return reject(`row count dropped from ${lastRows} to ${rows.length} (over 5%)`);
+          audit(psrc, 'pull-accept-drop', 'pull', proj, { rows: lastRows }, { rows: rows.length });
+        }
         const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(body.pulled_at || '')); const day = m ? m[1] : cairoDay();
         if (day < cutoff()) return reject('date is past the retention window');
         if (proj !== 'water') { // electricity project: stored per project, never touches the water tables

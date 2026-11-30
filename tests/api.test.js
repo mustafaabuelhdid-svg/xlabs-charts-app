@@ -132,3 +132,14 @@ test('electric building search shows state and reason per meter', async () => {
   const by = Object.fromEntries(r.meters.map((m) => [m.serial, m]));
   assert.equal(by['920001'].group, 'success'); assert.equal(by['920001'].reason, rs.solved[0].label); assert.equal(by['920000'].group, 'progress');
 });
+
+test('5% drop guard: rejected by default, accepted once only with the exact from/to, solves the missing ones', async () => {
+  const rows = mk(100, (i) => '9300' + String(i).padStart(2, '0'), 'GCB900');
+  assert.equal((await ingest(pull(rows, 'station'))).body.ok, true);
+  const less = rows.slice(0, 60);
+  assert.equal((await ingest(pull(less, 'station'))).status, 422);
+  const wrong = { ...pull(less, 'station'), accept_drop: { from: 99, to: 60 } }; assert.equal((await ingest(wrong)).status, 422, 'wrong counts rejected');
+  const ok = { ...pull(less, 'station'), accept_drop: { from: 100, to: 60 } }; const r = await ingest(ok); assert.equal(r.body.ok, true); assert.equal(r.body.solved, 40);
+  const c = (await call('GET', '/api/proj-status-counter?project=station')).body.groups; assert.equal(c.success.meters, 40); assert.equal(c.progress.meters, 60);
+  const less2 = rows.slice(0, 20); assert.equal((await ingest({ ...pull(less2, 'station'), accept_drop: { from: 100, to: 20 } })).status, 422, 'cannot be replayed on the old count / under 50%');
+});
