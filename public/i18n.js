@@ -55,6 +55,7 @@
   P.push([/^· ([\d,]+) عداد · ([\d,]+) شحنة$/, (m, a, b) => `· ${a} meters · ${b} shipments`], [/^مفيش شحنات للمبنى (.+) في آخر سحب$/, (m, a) => `No shipments for building ${a} in the latest pull`]);
   Object.assign(D, { 'المكان:': 'Location:', 'المشكلة والحالة:': 'Problem and status:', 'مفيش مشكلة متسجلة': 'No problem recorded', 'مفيش تعديلات متسجلة': 'No changes recorded', 'أسباب المشكلة (لم يُحل)': 'Problem reasons (not solved)', 'أسباب الحل (تم الحل)': 'Solved reasons (solved)', 'حالة العداد المسجلة': 'Recorded meter status', 'مفيش حالة متسجلة للعداد ده.': 'No status recorded for this meter.', 'مفيش سجل للعداد ده.': 'No history for this meter.', 'بحث برقم العداد': 'Search by meter number', 'العداد ده مش في آخر سحب للمشروع': 'This meter is not in the latest pull of the project' });
   P.push([/^عدد الشحنات: (\d+) · حالة العداد: (.+)$/, (m, a, b) => `Shipments: ${a} · Meter status: ${({ 'تم الحل': 'Solved', 'لم يُحل': 'Not solved', 'جاري العمل': 'In progress' })[b] || b}`]);
+  Object.assign(D, { 'حالة العداد': 'Meter status', 'اتسجل. اختر سبب العداد واحفظه': 'Saved. Choose the meter reason and save it' });
   for (const k of Object.keys(D)) { const t = k.trim(); if (t !== k && !(t in D)) D[t] = D[k].trim(); }
   const AR = /[\u0600-\u06FF]/; const tr = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
   const ATTR = ['placeholder', 'title', 'aria-label'];
