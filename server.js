@@ -1121,7 +1121,12 @@ loadDetailSeeds();
 purgeOld();
 setInterval(purgeOld, 3600_000).unref();
 setInterval(() => { try { db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()); } catch (e) { console.error('session purge failed', e.message); } }, 3600_000).unref();
-const server = http.createServer((req, res) => { handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));
+const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+function securityHeaders(req, res) {
+  res.setHeader('Content-Security-Policy', CSP); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
+  if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+}
+const server = http.createServer((req, res) => { securityHeaders(req, res); handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));
 
 // Graceful shutdown: stop taking requests, let running ones finish, close the database cleanly (Railway sends SIGTERM on every deploy).
 let stopping = false;

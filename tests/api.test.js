@@ -75,3 +75,7 @@ test('login rate limit stops brute force', async () => {
   let last = 0; for (let i = 0; i < 14; i++) last = (await call('POST', '/api/login', { email: 'nobody@test.local', password: 'wrongwrong1' }, { Cookie: '' })).status;
   assert.equal(last, 429);
 });
+
+test('security headers are sent on pages and API responses', async () => {
+  for (const u of ['/', '/healthz']) { const r = await fetch(B + u); assert.match(r.headers.get('content-security-policy') || '', /frame-ancestors 'none'/, u); assert.equal(r.headers.get('x-frame-options'), 'DENY'); assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); }
+});
