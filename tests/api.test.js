@@ -142,3 +142,13 @@ test('no 5% guard: a big drop is accepted and the missing shipments become Succe
   assert.equal((await ingest(pull(rows, 'nope'))).status, 422, 'unknown project rejected');
   assert.equal((await ingest({ ...pull(rows, 'station'), columns: ['x'] })).status, 422, 'broken columns rejected');
 });
+
+test('disappeared_no_reason: the pull marks vanished shipments Success with no reason; normal pulls still use Modem offline', async () => {
+  const rows = mk(50, (i) => '9400' + String(i).padStart(2, '0'), 'GCB950');
+  assert.equal((await ingest(pull(rows, 'sherouk'))).body.ok, true);
+  const mo = async () => Object.fromEntries((await call('GET', '/api/proj-status-counter?project=sherouk')).body.groups.success.types.map((t) => [t.label, t.meters]));
+  const b0 = await mo();
+  assert.equal((await ingest({ ...pull(rows.slice(0, 40), 'sherouk'), disappeared_no_reason: true })).body.solved, 10);
+  assert.equal((await ingest(pull(rows.slice(0, 35), 'sherouk'))).body.solved, 5);
+  const by = await mo(); assert.equal(by['غير محدد'], 10); assert.equal((by['Modem offline'] || 0) - (b0['Modem offline'] || 0), 5);
+});

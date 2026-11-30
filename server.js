@@ -76,8 +76,9 @@ function markSolved(project, prevRows, newIds, day) {
 }
 // Electricity: a shipment that disappeared from the pull is SOLVED with reason "Modem offline" (same rule as water). If it was already solved by a person it is left alone.
 // What the shipment was before is kept in proj_auto, so when it comes back in a later pull it returns to exactly that state.
-function autoSolveElec(proj, day) {
-  const REASON = 'Modem offline'; const touched = new Set();
+function autoSolveElec(proj, day, noReason) {
+  const REASON = noReason ? '' : 'Modem offline'; // noReason: the puller says this pull's disappeared shipments were shipped (Success, no reason). Default stays Modem offline.
+  const touched = new Set();
   const hasRow = db.prepare('SELECT 1 FROM proj_rows WHERE project=? AND day=? AND id=?'), getSt = db.prepare('SELECT state, reason, by_user FROM proj_ship_status WHERE project=? AND id=?'), getAuto = db.prepare('SELECT 1 FROM proj_auto WHERE project=? AND id=?');
   const putSt = db.prepare("INSERT INTO proj_ship_status(project,id,serial,state,reason,by_user,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(project,id) DO UPDATE SET state=excluded.state, reason=excluded.reason, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP");
   const oldRow = db.prepare('SELECT unit, amount, docstatus, recharged, tx, serial FROM proj_rows WHERE project=? AND id=? ORDER BY day DESC LIMIT 1');
@@ -688,7 +689,7 @@ async function handleCore(req, res) {
               ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0); }
             db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
           db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
-          const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); autoSolveElec(proj, day); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
+          const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); autoSolveElec(proj, day, !Array.isArray(body) && body.disappeared_no_reason === true); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
           db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [sv.solved && 'solved=' + sv.solved, sv.reopened && 'reopened=' + sv.reopened, noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc].filter(Boolean).join(' '));
           return json(res, 200, { ok: true, project: proj, solved: sv.solved, reopened: sv.reopened, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer });
         }
