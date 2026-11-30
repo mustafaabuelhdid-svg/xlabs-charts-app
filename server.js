@@ -36,6 +36,7 @@ try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0')
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
+db.exec("CREATE TABLE IF NOT EXISTS pull_requests(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, status TEXT NOT NULL DEFAULT 'pending', done_at TEXT, note TEXT)");
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS water_problems(serial TEXT PRIMARY KEY, problem TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'open\', updated TEXT, source TEXT, imported_at TEXT DEFAULT CURRENT_TIMESTAMP)');
 db.exec('CREATE TABLE IF NOT EXISTS problem_map(serial TEXT PRIMARY KEY, problem TEXT NOT NULL)');
@@ -604,6 +605,15 @@ async function handleCore(req, res) {
         if (!Array.isArray(rows) || rows.length > 20000) return json(res, 400, { error: 'need rows[] of {serial, resolved, visited?, problem?, note?}' });
         return json(res, 200, { ok: true, rows: ingestVisits(rows), total: db.prepare('SELECT COUNT(*) c FROM visits').get().c });
       }
+      // pull-now: the admin asks (POST /api/pull-requests, session); the puller polls GET /api/pull-request and confirms with POST /api/pull-request/done. Bearer <ingest key>.
+      if ((p === '/api/pull-request' && method === 'GET') || (p === '/api/pull-request/done' && method === 'POST')) {
+        const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        db.exec("UPDATE pull_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-30 minutes')");
+        if (method === 'GET') { const r = db.prepare("SELECT id, at FROM pull_requests WHERE status='pending' ORDER BY id LIMIT 1").get(); return json(res, 200, { pending: !!r, id: r ? r.id : null, requested_at: r ? r.at : null }); }
+        const b = await readBody(req); const id = Number(b.id); const r = db.prepare('SELECT id, status FROM pull_requests WHERE id=?').get(id); if (!r) return json(res, 404, { error: 'unknown request' });
+        db.prepare("UPDATE pull_requests SET status=?, done_at=CURRENT_TIMESTAMP, note=? WHERE id=?").run(b.ok === false ? 'failed' : 'done', String(b.note || '').slice(0, 200), id); return json(res, 200, { ok: true });
+      }
       // machine READ of the app edits (meter status + problem type) so Drive can mirror them. Read-only. Bearer <ingest key>. ?day=YYYY-MM-DD (Cairo day, default today) or ?all=1
       if (p === '/api/edits' && method === 'GET') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
@@ -908,6 +918,12 @@ async function handleCore(req, res) {
       }
       // ----- admin only below -----
       if (user.role !== 'admin' && !(p.startsWith('/api/db/') && hasPerm(user, 'db'))) return json(res, 403, { error: 'admin only' });
+      if (p === '/api/pull-requests' && method === 'GET') { db.exec("UPDATE pull_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-30 minutes')"); return json(res, 200, { last: db.prepare('SELECT id, at, by_user, status, done_at, note FROM pull_requests ORDER BY id DESC LIMIT 1').get() || null }); }
+      if (p === '/api/pull-requests' && method === 'POST') {
+        db.exec("UPDATE pull_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-30 minutes')");
+        const ex = db.prepare("SELECT id FROM pull_requests WHERE status='pending' LIMIT 1").get(); if (ex) return json(res, 200, { ok: true, id: ex.id, already: true });
+        const id = Number(db.prepare('INSERT INTO pull_requests(by_user) VALUES(?)').run(user.email).lastInsertRowid); audit(user.email, 'pull-request', 'pull', String(id), null, null); return json(res, 200, { ok: true, id });
+      }
       if (p === '/api/proj-reason-add' && method === 'POST') {
         const b = await readBody(req); const pk = String(b.project || ''), kind = String(b.kind || ''), label = String(b.label || '').trim().slice(0, 80);
         if ((!ELEC_REASONS[pk] && pk !== 'water') || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' }); if (pk !== 'water' && /[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' });

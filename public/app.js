@@ -690,13 +690,17 @@ async function viewVisits() {
 }
 
 async function viewPulls() {
-  const r = await api('/api/pulls?limit=100'); const last = r.last;
+  const r = await api('/api/pulls?limit=100'); const last = r.last; const pr = (await api('/api/pull-requests').catch(() => ({}))).last;
+  const prTxt = !pr ? '' : pr.status === 'pending' ? 'طلب السحب اتبعت (' + pr.at.slice(11, 16) + ' UTC) وبانتظار الـpuller...' : pr.status === 'done' ? 'آخر طلب سحب اتنفذ' : pr.status === 'expired' ? 'آخر طلب سحب انتهى من غير ما الـpuller يرد' : 'آخر طلب سحب فشل' + (pr.note ? ': ' + pr.note : '');
+  const nowBtn = h('button', { class: 'btn primary', disabled: !!pr && pr.status === 'pending', onclick: async () => { nowBtn.disabled = true; try { await api('/api/pull-requests', { method: 'POST', body: {} }); toast('اتبعت طلب السحب'); await render(); } catch (e) { nowBtn.disabled = false; alert(e.message); } } }, 'اسحب دلوقتي');
+  if (pr && pr.status === 'pending') { const t = setTimeout(() => { if (state.tab === 'pulls') render(); }, 8000); }
+
   const ago = last ? Math.max(0, Math.round((Date.now() - new Date(String(last.at).replace(' ', 'T') + 'Z').getTime()) / 60000)) : null;
   const agoTxt = ago == null ? '' : ago < 60 ? 'من ' + ago + ' دقيقة' : ago < 1440 ? 'من ' + Math.round(ago / 60) + ' ساعة' : 'من ' + Math.round(ago / 1440) + ' يوم';
   const stTxt = (x) => x.status === 'ok' ? 'تم' : x.status === 'rejected' ? 'مرفوض' + (x.note ? ': ' + x.note : '') : x.status;
   const rows = r.list.map((x) => h('tr', { class: x.status === 'ok' ? '' : 'st-field' }, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date || ''), h('td', { dir: 'ltr' }, x.source || ''), h('td', { class: 'num' }, fmt(x.rows)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, x.added ? '+' + fmt(x.added) : '0'), h('td', { class: 'num' }, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, stTxt(x))));
   return h('div', {},
-    h('div', { class: 'hero' }, h('h1', {}, 'سجل السحب'), h('div', { class: 'sub' }, last ? ['آخر سحب: ', h('bdi', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) ', agoTxt] : 'لسه مفيش سحب مسجّل')),
+    h('div', { class: 'hero' }, h('h1', {}, 'سجل السحب'), h('div', { class: 'toolbar', style: 'justify-content:center' }, nowBtn, prTxt ? h('span', { class: 'meta' }, prTxt) : null), h('div', { class: 'sub' }, last ? ['آخر سحب: ', h('bdi', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) ', agoTxt] : 'لسه مفيش سحب مسجّل')),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, r.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['وقت السحب (القاهرة)', 'تاريخ التقرير', 'المصدر', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : h('p', {}, 'مفيش سحوبات.'))));
 }
 async function viewUsers() {
