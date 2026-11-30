@@ -38,13 +38,20 @@ try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS problem_map(serial TEXT PRIMARY KEY, problem TEXT NOT NULL)');
+db.exec(`CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, actor TEXT, action TEXT, entity TEXT, key TEXT, old TEXT, new TEXT);
+CREATE INDEX IF NOT EXISTS audit_key ON audit(entity, key);
+CREATE TABLE IF NOT EXISTS recharges(id TEXT PRIMARY KEY, serial TEXT, unit TEXT, amount REAL, tx TEXT, recharged TEXT, docstatus INTEGER, first_seen TEXT, last_seen TEXT, gone INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS recharges_serial ON recharges(serial);
+CREATE TABLE IF NOT EXISTS recharge_events(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, rid TEXT, serial TEXT, event TEXT, old TEXT, new TEXT);
+CREATE INDEX IF NOT EXISTS recharge_events_serial ON recharge_events(serial);`);
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
 const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body); const ae = String(res.req && res.req.headers['accept-encoding'] || '');
   if (b.length > 1024 && /\bgzip\b/.test(ae)) { const z = zlib.gzipSync(b, { level: 5 }); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding', ...headers }); return res.end(z); }
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
-const readBody = (req, max = 2_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
+const readBody0 = (req, max = 2_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
+const readBody = (req, max) => (req._bp ||= readBody0(req, max));
 const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((p) => p.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
 
@@ -347,10 +354,78 @@ function undoManual(serial) {
   else db.prepare('DELETE FROM visits WHERE serial=?').run(serial);
 }
 const ingestAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
+
+// ---------- history (who / when / old / new) ----------
+const meterState = (serial) => { const v = db.prepare('SELECT resolved, reason, note, visited FROM visits WHERE serial=? AND manual=1').get(serial); if (!v) return null; return { state: v.resolved ? 'solved' : 'not_solved', problem_type: v.resolved ? (v.reason || '') : (v.note || ''), solve_date: v.resolved ? (v.visited || '') : '' }; };
+const shipState = (id) => { const d = latestShipDate(); const t = d ? db.prepare('SELECT state, note, closed, resolved_at FROM shipment_status WHERE date=? AND id=?').get(d, id) : null; return t ? { state: t.state, closed: !!t.closed, resolved_at: t.resolved_at || '' } : null; };
+function audit(actor, action, entity, key, oldv, newv) { const o = oldv == null ? null : JSON.stringify(oldv), n = newv == null ? null : JSON.stringify(newv); if (o === n) return; db.prepare('INSERT INTO audit(actor,action,entity,key,old,new) VALUES(?,?,?,?,?,?)').run(actor || 'system', action, entity, String(key), o, n); }
+function recordRecharges(rows, day, stamp) {
+  // rows: raw puller rows (already validated). Keeps every response per recharge ID; logs changes (status, docstatus, disappeared, back).
+  const first = db.prepare('SELECT COUNT(*) c FROM recharges').get().c === 0; const get = db.prepare('SELECT * FROM recharges WHERE id=?'); const seen = new Set();
+  const ins = db.prepare('INSERT INTO recharges(id,serial,unit,amount,tx,recharged,docstatus,first_seen,last_seen,gone) VALUES(?,?,?,?,?,?,?,?,?,0)');
+  const upd = db.prepare('UPDATE recharges SET serial=?, unit=?, amount=?, tx=?, recharged=?, docstatus=?, last_seen=?, gone=0 WHERE id=?');
+  const ev = db.prepare('INSERT INTO recharge_events(rid,serial,event,old,new) VALUES(?,?,?,?,?)'); let changes = 0;
+  db.exec('BEGIN');
+  try {
+    for (const r of rows) { seen.add(r.id); const cur = get.get(r.id);
+      if (!cur) { ins.run(r.id, r.serial, r.unit, r.amount == null ? null : Number(r.amount), r.date, r.recharged, r.docstatus, stamp, stamp); if (!first) { ev.run(r.id, r.serial, 'new', null, r.recharged || 'ok'); changes++; } continue; }
+      if ((cur.recharged || '') !== (r.recharged || '')) { ev.run(r.id, r.serial, 'recharge_status', cur.recharged || 'ok', r.recharged || 'ok'); changes++; }
+      if (Number(cur.docstatus) !== Number(r.docstatus)) { ev.run(r.id, r.serial, 'docstatus', String(cur.docstatus), String(r.docstatus)); changes++; }
+      if (cur.gone) { ev.run(r.id, r.serial, 'reappeared', 'gone', 'back'); changes++; }
+      upd.run(r.serial || cur.serial, r.unit, r.amount == null ? null : Number(r.amount), r.date, r.recharged, r.docstatus, stamp, r.id); }
+    for (const g of db.prepare('SELECT id, serial FROM recharges WHERE gone=0').all()) if (!seen.has(g.id)) { db.prepare('UPDATE recharges SET gone=1 WHERE id=?').run(g.id); ev.run(g.id, g.serial, 'disappeared', 'present', 'gone'); changes++; }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); console.error('recordRecharges failed', e.message); }
+  return changes;
+}
+// ---------- export: CSV, minimal XLSX (no dependency), clean SQLite copy ----------
+const EXPORTS = {
+  meters: "SELECT serial AS 'رقم العداد', CASE WHEN resolved=1 THEN 'تم الحل' ELSE 'لم يُحل' END AS 'الحالة', CASE WHEN resolved=1 THEN reason ELSE note END AS 'نوع المشكلة/الحل', visited AS 'تاريخ الحل', by_user AS 'بواسطة', updated AS 'آخر تحديث (UTC)' FROM visits WHERE manual=1 ORDER BY updated DESC",
+  history: "SELECT id, at AS 'الوقت (UTC)', actor AS 'مين', action AS 'العملية', entity AS 'النوع', key AS 'المفتاح', old AS 'قبل', new AS 'بعد' FROM audit ORDER BY id DESC",
+  recharges: "SELECT id, serial, unit, amount, tx AS 'وقت العملية', COALESCE(NULLIF(recharged,''),'ok') AS 'رد الشحن', docstatus, first_seen AS 'أول ظهور', last_seen AS 'آخر ظهور', gone AS 'اختفى' FROM recharges ORDER BY tx DESC",
+  recharge_events: "SELECT id, at AS 'الوقت (UTC)', rid, serial, event, old, new FROM recharge_events ORDER BY id DESC",
+  pulls: "SELECT id, at AS 'الوقت (UTC)', date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC",
+  shipments_latest: "SELECT date, id, amount, serial, unit, problem, sdate FROM shipments WHERE date=(SELECT MAX(date) FROM shipments)",
+  shipment_status: "SELECT date, id, state, note, closed, resolved_at, by_user, updated FROM shipment_status ORDER BY updated DESC",
+};
+const csvOf = (cols, rows) => '\ufeff' + [cols, ...rows.map((r) => cols.map((c) => r[c]))].map((r2) => r2.map(csvCell).join(',')).join('\r\n');
+function xlsxBuffer(sheets) {
+  const esc = (v) => String(v ?? '').replace(/[&<>\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || ''));
+  const col = (i) => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  const files = []; const add = (name, data) => files.push({ name, data: Buffer.from(data, 'utf8') });
+  add('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' + sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') + '</Types>');
+  add('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  add('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map((s, i) => `<sheet name="${esc(s.name).slice(0, 31)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') + '</sheets></workbook>');
+  add('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') + '</Relationships>');
+  sheets.forEach((s, i) => { const all = [s.cols, ...s.rows.map((r) => s.cols.map((c) => r[c]))];
+    add(`xl/worksheets/sheet${i + 1}.xml`, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews><sheetData>' + all.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => v == null || v === '' ? '' : (typeof v === 'number' && Number.isFinite(v) ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('') + '</row>').join('') + '</sheetData></worksheet>'); });
+  // zip (deflate)
+  const crcT = (b) => zlib.crc32(b); const parts = [], cen = []; let off = 0;
+  for (const f of files) { const nm = Buffer.from(f.name); const def = zlib.deflateRawSync(f.data); const crc = crcT(f.data);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(8, 8); lh.writeUInt32LE(0x00210000, 10); lh.writeUInt32LE(crc >>> 0, 14); lh.writeUInt32LE(def.length, 18); lh.writeUInt32LE(f.data.length, 22); lh.writeUInt16LE(nm.length, 26);
+    parts.push(lh, nm, def);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(8, 10); ch.writeUInt32LE(0x00210000, 12); ch.writeUInt32LE(crc >>> 0, 16); ch.writeUInt32LE(def.length, 20); ch.writeUInt32LE(f.data.length, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(off, 42);
+    cen.push(ch, nm); off += 30 + nm.length + def.length; }
+  const cd = Buffer.concat(cen); const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+function cleanBackup() { // a consistent copy of the database WITHOUT users, sessions or keys
+  const tmp = path.join(DATA_DIR, 'backup-' + Date.now() + '.db'); db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+  const c = new DatabaseSync(tmp); try { c.exec("DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS sessions; DELETE FROM settings WHERE k LIKE '%key%' OR k LIKE '%hash%'; VACUUM;"); } finally { c.close(); }
+  const buf = fs.readFileSync(tmp); fs.unlinkSync(tmp); return buf;
+}
 // ---------- routes ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 const STATIC = new Map();
+const AUDITED = { '/api/meter-set': 'meter', '/api/meter-apply': 'meter', '/api/visit-set': 'meter', '/api/visit-undo': 'meter', '/api/shipment-status': 'shipment' };
 async function handle(req, res) {
+  const p = new URL(req.url, 'http://x').pathname; const ent = req.method === 'POST' ? AUDITED[p] : null; if (!ent) return handleCore(req, res);
+  let key = '', before = null, actor = null;
+  try { const u = currentUser(req); actor = u && u.email; const b = await readBody(req); key = ent === 'meter' ? normDigits(String(b.serial || '')).trim() : String(b.id ?? '').trim(); before = key ? (ent === 'meter' ? meterState(key) : shipState(key)) : null; } catch {}
+  await handleCore(req, res);
+  try { if (key && res.statusCode === 200) audit(actor, p.slice(5), ent, key, before, ent === 'meter' ? meterState(key) : shipState(key)); } catch (e) { console.error('audit failed', e.message); }
+}
+async function handleCore(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
   if (p === '/healthz') return json(res, 200, { ok: true });
   if (p.startsWith('/api/')) {
@@ -410,13 +485,14 @@ async function handle(req, res) {
         let fromCache = 0, noSerial = 0, cancelled = 0, badDate = 0;
         const out = rows.map((r) => { let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); const id = String(r.ID).trim();
           if (!ser && sidOf.has(id)) { ser = sidOf.get(id); fromCache++; } if (!ser) noSerial++; if (Number(r.Docstatus) === 2) cancelled++; const dt = fdate(r['Transaction Date Time']); if (!dt) badDate++;
-          return { id, amount: r['Recharge Amount'], serial: ser, unit: r['Customer Units'] || '', problem: (ser && pm.get(ser)) || 'N-A', date: dt }; });
+          return { id, amount: r['Recharge Amount'], serial: ser, unit: r['Customer Units'] || '', problem: (ser && pm.get(ser)) || 'N-A', date: dt, recharged: r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']), docstatus: Number(r.Docstatus) || 0 }; });
         const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(day).map((x) => x.id)); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
         importDetails(day, out); saveReport(buildReport(db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(day), day));
+        const rchg = recordRecharges(out, day, new Date().toISOString().slice(0, 16).replace('T', ' '));
         db.prepare("INSERT INTO settings(k,v) VALUES('last_pull_rows',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(String(rows.length));
         const ids = new Set(out.map((x) => x.id)); const added = [...ids].filter((x) => !prevAny.has(x)).length, removed = [...before].filter((x) => !ids.has(x)).length;
         const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM shipments WHERE date=? AND serial IS NOT NULL AND serial<>''").get(day).c;
-        const note = [fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
+        const note = [rchg && 'changes=' + rchg, fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
         db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, mt, added, removed, 'erp-puller', 'ok', note); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
         return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, cancelled, no_serial: noSerial });
       }
@@ -650,6 +726,21 @@ async function handle(req, res) {
       }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+      if (p === '/api/db/tables' && method === 'GET') return json(res, 200, { tables: Object.keys(EXPORTS).map((k) => ({ name: k, rows: db.prepare('SELECT COUNT(*) c FROM (' + EXPORTS[k] + ')').get().c })), size: fs.statSync(path.join(DATA_DIR, 'app.db')).size });
+      if (p === '/api/db/export' && method === 'GET') {
+        const t = url.searchParams.get('table') || ''; if (!EXPORTS[t]) return json(res, 400, { error: 'unknown table' }); const rows = db.prepare(EXPORTS[t]).all(); const cols = rows.length ? Object.keys(rows[0]) : [];
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="xlabs-${t}.csv"`, 'Cache-Control': 'no-store' }); return res.end(csvOf(cols, rows));
+      }
+      if (p === '/api/db/xlsx' && method === 'GET') {
+        const sheets = Object.keys(EXPORTS).map((k) => { const rows = db.prepare(EXPORTS[k]).all(); return { name: k, cols: rows.length ? Object.keys(rows[0]) : [], rows }; });
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="xlabs-database-${cairoDay()}.xlsx"`, 'Cache-Control': 'no-store' }); return res.end(xlsxBuffer(sheets));
+      }
+      if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
+      if (p === '/api/meter-history' && method === 'GET') {
+        const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!sr) return json(res, 400, { error: 'رقم العداد مطلوب' });
+        const au = db.prepare("SELECT id, at, actor, action, old, new FROM audit WHERE entity='meter' AND key=? ORDER BY id DESC").all(sr); const rc = db.prepare('SELECT id, tx, amount, recharged, docstatus, first_seen, last_seen, gone FROM recharges WHERE serial=? ORDER BY tx DESC').all(sr);
+        const ev = db.prepare('SELECT at, rid, event, old, new FROM recharge_events WHERE serial=? ORDER BY id DESC').all(sr); return json(res, 200, { serial: sr, state: meterState(sr), edits: au, recharges: rc, recharge_events: ev });
+      }
       if (p === '/api/ingest-key' && method === 'GET') return json(res, 200, { set: !!db.prepare("SELECT 1 FROM settings WHERE k='ingest_key_hash'").get() });
       if (p === '/api/ingest-key' && method === 'POST') {
         const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));

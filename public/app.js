@@ -462,7 +462,7 @@ function renderForceChange() {
 
 function shell(content) {
   const tabs = [['dash', 'Dashboard'], ['meters', 'Problem Meters'], ['visits', 'Technician Visits'], ['history', 'History']];
-  if (state.me.role === 'admin') tabs.push(['users', 'Users']);
+  if (state.me.role === 'admin') tabs.push(['users', 'Users'], ['db', 'Database']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
@@ -475,7 +475,7 @@ function shell(content) {
 }
 
 async function render() {
-  const view = { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers }[state.tab] || viewDash;
+  const view = { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers, db: viewDb }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -719,3 +719,22 @@ async function viewUsers() {
 (function () { let last = 0, tick = false; const mq = matchMedia('(max-width:640px)');
   addEventListener('scroll', () => { if (tick) return; tick = true; requestAnimationFrame(() => { tick = false; const y = scrollY, b = document.querySelector('.topbar'); if (b) { if (!mq.matches || y < 60) b.classList.remove('hide'); else if (y > last + 6) b.classList.add('hide'); else if (y < last - 6) b.classList.remove('hide'); } last = y; }); }, { passive: true }); })();
 boot();
+
+async function viewDb() {
+  const t = await api('/api/db/tables');
+  const out = h('div', { class: 'card' });
+  const inp = h('input', { placeholder: 'رقم العداد', inputmode: 'numeric', autocomplete: 'off' });
+  const show = async () => { if (!inp.value.trim()) return; try { const r = await api('/api/meter-history?serial=' + encodeURIComponent(inp.value.trim()));
+    out.replaceChildren(h('b', {}, 'عداد ' + r.serial + ' · الحالة الحالية: ' + (r.state ? (r.state.state === 'solved' ? 'تم الحل' : 'لم يُحل') : 'لا تعديل')),
+      ...(r.edits.length ? r.edits.map((e) => h('div', {}, e.at + ' · ' + (e.actor || '') + ' · ' + e.action + ' · ' + (e.old || '—') + ' ← ' + (e.new || '—'))) : [h('div', {}, 'مفيش تعديلات مسجلة')]),
+      h('div', {}, 'ردود الشحن: ' + r.recharges.length + ' · أحداث: ' + r.recharge_events.length),
+      ...r.recharges.map((c) => h('div', {}, c.tx + ' · ' + c.amount + ' · ' + (c.recharged || 'ok') + (c.gone ? ' · اختفى' : ''))));
+  } catch (e) { out.textContent = e.message; } };
+  return h('div', { class: 'card', dir: 'rtl' },
+    h('h2', {}, 'قاعدة البيانات'),
+    h('p', {}, 'كل تعديل (مين/إمتى/قبل/بعد) وكل ردود الشحن بتتخزن هنا. حجم القاعدة: ' + Math.round(t.size / 1024) + ' KB'),
+    h('div', {}, t.tables.map((x) => h('div', {}, x.name + ': ' + x.rows + ' صف'))),
+    h('p', {}, h('a', { class: 'btn', href: '/api/db/xlsx', download: '' }, 'تنزيل Excel (كل الجداول)'), ' ',
+      h('a', { class: 'btn ghost', href: '/api/db/backup', download: '' }, 'نسخة SQLite')),
+    h('h3', {}, 'تاريخ عداد'), h('div', {}, inp, ' ', h('button', { class: 'btn', onclick: show }, 'عرض')), out);
+}
