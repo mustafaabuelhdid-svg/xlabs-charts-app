@@ -774,10 +774,14 @@ async function viewElecDash(pk, p) {
   const toolbar = d.dates.length ? h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), h('button', { class: 'btn sm', disabled: di <= 0, onclick: () => go(di - 1) }, 'السابق'),
     h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { state.date = e.target.value; render(); } }, d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x))),
     h('button', { class: 'btn sm', disabled: di >= d.dates.length - 1, onclick: () => go(di + 1) }, 'التالي')) : null;
-  const dv = state.dview === 'completed' ? 'completed' : 'problems';
-  const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field'], ['completed', 'Success']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = false; render(); } }, l)));
+  const dv = state.dview === 'completed' || state.dview === 'pending' ? state.dview : 'problems';
+  const sw = h('div', { class: 'seg', role: 'tablist' }, [['completed', 'Success'], ['pending', 'In Progress'], ['problems', 'Field']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = false; render(); } }, l)));
   const flow = await projFlow(pk); const chips = projChips();
   if (!d.dates.length) return [chips, hero, sw, h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما الـpuller يسحب.'), flow];
+  if (dv === 'pending') {
+    const pd = await api('/api/proj-pending?project=' + pk); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
+    return [chips, hero, toolbar, sw, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.'))), flow, meterSearch(pk)];
+  }
   if (dv === 'completed') {
     const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved); const by = {}; L.forEach((m) => { by[m.solved_reason || 'غير محدد'] = (by[m.solved_reason || 'غير محدد'] || 0) + 1; });
     const tb = (cols, r) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, r)));
@@ -787,9 +791,7 @@ async function viewElecDash(pk, p) {
   }
   const stc = await api('/api/proj-status-counter?project=' + pk).catch(() => null);
   const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); const cc = counterCard(stc); if (cc) cards.splice(sc ? 5 : 4, 0, cc);
-  const pd = await api('/api/proj-pending?project=' + pk).catch(() => null);
-  const pend = pd && pd.rows.length ? h('details', { class: 'card w-full pf-admin' }, h('summary', {}, 'جاري العمل عليها: ' + fmt(pd.meters) + ' عداد (اضغط للعرض)'), listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'الشحنات', v: (x) => x.shipments }])) : null;
-  return [chips, hero, toolbar, sw, h('div', { class: 'grid' }, cards), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, pend, flow, meterSearch(pk)];
+  return [chips, hero, toolbar, sw, h('div', { class: 'grid' }, cards), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, flow, meterSearch(pk)];
 }
 async function viewProject() {
   const cur = state.project; const p = PROJECTS.find((x) => x.key === cur);
