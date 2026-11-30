@@ -413,7 +413,7 @@ const theme = {
   set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; document.querySelectorAll('.logo-img').forEach((i) => { i.src = logoSrc(); }); try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
-const state = { me: null, tab: 'dash', date: null };
+const state = { me: null, tab: 'projects', date: null };
 
 async function boot() {
   try { state.me = (await api('/api/me')).user; if (state.me.mustChange) renderForceChange(); else render(); }
@@ -462,7 +462,7 @@ function renderForceChange() {
 }
 
 function shell(content) {
-  const tabs = [['dash', 'Dashboard'], ['meters', 'Problem Meters'], ['visits', 'Technician Visits'], ['history', 'History']];
+  const tabs = [['projects', 'Projects'], ['dash', 'Dashboard'], ['meters', 'Problem Meters'], ['visits', 'Technician Visits'], ['history', 'History']];
   if (state.me.role === 'admin') tabs.push(['users', 'Users'], ['db', 'Database']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
@@ -472,11 +472,12 @@ function shell(content) {
       themeBtn(),
       userChip(),
       h('button', { class: 'btn ghost', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'Sign out')),
-    h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content)];
+    h('div', { class: 'layout' + (state.tab === 'projects' ? ' solo' : '') }, projNav(), h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content))];
 }
 
 async function render() {
-  const view = { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers, db: viewDb }[state.tab] || viewDash;
+  if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
+  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers, db: viewDb, projects: viewProjects }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -738,4 +739,51 @@ async function viewDb() {
     h('p', {}, h('a', { class: 'btn', href: '/api/db/xlsx', download: '' }, 'تنزيل Excel (كل الجداول)'), ' ',
       h('a', { class: 'btn', href: '/api/db/backup', download: '' }, 'نسخة SQLite')),
     h('h3', {}, 'تاريخ عداد'), h('div', {}, inp, ' ', h('button', { class: 'btn', onclick: show }, 'عرض')), out);
+}
+
+/* ---------- projects (side menu). Water = everything built so far; the others are empty until data is added ---------- */
+const PROJECTS = [
+  { key: 'water', name: 'Gardenia Water', erp: 'Gardenia Water Network FM', kind: 'water' },
+  { key: 'station', name: 'Gardenia Station', erp: 'Gardenia Station FM', kind: 'electric' },
+  { key: 'sherouk', name: 'West Sherouk City', erp: 'West Shorouk City', kind: 'electric' },
+  { key: 'narges', name: 'Narges & Yasmin', erp: 'Narges and Yasmin', kind: 'electric' },
+  { key: 'taj', name: 'Taj City', erp: 'Taj City FM', kind: 'electric' },
+];
+const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
+function projNav() {
+  if (state.tab === 'projects') return null;
+  const cur = state.project || 'water';
+  const pick = (k) => { state.project = k; if (k !== 'water') state.tab = 'dash'; state.tabAnim = true; render(); };
+  const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
+  return h('aside', { class: 'projnav', 'aria-label': 'Projects' },
+    h('div', { class: 'ptitle' }, 'Projects'),
+    ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')),
+    h('div', { class: 'psep' }),
+    item('all', 'All projects', 'الإجمالي'));
+}
+async function viewProject() {
+  const cur = state.project; const p = PROJECTS.find((x) => x.key === cur);
+  let vals = [0, 0, 0, 0]; const rows = [];
+  if (cur === 'all') {
+    const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : '')).catch(() => null);
+    const w = d ? d.charts.slice(0, 4).map((c) => Number(c.value) || 0) : [0, 0, 0, 0];
+    PROJECTS.forEach((x) => rows.push([x.name, ...(x.key === 'water' ? w : [0, 0, 0, 0])]));
+    vals = w;
+  }
+  const hero = h('div', { class: 'hero' }, h('h1', {}, cur === 'all' ? 'كل المشاريع' : p.name), h('div', { class: 'sub' }, cur === 'all' ? 'إجمالي المشاريع الخمسة' : (p.kind === 'electric' ? 'مشروع كهرباء' : 'مشروع مياه')));
+  const cards = KPI_TITLES.map((t, i) => chartCard({ title: t, value: vals[i], config: { type: 'kpi', width: 'quarter' } }, i));
+  const note = cur === 'all' ? h('p', { class: 'notice' }, 'المياه من البيانات الحالية، ومشاريع الكهرباء لسه فاضية لحد ما تتضاف بياناتها.') : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.');
+  const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
+  return [hero, h('div', { class: 'grid' }, ...cards), tbl, note];
+}
+
+async function viewProjects() {
+  const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : '')).catch(() => null);
+  const w = d ? d.charts.slice(0, 4).map((c) => Number(c.value) || 0) : [0, 0, 0, 0];
+  const open = (k) => { state.project = k; state.tab = 'dash'; state.tabAnim = true; render(); };
+  const card = (k, name, sub, vals) => h('button', { class: 'pcard', type: 'button', onclick: () => open(k) },
+    h('div', { class: 'pc-name' }, name), h('div', { class: 'pc-sub' }, sub),
+    h('div', { class: 'pc-nums' }, ...vals.map((v, i) => h('div', { class: 'pc-n' }, h('b', {}, fmt(v)), h('span', {}, ['شحنات', 'عدادات', 'عدادات بمشاكل', 'شحنات المشاكل'][i])))));
+  return [h('div', { class: 'hero' }, h('h1', {}, 'Projects'), h('div', { class: 'sub' }, 'اختار المشروع')),
+    h('div', { class: 'pgrid' }, card('all', 'All projects', 'الإجمالي', w), ...PROJECTS.map((p) => card(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء', p.key === 'water' ? w : [0, 0, 0, 0])))];
 }
