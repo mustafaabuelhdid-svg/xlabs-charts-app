@@ -334,7 +334,7 @@ function playWhenSeen(el) {
   requestAnimationFrame(() => io.observe(el));
 }
 function chartPie(c) {
-  const rows = pieRows(c).filter((x) => x.raw !== 'N-A' && !/بدون حالة/.test(x.label || ''));
+  const rows = pieRows(c).map((x) => (x.raw === 'N-A' || /بدون حالة/.test(x.label || '')) ? Object.assign({}, x, { label: 'جاري العمل عليها' }) : x);
   if (!rows.length) return h('p', { class: 'notice' }, 'مفيش مشاكل متسجلة لسه');
   const total = rows.reduce((a, r) => a + Number(r.value), 0) || 1;
   const W = 400, H = 330, CX = 200, CY = 165, R = 140;
@@ -832,8 +832,8 @@ async function projFlow(pk) {
   const reasonAdmin = () => {
     if (!admin) return null; const e2 = h('div', { class: 'err', role: 'alert' });
     const call = async (path, body) => { e2.textContent = ''; try { await api(path, { method: 'POST', body }); await render(); } catch (e) { e2.textContent = e.message; } };
-    const block = (kind, title) => { const nw = h('input', { placeholder: 'سبب جديد' });
-      return h('div', { class: 'pf-rs' }, h('b', {}, title), ...RR[kind].map((x) => h('div', { class: 'pf-r' }, h('span', {}, x.label), h('button', { class: 'btn sm', onclick: () => { const v = prompt('الاسم الجديد', x.label); if (v && v.trim() && v.trim() !== x.label) call('/api/proj-reason-rename', { id: x.id, label: v.trim() }); } }, 'تعديل'), h('button', { class: 'btn sm ghost', onclick: () => { if (confirm('تخفي السبب ده من القايمة؟ العدادات اللي عليه بتفضل زي ما هي.')) call('/api/proj-reason-del', { id: x.id }); } }, 'إخفاء'))),
+    const block = (kind, title) => { const nw = h('input', { placeholder: 'Reason name (English)', dir: 'ltr', lang: 'en' });
+      return h('div', { class: 'pf-rs' }, h('b', {}, title), ...RR[kind].map((x) => h('div', { class: 'pf-r' }, h('span', { dir: 'ltr', lang: 'en' }, x.label), h('button', { class: 'btn sm', onclick: () => { const v = prompt('Reason name (English)', x.label); if (v && v.trim() && v.trim() !== x.label) call('/api/proj-reason-rename', { id: x.id, label: v.trim() }); } }, 'تعديل'), h('button', { class: 'btn sm ghost', onclick: () => { if (confirm('تخفي السبب ده من القايمة؟ العدادات اللي عليه بتفضل زي ما هي.')) call('/api/proj-reason-del', { id: x.id }); } }, 'إخفاء'))),
         h('div', { class: 'pf-r' }, nw, h('button', { class: 'btn sm primary', onclick: () => { if (nw.value.trim()) call('/api/proj-reason-add', { project: pk, kind, label: nw.value.trim() }); } }, 'إضافة'))); };
     return h('details', { class: 'pf-admin' }, h('summary', {}, 'إدارة الأسباب (للأدمن)'), block('problem', 'أسباب المشكلة (لم يُحل)'), block('solved', 'أسباب الحل (تم الحل)'), e2);
   };

@@ -75,8 +75,11 @@ const ELEC_REASONS = {
 db.exec('CREATE TABLE IF NOT EXISTS proj_reasons(id INTEGER PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, UNIQUE(project, kind, label))');
 if (!db.prepare('SELECT 1 FROM proj_reasons LIMIT 1').get()) { const ri = db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)'); for (const [pk, o] of Object.entries(ELEC_REASONS)) for (const kind of ['problem', 'solved']) o[kind].forEach((l, i) => ri.run(pk, kind, l, i)); }
 const reasonsFor = (pk) => { const o = { problem: [], solved: [] }; for (const r of db.prepare('SELECT id, kind, label FROM proj_reasons WHERE project=? AND active=1 ORDER BY sort, id').all(pk)) o[r.kind].push({ id: r.id, label: r.label }); return o; };
+try { db.exec('ALTER TABLE proj_reasons ADD COLUMN label_en TEXT'); } catch {}
+const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش مطابقة للسيستم': 'SIM does not match the system', 'تم حل مشكلة الشريحة': 'SIM issue fixed', 'عمل ريست/إعادة تشغيل للمودم': 'Modem reset / restart', 'تركيب مودم آخر لتسجيل الشحنة': 'Installed another modem to register the shipment', 'الباقة خلصت (الشريحة)': 'Data plan ran out (SIM)', 'المودم أوفلاين': 'Modem offline', 'إعادة تشغيل المودم فقط': 'Modem restart only', 'السيرفر مود (شحنة أولية)': 'Server mode (initial shipment)', 'تعديل السيرفر مود': 'Server mode adjusted', 'مطابقة الشريحة مع السيستم': 'SIM matched with the system', 'إعادة تشغيل المودم': 'Modem restart', 'محتاج إعادة تشغيل للمودم': 'Modem needs a restart', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين': 'Shared connection (extension), modem came online' };
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
+for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare('UPDATE proj_reasons SET label=? WHERE label=?').run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
 try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'"); } catch {}
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
@@ -319,7 +322,7 @@ const attempts = new Map();
 function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
-  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
   if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
   return row;
 }
@@ -903,14 +906,14 @@ async function handleCore(req, res) {
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
       if (p === '/api/proj-reason-add' && method === 'POST') {
         const b = await readBody(req); const pk = String(b.project || ''), kind = String(b.kind || ''), label = String(b.label || '').trim().slice(0, 80);
-        if (!ELEC_REASONS[pk] || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' });
+        if (!ELEC_REASONS[pk] || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' }); if (/[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' });
         const ex = db.prepare('SELECT id, active FROM proj_reasons WHERE project=? AND kind=? AND label=?').get(pk, kind, label);
         if (ex) { if (ex.active) return json(res, 409, { error: 'السبب ده موجود' }); db.prepare('UPDATE proj_reasons SET active=1 WHERE id=?').run(ex.id); } else db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM proj_reasons WHERE project=? AND kind=?))').run(pk, kind, label, pk, kind);
         audit(user.email, 'reason-add', 'proj-reason', pk + ':' + kind, null, { label }); return json(res, 200, { ok: true });
       }
       if (p === '/api/proj-reason-rename' && method === 'POST') {
         const b = await readBody(req); const id = Number(b.id), label = String(b.label || '').trim().slice(0, 80); const r = db.prepare('SELECT * FROM proj_reasons WHERE id=?').get(id);
-        if (!r || !label) return json(res, 400, { error: 'اكتب الاسم الجديد' }); if (db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=? AND id<>?').get(r.project, r.kind, label, id)) return json(res, 409, { error: 'الاسم ده موجود' });
+        if (!r || !label) return json(res, 400, { error: 'اكتب الاسم الجديد' }); if (/[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' }); if (db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=? AND id<>?').get(r.project, r.kind, label, id)) return json(res, 409, { error: 'الاسم ده موجود' });
         db.prepare('UPDATE proj_reasons SET label=? WHERE id=?').run(label, id);
         db.prepare(r.kind === 'problem' ? 'UPDATE proj_problems SET reason=? WHERE project=? AND reason=?' : 'UPDATE proj_problems SET solved_reason=? WHERE project=? AND solved_reason=?').run(label, r.project, r.label);
         audit(user.email, 'reason-rename', 'proj-reason', r.project + ':' + r.kind, { label: r.label }, { label }); return json(res, 200, { ok: true });
