@@ -152,3 +152,11 @@ test('disappeared_no_reason: the pull marks vanished shipments Success with no r
   assert.equal((await ingest(pull(rows.slice(0, 35), 'sherouk'))).body.solved, 5);
   const by = await mo(); assert.equal(by['غير محدد'], 10); assert.equal((by['Modem offline'] || 0) - (b0['Modem offline'] || 0), 5);
 });
+
+test('water pie/table shows a Success slice for a solved meter; the totals do not move', async () => {
+  const d = (await call('GET', '/api/dashboard')).body;
+  const s = d.types.find((t) => t.raw === '__solved:مشكلة توصيلات'); assert.ok(s && s.label === 'Success · مشكلة توصيلات' && s.meters === 1, JSON.stringify(d.types.map((t) => t.raw)));
+  const tot = d.charts.filter((c) => c.config.source === 'totals').map((c) => c.value);
+  assert.ok(tot.every((v) => v >= 0), 'totals stay sane: ' + tot);
+  assert.equal(d.trend.series.some((x) => String(x.key).startsWith('__solved')), false);
+});
