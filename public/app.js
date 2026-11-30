@@ -477,7 +477,9 @@ function shell(content) {
 
 async function render() {
   if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
-  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: viewMeters, visits: viewVisits, history: viewHistory, users: viewUsers, db: viewDb }[state.tab] || viewDash;
+  const elec = state.project && state.project !== 'water' && state.project !== 'all';
+  const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
+  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, db: viewDb }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -514,7 +516,7 @@ async function viewDash() {
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['pending', PENDING_NAME], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, meterSearch('water'), toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
+  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, meterSearch('water')];
 }
 
 
@@ -752,7 +754,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 function projNav() {
   const cur = state.project || 'water';
-  const pick = (k) => { state.project = k; if (k !== 'water') state.tab = 'dash'; state.tabAnim = true; render(); };
+  const pick = (k) => { state.project = k; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && state.tab !== 'dash')) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   return h('aside', { class: 'projnav', 'aria-label': 'Projects' },
     h('div', { class: 'ptitle' }, 'Projects'),
@@ -776,7 +778,7 @@ async function viewProject() {
   const note = cur === 'all' ? null : (dayNote ? h('p', { class: 'notice' }, 'آخر بيانات: ' + dayNote) : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.'));
   const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
   const flow = (cur !== 'all' && p && p.kind === 'electric') ? await projFlow(cur) : null;
-  return [hero, cur === 'all' ? null : meterSearch(cur), h('div', { class: 'grid' }, ...cards), tbl, note, flow];
+  return [hero, h('div', { class: 'grid' }, ...cards), tbl, note, flow, (cur === 'all' || flow) ? null : meterSearch(cur)];
 }
 
 async function projFlow(pk) {
@@ -787,7 +789,8 @@ async function projFlow(pk) {
   const reason = h('select', {});
   function fillReasons() { reason.replaceChildren(...R[stSel.value].map((x) => h('option', { value: x }, x))); }
   fillReasons();
-  async function look() { err.textContent = ''; info.textContent = ''; const sr = serial.value.trim(); if (!sr) return; try { const r = await api('/api/proj-meter?project=' + pk + '&serial=' + encodeURIComponent(sr));
+  const ms = meterSearch(pk, serial);
+  async function look() { err.textContent = ''; info.textContent = ''; ms.go(); const sr = serial.value.trim(); if (!sr) return; try { const r = await api('/api/proj-meter?project=' + pk + '&serial=' + encodeURIComponent(sr));
     if (!r.shipments.length) { err.textContent = 'العداد ده مش في آخر سحب للمشروع'; return; }
     info.textContent = 'عدد الشحنات: ' + r.shipments.length + (r.state ? ' · الحالة: ' + (r.state.resolved ? 'تم الحل (' + (r.state.solved_reason || '') + ')' : 'لم يُحل (' + r.state.reason + ')') : ' · مفيش حالة متسجلة'); } catch (e) { err.textContent = e.message; } }
   async function save() { err.textContent = ''; try { await api('/api/proj-meter', { method: 'POST', body: { project: pk, serial: serial.value.trim(), state: stSel.value, reason: reason.value } }); toast('اتسجل'); await render(); } catch (e) { err.textContent = e.message; } }
@@ -801,15 +804,15 @@ async function projFlow(pk) {
     return h('details', { class: 'pf-admin' }, h('summary', {}, 'إدارة الأسباب (للأدمن)'), block('problem', 'أسباب المشكلة (لم يُحل)'), block('solved', 'أسباب الحل (تم الحل)'), e2);
   };
   return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تسجيل حالة عداد')),
-    h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, serial, h('button', { class: 'btn', onclick: look }, 'بحث'), stSel, reason, h('button', { class: 'btn primary', onclick: save }, 'حفظ')), info, err, reasonAdmin(),
+    h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, serial, h('button', { class: 'btn', onclick: look }, 'بحث'), stSel, reason, h('button', { class: 'btn primary', onclick: save }, 'حفظ')), info, err, ms, reasonAdmin(),
       h('h4', {}, 'العدادات اللي ليها مشكلة / اتحلت'),
       rows.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['العداد', 'الحالة', 'السبب', 'آخر تحديث', 'بواسطة'].map((x) => h('th', {}, x)))), h('tbody', {}, rows))) : h('p', { class: 'notice' }, 'مفيش عدادات متسجلة لسه.'),
       h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'),
       HL.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الوقت', 'مين', 'العداد', 'قبل', 'بعد'].map((x) => h('th', {}, x)))), h('tbody', {}, HL.map((e) => { const f = (v) => { try { const o = JSON.parse(v); return o ? o.state + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } }; return h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))); })))) : h('p', { class: 'notice' }, 'مفيش سجل لسه.')));
 }
 
-function meterSearch(pk) {
-  const out = h('div', { class: 'ms-out' }); const inp = h('input', { placeholder: 'ابحث برقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم العداد', onkeydown: (e) => { if (e.key === 'Enter') go(); } });
+function meterSearch(pk, ext) {
+  const out = h('div', { class: 'ms-out' }); const inp = ext || h('input', { placeholder: 'ابحث برقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم العداد', onkeydown: (e) => { if (e.key === 'Enter') go(); } });
   const f = (v) => { try { const o = JSON.parse(v); return o ? (o.state === 'solved' || o.state === 'problem' ? (o.state === 'solved' ? 'تم الحل' : 'لم يُحل') : o.state || '') + (o.reason ? ' · ' + o.reason : '') + (o.problem_type ? ' · ' + o.problem_type : '') : '—'; } catch { return v || '—'; } };
   const tbl = (cols, rows) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
   async function go() { const sr = inp.value.trim(); if (!sr) return; out.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
@@ -823,5 +826,29 @@ function meterSearch(pk) {
       r.visits && r.visits.length ? [h('h4', {}, 'الزيارات'), tbl(['الحالة', 'التاريخ', 'ملاحظة', 'بواسطة'], r.visits.map((v) => h('tr', {}, h('td', {}, v.resolved ? 'تم الحل' : 'لم يُحل'), h('td', { dir: 'ltr' }, v.visited || ''), h('td', {}, v.reason || v.note || v.problem || ''), h('td', {}, v.by_user || ''))))] : null,
       r.solved.length ? [h('h4', {}, 'شحنات اختفت من السحب (اتحلت)'), tbl(['الشحنة', 'اتحلت (UTC)', 'رجعت'], r.solved.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', { dir: 'ltr' }, x.solved_at || ''), h('td', { dir: 'ltr' }, x.reopened_at || ''))))] : null,
       h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'), r.history.length ? tbl(['الوقت', 'مين', 'قبل', 'بعد'], r.history.map((e) => h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))))) : h('p', {}, 'مفيش تعديلات متسجلة'))); }
+  if (state.pendingSearch) { inp.value = state.pendingSearch; state.pendingSearch = null; setTimeout(ext ? () => ext.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })) : go, 0); }
+  if (ext) { out.go = go; return out; }
   return h('div', { class: 'card w-full meter-search' }, h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, inp, h('button', { class: 'btn primary', onclick: go }, 'بحث برقم العداد')), out));
+}
+
+function projChips() { // project picker at the top of Problem Meters / Visits / History
+  const cur = state.project === 'all' || !state.project ? 'water' : state.project;
+  return h('div', { class: 'pchips', role: 'tablist', 'aria-label': 'Project' }, PROJECTS.map((p) => h('button', { class: 'btn sm' + (cur === p.key ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': String(cur === p.key), onclick: () => { state.project = p.key; state.tabAnim = true; render(); } }, p.name)));
+}
+async function viewProjTab(kind, pk) {
+  const p = PROJECTS.find((x) => x.key === pk); const tb = (cols, rows) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
+  const card = (title, body) => h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, title)), h('div', { class: 'cardbody' }, body));
+  const f = (v) => { try { const o = JSON.parse(v); return o ? (o.state === 'solved' ? 'تم الحل' : o.state === 'problem' ? 'لم يُحل' : o.state || '') + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } };
+  const seeMeter = (serial) => h('a', { href: '#', dir: 'ltr', onclick: (e) => { e.preventDefault(); state.tab = 'dash'; state.tabAnim = true; state.pendingSearch = serial; render(); } }, serial);
+  if (kind === 'meters') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => !m.resolved); const by = {}; L.forEach((m) => { by[m.reason] = (by[m.reason] || 0) + 1; });
+    return [h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد لسه لم يُحل')),
+      card('حسب السبب', Object.keys(by).length ? tb(['السبب', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, fmt(v))))) : h('p', { class: 'notice' }, 'مفيش عدادات بمشاكل متسجلة. بتتسجل من صفحة المشروع.')),
+      L.length ? card('العدادات', tb(['العداد', 'السبب', 'آخر تحديث', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : null]; }
+  if (kind === 'visits') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved);
+    return [h('div', { class: 'hero' }, h('h1', {}, 'زيارات الفنيين · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد اتحل')),
+      L.length ? card('العدادات اللي اتحلت', tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : card('العدادات اللي اتحلت', h('p', { class: 'notice' }, 'مفيش عدادات اتحلت لسه.'))]; }
+  const H = (await api('/api/proj-history?project=' + pk)).list; const S = (await api('/api/proj-solved?project=' + pk)).list;
+  return [h('div', { class: 'hero' }, h('h1', {}, 'السجل · ' + p.name), h('div', { class: 'sub' }, 'مين / إمتى / قبل / بعد')),
+    card('تعديلات العدادات', H.length ? tb(['الوقت', 'مين', 'العداد', 'قبل', 'بعد'], H.map((e) => h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))))) : h('p', { class: 'notice' }, 'مفيش تعديلات لسه.')),
+    card('شحنات اختفت من السحب (اتحلت)', S.length ? tb(['الشحنة', 'العداد', 'اتحلت (UTC)', 'رجعت'], S.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', { dir: 'ltr' }, x.serial || ''), h('td', { dir: 'ltr' }, x.solved_at || ''), h('td', { dir: 'ltr' }, x.reopened_at || '')))) : h('p', { class: 'notice' }, 'لسه مفيش.'))];
 }

@@ -673,6 +673,10 @@ async function handleCore(req, res) {
         out.solved = db.prepare('SELECT id, solved_at, reopened_at FROM solved_shipments WHERE project=? AND serial=? ORDER BY solved_at DESC LIMIT 100').all(pr, sr);
         out.found = !!(out.shipments.length || out.problem || out.visits.length || out.history.length || out.solved.length); return json(res, 200, out);
       }
+      if (p === '/api/proj-solved' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        return json(res, 200, { list: db.prepare('SELECT id, serial, unit, amount, tx, solved_at, reopened_at FROM solved_shipments WHERE project=? ORDER BY solved_at DESC LIMIT 500').all(pr) });
+      }
       if (p === '/api/proj-history' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         return json(res, 200, { list: db.prepare("SELECT at, actor, action, key, old, new FROM audit WHERE entity='proj-meter' AND key LIKE ? ORDER BY id DESC LIMIT 200").all(pr + ':%') });
