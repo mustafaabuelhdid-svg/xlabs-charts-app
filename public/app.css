@@ -539,12 +539,3 @@ img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px
 .projnav .pname{font-weight:600;font-size:14px}.projnav .psub{font-size:11px;opacity:.7}
 .projnav .psep{height:1px;background:var(--c-line);margin:4px 0}
 @media (max-width:900px){.layout{flex-direction:column;align-items:stretch;gap:0}.projnav{position:static;flex:none;margin:var(--s-3);flex-direction:row;overflow-x:auto;gap:6px;padding:8px}.projnav .ptitle,.projnav .psep{display:none}.projnav .pitem{flex:0 0 auto;white-space:nowrap}.layout>main.page{margin:0 auto;width:100%}}
-
-.layout.solo{display:block}
-.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--s-3)}
-.pcard{display:flex;flex-direction:column;gap:4px;text-align:start;font:inherit;cursor:pointer;background:var(--c-surface);color:var(--c-ink);border:1px solid var(--c-line);border-radius:14px;padding:var(--s-4);box-shadow:var(--sh-card)}
-.pcard:hover{border-color:var(--c-royal)}
-.pcard .pc-name{font-size:18px;font-weight:700}.pcard .pc-sub{font-size:12px;color:var(--c-ink-muted);margin-bottom:8px}
-.pcard .pc-nums{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.pcard .pc-n{display:flex;flex-direction:column;background:var(--c-surface-alt);border-radius:8px;padding:6px 8px}
-.pcard .pc-n b{font-size:18px;color:var(--c-ink)}.pcard .pc-n span{font-size:11px;color:var(--c-ink-soft)}
