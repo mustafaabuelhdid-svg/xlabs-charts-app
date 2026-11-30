@@ -798,7 +798,8 @@ async function handleCore(req, res) {
         const mnum = b.match(/^(?:GCB)?(\d{1,4})$/); const codes = mnum ? [...new Set(['GCB' + String(+mnum[1]).padStart(3, '0'), 'GCB' + String(+mnum[1])])] : [b]; if (mnum) b = codes[0];
         const rows = db.prepare('SELECT id, serial, unit, amount FROM proj_rows WHERE project=? AND day=? AND (' + codes.map(() => 'instr(unit,?)>0').join(' OR ') + ') ORDER BY serial, id').all(pr, d, ...codes.map((c) => '-' + c + '-'));
         if (!rows.length) return json(res, 404, { error: 'مفيش شحنات للمبنى ' + b + ' في آخر سحب' });
-        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0 }; e.shipments++; mm.set(x.serial, e); }
+        const stM = new Map(projMeterLists(pr).meters.map((m) => [String(m.serial), m])); const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0 }; e.shipments++; mm.set(x.serial, e); }
+        for (const e of mm.values()) { const m = stM.get(String(e.serial)); e.group = m ? m.group : 'progress'; e.reason = m ? (m.group === 'success' ? (m.solved_reason || '') : m.group === 'field' ? (m.reason || '') : '') : ''; }
         return json(res, 200, { project: pr, day: d, building: b, meters: [...mm.values()], shipments: rows.length });
       }
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state

@@ -122,3 +122,13 @@ test('electric pie includes solved meters (Success slice) and totals stay the sa
   assert.deepEqual(kpi(after), kpi(before), 'cards unchanged by the slice');
   assert.equal(after.trend.series.some((s) => String(s.key).startsWith('__solved')), false, 'trend ignores solved slices');
 });
+
+test('electric building search shows state and reason per meter', async () => {
+  const rows = mk(3, (i) => '9200' + String(i).padStart(2, '0'), 'GCB321-A' ).map((x, i) => ({ ...x, 'Customer Units': 'Res-GCB321-' + i }));
+  const ig = await ingest(pull(rows, 'narges')); assert.equal(ig.body.ok, true, JSON.stringify(ig.body));
+  const rs = (await call('GET', '/api/proj-reasons?project=narges')).body.reasons.narges;
+  assert.equal((await call('POST', '/api/proj-meter', { project: 'narges', serial: '920001', state: 'solved', reason: rs.solved[0].label })).status, 200);
+  const r = (await call('GET', '/api/proj-building?project=narges&b=GCB321')).body;
+  const by = Object.fromEntries(r.meters.map((m) => [m.serial, m]));
+  assert.equal(by['920001'].group, 'success'); assert.equal(by['920001'].reason, rs.solved[0].label); assert.equal(by['920000'].group, 'progress');
+});
