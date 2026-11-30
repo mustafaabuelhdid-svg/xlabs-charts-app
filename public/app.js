@@ -494,7 +494,7 @@ async function viewDash() {
     h('h1', {}, 'تحليل مشاكل العدادات والشحنات'),
     h('div', { class: 'sub' }, 'تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)));
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
-  const stc = await api('/api/status-counter').catch(() => null);
+  const stc = await api('/api/status-counter?date=' + encodeURIComponent(d.date)).catch(() => null);
   const body = d.charts.length
     ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); const cc = counterCard(stc); if (cc) cards.splice(sc ? 5 : 4, 0, cc); return cards; })())
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));

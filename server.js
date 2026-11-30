@@ -443,9 +443,17 @@ async function handle(req, res) {
         return json(res, 200, { ok: true });
       }
       if (p === '/api/status-counter' && method === 'GET') {
-        // Meters by status with the problem type chosen on the meter. Latest report day.
-        const d = latestShipDate(); const out = { date: d || '', groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
-        if (d) { const v = db.prepare("SELECT v.resolved, COALESCE(NULLIF(TRIM(CASE WHEN v.resolved=1 THEN v.reason ELSE v.note END),''),'بدون نوع') k, (SELECT COUNT(*) FROM shipments s WHERE s.date=? AND s.serial=v.serial) n FROM visits v WHERE v.manual=1 AND EXISTS (SELECT 1 FROM shipments s WHERE s.date=? AND s.serial=v.serial)").all(d, d);
+        // Meters by status with the problem type chosen on the meter, FOR THE SELECTED REPORT DATE (?date=, default latest).
+        // An edit belongs to the report that was current on the day it was made: report D owns edits from day D up to (not including) the next report's day
+        // (edits before the first report belong to the first). Solved = its solve day, not solved = the day it was saved. In progress = meters with no status at all.
+        const dates = db.prepare('SELECT date FROM reports UNION SELECT DISTINCT date FROM shipments ORDER BY date').all().map((x) => x.date);
+        const want = url.searchParams.get('date'); const d = dates.includes(want) ? want : latestShipDate();
+        const out = { date: d || '', groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
+        if (d) { const next = dates.find((x) => x > d) || '9999-12-31'; const first = dates[0] === d;
+          const inBucket = (day) => day && (day < next) && (first || day >= d);
+          const cnt = db.prepare('SELECT COUNT(*) n FROM shipments s WHERE s.date=? AND s.serial=?');
+          const v = db.prepare("SELECT v.serial, v.resolved, v.visited, v.updated, COALESCE(NULLIF(TRIM(CASE WHEN v.resolved=1 THEN v.reason ELSE v.note END),''),'بدون نوع') k FROM visits v WHERE v.manual=1").all()
+            .filter((r) => inBucket(r.resolved === 1 ? (r.visited || cairoDay(r.updated)) : cairoDay(r.updated))).map((r) => ({ ...r, n: cnt.get(d, r.serial).n })).filter((r) => r.n > 0);
           const acc = { success: new Map(), field: new Map() };
           for (const r of v) { const g = r.resolved === 1 ? 'success' : 'field'; const G = out.groups[g]; G.meters++; G.shipments += r.n; const e = acc[g].get(r.k) || { label: r.k, meters: 0, shipments: 0 }; e.meters++; e.shipments += r.n; acc[g].set(r.k, e); }
           for (const g of ['success', 'field']) out.groups[g].types = [...acc[g].values()].sort((a, b) => b.meters - a.meters);
