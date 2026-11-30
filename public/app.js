@@ -809,7 +809,12 @@ async function viewProject() {
   const note = cur === 'all' ? null : (dayNote ? h('p', { class: 'notice' }, 'آخر بيانات: ' + dayNote) : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.'));
   const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
   const flow = (cur !== 'all' && p && p.kind === 'electric') ? await projFlow(cur) : null;
-  return [hero, h('div', { class: 'grid' }, ...cards), tbl, note, flow, (cur === 'all' || flow) ? null : meterSearch(cur)];
+  let pies = [];
+  if (cur === 'all') {
+    const mk = (title, f, pm) => { const rs = rows.map((r) => ({ label: r[0], raw: '', value: f(r), meters: pm ? r[3] : r[2], shipments: pm ? r[4] : r[1] })); return { title, config: { type: 'pie', width: 'full' }, labels: rs.map((x) => x.label), values: rs.map((x) => x.value), rows: rs }; };
+    pies = [chartCard(mk('توزيع الشحنات حسب المشروع', (r) => Number(r[1]) || 0), 4), chartCard(mk('العدادات اللي بها مشاكل حسب المشروع', (r) => Number(r[3]) || 0, true), 5)];
+  }
+  return [hero, h('div', { class: 'grid' }, ...cards, ...pies), tbl, note, flow, (cur === 'all' || flow) ? null : meterSearch(cur)];
 }
 
 async function projFlow(pk) {
