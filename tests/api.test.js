@@ -79,3 +79,10 @@ test('login rate limit stops brute force', async () => {
 test('security headers are sent on pages and API responses', async () => {
   for (const u of ['/', '/healthz']) { const r = await fetch(B + u); assert.match(r.headers.get('content-security-policy') || '', /frame-ancestors 'none'/, u); assert.equal(r.headers.get('x-frame-options'), 'DENY'); assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); }
 });
+
+test('backup: runs, passes the restore self-test, shows in status; stays admin-only', async () => {
+  const r = await call('POST', '/api/db/backup-now', {}); assert.equal(r.status, 200); assert.equal(r.body.ok, true); assert.equal(r.body.integrity, 'ok'); assert.deepEqual(r.body.mismatched, []);
+  const st = await call('GET', '/api/db/backup-status'); assert.equal(st.body.last.ok, true); assert.ok(st.body.files.length >= 1);
+  assert.ok(fs.existsSync(path.join(dir, 'backups', st.body.files[0])));
+  assert.equal((await call('POST', '/api/db/backup-now', {}, { Cookie: '' })).status, 401);
+});

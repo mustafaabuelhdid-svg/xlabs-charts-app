@@ -542,6 +542,38 @@ function cleanBackup() { // a consistent copy of the database WITHOUT users, ses
   const c = new DatabaseSync(tmp); try { c.exec("DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS sessions; DELETE FROM settings WHERE k LIKE '%key%' OR k LIKE '%hash%'; VACUUM;"); } finally { c.close(); }
   const buf = fs.readFileSync(tmp); fs.unlinkSync(tmp); return buf;
 }
+
+// ---------- daily automatic backup (on the data volume) with a restore self-test ----------
+const BACKUP_DIR = path.join(DATA_DIR, 'backups'); const BACKUP_KEEP = 7;
+function runBackup() {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const day = cairoDay(); const file = path.join(BACKUP_DIR, 'app-' + day + '.db'); const tmp = file + '.part';
+  try { fs.unlinkSync(tmp); } catch {} try { fs.unlinkSync(file); } catch {}
+  db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+  // restore test: open the copy, check integrity and that every table has the same row count as the live database
+  const c = new DatabaseSync(tmp); let result;
+  try {
+    const integrity = c.prepare('PRAGMA integrity_check').get().integrity_check; const bad = [];
+    for (const t of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+      const a = db.prepare(`SELECT COUNT(*) n FROM "${t.name}"`).get().n; let b = -1; try { b = c.prepare(`SELECT COUNT(*) n FROM "${t.name}"`).get().n; } catch {}
+      if (a !== b) bad.push(t.name + ':' + a + '/' + b);
+    }
+    result = { ok: integrity === 'ok' && !bad.length, day, integrity, mismatched: bad, bytes: fs.statSync(tmp).size, at: new Date().toISOString() };
+  } finally { c.close(); }
+  if (result.ok) { fs.renameSync(tmp, file); } else { try { fs.unlinkSync(tmp); } catch {} }
+  const old = fs.readdirSync(BACKUP_DIR).filter((f) => /^app-\d{4}-\d{2}-\d{2}\.db$/.test(f)).sort().reverse().slice(BACKUP_KEEP);
+  for (const f of old) { try { fs.unlinkSync(path.join(BACKUP_DIR, f)); } catch (e) { console.error('old backup delete failed', f, e.message); } }
+  db.prepare("INSERT INTO settings(k,v) VALUES('last_backup',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(JSON.stringify(result));
+  if (!result.ok) console.error('BACKUP RESTORE TEST FAILED', JSON.stringify(result)); else console.log('backup ok', day, result.bytes + ' bytes');
+  return result;
+}
+function backupIfDue() {
+  try {
+    const hr = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', hour12: false }).format(new Date()));
+    const last = db.prepare("SELECT v FROM settings WHERE k='last_backup'").get(); let ld = ''; try { const j = JSON.parse(last.v); if (j.ok) ld = j.day; } catch {}
+    if (hr >= 3 && ld !== cairoDay()) runBackup();
+  } catch (e) { console.error('backup failed', e.message); }
+}
 // ---------- routes ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 const STATIC = new Map();
@@ -1056,6 +1088,8 @@ async function handleCore(req, res) {
         const sheets = Object.keys(EXPORTS).map((k) => { const rows = db.prepare(EXPORTS[k]).all(); return { name: k, cols: rows.length ? Object.keys(rows[0]) : [], rows }; });
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="xlabs-database-${cairoDay()}.xlsx"`, 'Cache-Control': 'no-store' }); return res.end(xlsxBuffer(sheets));
       }
+      if (p === '/api/db/backup-status' && method === 'GET') { const r = db.prepare("SELECT v FROM settings WHERE k='last_backup'").get(); return json(res, 200, { last: r ? JSON.parse(r.v) : null, files: fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).sort() : [] }); }
+      if (p === '/api/db/backup-now' && method === 'POST') { try { return json(res, 200, runBackup()); } catch (e) { console.error('backup failed', e.message); return json(res, 500, { error: 'backup failed' }); } }
       if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
       if (p === '/api/meter-history' && method === 'GET') {
         const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!sr) return json(res, 400, { error: 'رقم العداد مطلوب' });
@@ -1120,6 +1154,8 @@ bootstrap();
 loadDetailSeeds();
 purgeOld();
 setInterval(purgeOld, 3600_000).unref();
+backupIfDue();
+setInterval(backupIfDue, 3600_000).unref();
 setInterval(() => { try { db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now()); } catch (e) { console.error('session purge failed', e.message); } }, 3600_000).unref();
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 function securityHeaders(req, res) {
