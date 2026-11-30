@@ -51,6 +51,19 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_1'").get()) {
 db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
 CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);
 CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT NULL, reason TEXT, resolved INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial));`);
+db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, tx TEXT, solved_at TEXT, day TEXT, reopened_at TEXT, PRIMARY KEY(project, id));`);
+// Rule: a shipment present in the previous pull of the SAME project and gone from the new one = recharged = solved (history kept in audit)
+function markSolved(project, prevRows, newIds, day) {
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' '); let solved = 0, reopened = 0;
+  const up = db.prepare('INSERT INTO solved_shipments(project,id,serial,unit,amount,tx,solved_at,day,reopened_at) VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(project,id) DO UPDATE SET solved_at=excluded.solved_at, day=excluded.day, reopened_at=NULL');
+  db.exec('BEGIN');
+  try {
+    for (const r of prevRows) if (!newIds.has(r.id)) { up.run(project, r.id, r.serial || '', r.unit || '', r.amount == null ? null : Number(r.amount), r.tx || '', now, day); audit('erp-puller', 'pull-removed', 'shipment', project + ':' + r.id, { state: 'in previous pull' }, { state: 'solved', meter: r.serial || '' }); solved++; }
+    for (const g of db.prepare('SELECT id, serial FROM solved_shipments WHERE project=? AND reopened_at IS NULL').all(project)) if (newIds.has(g.id)) { db.prepare('UPDATE solved_shipments SET reopened_at=? WHERE project=? AND id=?').run(now, project, g.id); audit('erp-puller', 'pull-reappeared', 'shipment', project + ':' + g.id, { state: 'solved' }, { state: 'back in pull', meter: g.serial || '' }); reopened++; }
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); console.error('markSolved failed', e.message); }
+  return { solved, reopened };
+}
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
@@ -403,6 +416,7 @@ const EXPORTS = {
   recharge_events: "SELECT id, at AS 'الوقت (UTC)', rid, serial, event, old, new FROM recharge_events ORDER BY id DESC",
   pulls: "SELECT id, at AS 'الوقت (UTC)', date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC",
   shipments_latest: "SELECT date, id, amount, serial, unit, problem, sdate FROM shipments WHERE date=(SELECT MAX(date) FROM shipments)",
+  solved_shipments: "SELECT project AS 'المشروع', id, serial, unit, amount, tx AS 'وقت العملية', solved_at AS 'اتحلت (UTC)', reopened_at AS 'رجعت (UTC)' FROM solved_shipments ORDER BY solved_at DESC",
   shipment_status: "SELECT date, id, state, note, closed, resolved_at, by_user, updated FROM shipment_status ORDER BY updated DESC",
 };
 const csvOf = (cols, rows) => '\ufeff' + [cols, ...rows.map((r) => cols.map((c) => r[c]))].map((r2) => r2.map(csvCell).join(',')).join('\r\n');
@@ -501,6 +515,7 @@ async function handleCore(req, res) {
           const fd = (x) => { const t = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})/.exec(String(x || '')); return t ? `${t[3]}-${t[2]}-${t[1]} ${t[4]}:${t[5]}` : ''; };
           const known = new Map(db.prepare("SELECT id, MAX(serial) serial FROM proj_rows WHERE project=? AND serial<>'' GROUP BY id").all(proj).map((x) => [x.id, x.serial]));
           const prevIds = new Set(db.prepare('SELECT id FROM proj_rows WHERE project=? AND day=?').all(proj, day).map((x) => x.id)); const everIds = new Set(db.prepare('SELECT DISTINCT id FROM proj_rows WHERE project=?').all(proj).map((x) => x.id));
+          const prevAll = (() => { const pd = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=? AND day<=?').get(proj, day) || {}).d; return pd ? db.prepare('SELECT id, serial, unit, amount, tx FROM proj_rows WHERE project=? AND day=?').all(proj, pd) : []; })();
           let noSer = 0, canc = 0;
           const ins = db.prepare('INSERT INTO proj_rows(project,day,id,serial,unit,amount,docstatus,recharged,tx,problem) VALUES(?,?,?,?,?,?,?,?,?,?)');
           db.exec('BEGIN');
@@ -510,9 +525,9 @@ async function handleCore(req, res) {
               ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0); }
             db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
           db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
-          const ids = new Set(rows.map((r) => String(r.ID).trim())); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
-          db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc].filter(Boolean).join(' '));
-          return json(res, 200, { ok: true, project: proj, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer });
+          const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
+          db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [sv.solved && 'solved=' + sv.solved, sv.reopened && 'reopened=' + sv.reopened, noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc].filter(Boolean).join(' '));
+          return json(res, 200, { ok: true, project: proj, solved: sv.solved, reopened: sv.reopened, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer });
         }
         const sidOf = new Map(db.prepare("SELECT id, MAX(serial) serial FROM shipments WHERE serial IS NOT NULL AND serial<>'' GROUP BY id").all().map((x) => [x.id, x.serial]));
         const pm = new Map(db.prepare('SELECT serial, problem FROM problem_map').all().map((x) => [x.serial, x.problem]));
@@ -521,15 +536,17 @@ async function handleCore(req, res) {
         const out = rows.map((r) => { let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); const id = String(r.ID).trim();
           if (!ser && sidOf.has(id)) { ser = sidOf.get(id); fromCache++; } if (!ser) noSerial++; if (Number(r.Docstatus) === 2) cancelled++; const dt = fdate(r['Transaction Date Time']); if (!dt) badDate++;
           return { id, amount: r['Recharge Amount'], serial: ser, unit: r['Customer Units'] || '', problem: (ser && pm.get(ser)) || 'N-A', date: dt, recharged: r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']), docstatus: Number(r.Docstatus) || 0 }; });
+        const prevWater = (() => { const pd = (db.prepare('SELECT MAX(date) d FROM shipments WHERE date<=?').get(day) || {}).d; return pd ? db.prepare('SELECT id, serial, unit, amount, sdate tx FROM shipments WHERE date=?').all(pd) : []; })();
         const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(day).map((x) => x.id)); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
         importDetails(day, out); saveReport(buildReport(db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(day), day));
+        const svw = markSolved('water', prevWater, new Set(out.map((x) => x.id)), day);
         const rchg = recordRecharges(out, day, new Date().toISOString().slice(0, 16).replace('T', ' '));
         db.prepare("INSERT INTO settings(k,v) VALUES('last_pull_rows',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(String(rows.length));
         const ids = new Set(out.map((x) => x.id)); const added = [...ids].filter((x) => !prevAny.has(x)).length, removed = [...before].filter((x) => !ids.has(x)).length;
         const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM shipments WHERE date=? AND serial IS NOT NULL AND serial<>''").get(day).c;
-        const note = [rchg && 'changes=' + rchg, fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
+        const note = [svw.solved && 'solved=' + svw.solved, svw.reopened && 'reopened=' + svw.reopened, rchg && 'changes=' + rchg, fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
         db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, mt, added, removed, 'erp-puller', 'ok', note); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
-        return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, cancelled, no_serial: noSerial });
+        return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, solved: svw.solved, reopened: svw.reopened, cancelled, no_serial: noSerial });
       }
       if (p === '/api/ingest-visits' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
