@@ -555,3 +555,16 @@ img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px
   .topbar .nav .btn,.topbar .userchip{flex:none;white-space:nowrap}
 }
 @media (min-width:641px) and (max-width:1400px){.topbar{padding-inline:var(--s-3)}.topbar .nav{gap:var(--s-1)}.topbar .nav .btn{padding-inline:var(--s-3)}}
+
+/* electric: meter/building lookup card + shipments table that stacks on phones instead of clipping */
+.pflow .pf-find{margin:0 0 var(--s-3);flex-wrap:wrap}.pflow .pf-find input{flex:0 1 320px;max-width:320px;min-width:0}
+@media (max-width:640px){
+  .pflow .pf-find input{flex:1 1 100%;max-width:none}
+  .ship-stack,.ship-stack tbody,.ship-stack tr,.ship-stack td{display:block;width:100%}
+  .ship-stack{min-width:0!important}.tscroll .ship-stack{min-width:0}
+  .ship-stack thead{display:none}
+  .ship-stack tbody tr{border:1px solid var(--c-line);border-radius:10px;margin-bottom:var(--s-3);padding:var(--s-2)}
+  .ship-stack tbody td{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);text-align:start;border:0;padding:6px 8px;background:transparent!important}
+  .ship-stack tbody td[data-l]::before{content:attr(data-l);font-size:12px;color:var(--c-ink-muted);flex:none}
+  .ship-stack select{min-width:0;flex:1;max-width:none!important}
+}

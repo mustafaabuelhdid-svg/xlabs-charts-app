@@ -84,6 +84,20 @@ const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
 for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare("UPDATE proj_reasons SET label=? WHERE label=? AND project<>'water'").run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
+// one-time (2026-11-30): electricity reason lists as set by the user. Old reasons are switched off (active=0), never deleted, so recorded statuses keep their text.
+const ELEC_REASONS_V2 = {
+  station: { solved: ['SIM does not match the system', 'Modem offline'], problem: ['Faulty modem', 'Faulty SIM'] },
+  sherouk: { solved: ['Modem offline'], problem: ['Data quota expired'] },
+  narges: { solved: ['Modem offline'], problem: ['Meter under maintenance'] },
+  taj: { solved: ['Modem offline', 'Server mode', 'SIM does not match the system'], problem: ['Network coverage problem', 'Meter token problem', 'Faulty SIM'] },
+};
+if (!db.prepare("SELECT 1 FROM settings WHERE k='elec_reasons_v2'").get()) {
+  for (const [pk, o] of Object.entries(ELEC_REASONS_V2)) for (const kind of ['problem', 'solved']) {
+    db.prepare('UPDATE proj_reasons SET active=0 WHERE project=? AND kind=?').run(pk, kind);
+    o[kind].forEach((l, i) => { const ex = db.prepare('SELECT id FROM proj_reasons WHERE project=? AND kind=? AND label=?').get(pk, kind, l); if (ex) db.prepare('UPDATE proj_reasons SET active=1, sort=? WHERE id=?').run(i, ex.id); else db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)').run(pk, kind, l, i); });
+  }
+  db.exec("INSERT OR REPLACE INTO settings(k,v) VALUES('elec_reasons_v2','1')");
+}
 try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'"); } catch {}
 try { db.exec("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''"); } catch {}
 const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
@@ -682,6 +696,15 @@ async function handleCore(req, res) {
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
       if (p === '/api/proj-reasons' && method === 'GET') { const o = {}; for (const k of [...Object.keys(ELEC_REASONS), 'water']) o[k] = reasonsFor(k); return json(res, 200, { reasons: o }); }
+      if (p === '/api/proj-building' && method === 'GET') { // read-only: meters/shipments of one building in a project's latest pull
+        const pr = String(url.searchParams.get('project') || ''); let b = String(url.searchParams.get('b') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, ''); if (!ELEC_REASONS[pr] || !b) return json(res, 400, { error: 'اكتب رقم المبنى' });
+        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!d) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
+        const mnum = b.match(/^(?:GCB)?(\d{1,4})$/); const codes = mnum ? [...new Set(['GCB' + String(+mnum[1]).padStart(3, '0'), 'GCB' + String(+mnum[1])])] : [b]; if (mnum) b = codes[0];
+        const rows = db.prepare('SELECT id, serial, unit, amount FROM proj_rows WHERE project=? AND day=? AND (' + codes.map(() => 'instr(unit,?)>0').join(' OR ') + ') ORDER BY serial, id').all(pr, d, ...codes.map((c) => '-' + c + '-'));
+        if (!rows.length) return json(res, 404, { error: 'مفيش شحنات للمبنى ' + b + ' في آخر سحب' });
+        const mm = new Map(); for (const x of rows) { const e = mm.get(x.serial) || { serial: x.serial || '', unit: x.unit || '', shipments: 0 }; e.shipments++; mm.set(x.serial, e); }
+        return json(res, 200, { project: pr, day: d, building: b, meters: [...mm.values()], shipments: rows.length });
+      }
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state
         const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ssm = new Map(db.prepare('SELECT id, state, reason FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x])); const ships = (d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : []).map((x) => ({ ...x, st: ssm.get(x.id) || null }));
