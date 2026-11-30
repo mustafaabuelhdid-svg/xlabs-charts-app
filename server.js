@@ -36,6 +36,7 @@ try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0')
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
+db.exec('CREATE TABLE IF NOT EXISTS proj_ship_status(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, id))');
 db.exec("CREATE TABLE IF NOT EXISTS pull_requests(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, status TEXT NOT NULL DEFAULT 'pending', done_at TEXT, note TEXT)");
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS water_problems(serial TEXT PRIMARY KEY, problem TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'open\', updated TEXT, source TEXT, imported_at TEXT DEFAULT CURRENT_TIMESTAMP)');
@@ -671,7 +672,7 @@ async function handleCore(req, res) {
       if (p === '/api/proj-reasons' && method === 'GET') { const o = {}; for (const k of [...Object.keys(ELEC_REASONS), 'water']) o[k] = reasonsFor(k); return json(res, 200, { reasons: o }); }
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state
         const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
-        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ships = d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : [];
+        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ssm = new Map(db.prepare('SELECT id, state, reason FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x])); const ships = (d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : []).map((x) => ({ ...x, st: ssm.get(x.id) || null }));
         const st = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
       }
       if (p === '/api/proj-meter' && method === 'POST') {
@@ -683,6 +684,28 @@ async function handleCore(req, res) {
         if (state === 'problem') db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,0,?,CURRENT_TIMESTAMP,NULL,NULL) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, resolved=0, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=NULL, solved_at=NULL").run(pr, sr, reason, user.email);
         else db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,1,?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP) ON CONFLICT(project,serial) DO UPDATE SET resolved=1, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=excluded.solved_reason, solved_at=CURRENT_TIMESTAMP").run(pr, sr, cur ? cur.reason : '', user.email, reason);
         audit(user.email, 'proj-meter-' + state, 'proj-meter', pr + ':' + sr, old, { state, reason }); return json(res, 200, { ok: true, totals: projTotals(pr).totals });
+      }
+      if (p === '/api/proj-shipment' && method === 'POST') { // status on ONE shipment; the meter's state is derived from its shipments
+        const b = await readBody(req); const pr = String(b.project || ''); const sr = normDigits(String(b.serial || '')).trim(); const sid = String(b.id || '').trim(); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
+        if (!ELEC_REASONS[pr] || !sr || !sid) return json(res, 400, { error: 'اختار الشحنة' }); if (!['problem', 'solved'].includes(state)) return json(res, 400, { error: 'اختار الحالة: لم يُحل أو تم الحل' });
+        if (!reasonsFor(pr)[state].some((x) => x.label === reason)) return json(res, 400, { error: 'اختار السبب' });
+        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ships = d ? db.prepare('SELECT id FROM proj_rows WHERE project=? AND day=? AND serial=?').all(pr, d, sr).map((x) => x.id) : [];
+        if (!ships.includes(sid)) return json(res, 404, { error: 'الشحنة دي مش في آخر سحب للعداد ده' });
+        const cur = db.prepare('SELECT reason, resolved, solved_reason FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; const oldS = db.prepare('SELECT state, reason FROM proj_ship_status WHERE project=? AND id=?').get(pr, sid) || null;
+        const up = db.prepare("INSERT INTO proj_ship_status(project,id,serial,state,reason,by_user,updated) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(project,id) DO UPDATE SET state=excluded.state, reason=excluded.reason, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP");
+        db.exec('BEGIN'); try {
+          if (cur) for (const x of ships) if (x !== sid && !db.prepare('SELECT 1 FROM proj_ship_status WHERE project=? AND id=?').get(pr, x)) up.run(pr, x, sr, cur.resolved ? 'solved' : 'problem', cur.resolved ? cur.solved_reason : cur.reason, 'legacy-meter');
+          up.run(pr, sid, sr, state, reason, user.email);
+          const st = new Map(db.prepare('SELECT id, state, reason, updated FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x]));
+          const prob = ships.map((x) => st.get(x)).filter((x) => x && x.state === 'problem').sort((a, b2) => String(b2.updated).localeCompare(String(a.updated)))[0];
+          const allSolved = ships.every((x) => st.get(x) && st.get(x).state === 'solved');
+          if (prob) db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,0,?,CURRENT_TIMESTAMP,NULL,NULL) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, resolved=0, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=NULL, solved_at=NULL").run(pr, sr, prob.reason, user.email);
+          else if (allSolved) { const last = ships.map((x) => st.get(x)).sort((a, b2) => String(b2.updated).localeCompare(String(a.updated)))[0]; db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,1,?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP) ON CONFLICT(project,serial) DO UPDATE SET resolved=1, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=excluded.solved_reason, solved_at=CURRENT_TIMESTAMP").run(pr, sr, cur ? cur.reason : '', user.email, last.reason); }
+          else db.prepare('DELETE FROM proj_problems WHERE project=? AND serial=?').run(pr, sr);
+          db.exec('COMMIT');
+        } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'failed' }); }
+        audit(user.email, 'proj-ship-' + state, 'proj-meter', pr + ':' + sr, oldS ? { ...oldS, ship: sid } : null, { state, reason, ship: sid }); const g = db.prepare('SELECT resolved FROM proj_problems WHERE project=? AND serial=?').get(pr, sr);
+        return json(res, 200, { ok: true, meter: g ? (g.resolved ? 'success' : 'field') : 'progress', totals: projTotals(pr).totals });
       }
       if (p === '/api/meter-card' && method === 'GET') { // one meter, everything we hold, for any project
         const pr = String(url.searchParams.get('project') || 'water'); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim();
@@ -735,7 +758,7 @@ async function handleCore(req, res) {
       }
       if (p === '/api/proj-pending' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
-        const L = projMeterLists(pr); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: rows.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount })) });
+        const L = projMeterLists(pr); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: (() => { const ids = new Map(); for (const r of db.prepare('SELECT serial, id FROM proj_rows WHERE project=? AND day=? ORDER BY tx').all(pr, L.day)) { (ids.get(r.serial) || ids.set(r.serial, []).get(r.serial)).push(r.id); } return rows.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount, ids: ids.get(m.serial) || [] })); })() });
       }
       if (p === '/api/proj-export' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
