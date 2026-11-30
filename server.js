@@ -65,9 +65,10 @@ db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id T
 function markSolved(project, prevRows, newIds, day) {
   const now = new Date().toISOString().slice(0, 16).replace('T', ' '); let solved = 0, reopened = 0;
   const up = db.prepare('INSERT INTO solved_shipments(project,id,serial,unit,amount,tx,solved_at,day,reopened_at) VALUES(?,?,?,?,?,?,?,?,NULL) ON CONFLICT(project,id) DO UPDATE SET solved_at=COALESCE(CASE WHEN solved_shipments.reopened_at IS NULL THEN solved_shipments.solved_at END, excluded.solved_at), day=CASE WHEN solved_shipments.reopened_at IS NULL THEN solved_shipments.day ELSE excluded.day END, reopened_at=NULL');
+  const alreadySolved = db.prepare('SELECT 1 FROM solved_shipments WHERE project=? AND id=? AND reopened_at IS NULL');
   db.exec('BEGIN');
   try {
-    for (const r of prevRows) if (!newIds.has(r.id)) { up.run(project, r.id, r.serial || '', r.unit || '', r.amount == null ? null : Number(r.amount), r.tx || '', now, day); audit('erp-puller', 'pull-removed', 'shipment', project + ':' + r.id, { state: 'in previous pull' }, { state: 'solved', meter: r.serial || '' }); solved++; }
+    for (const r of prevRows) if (!newIds.has(r.id)) { const wasSolved = !!alreadySolved.get(project, r.id); up.run(project, r.id, r.serial || '', r.unit || '', r.amount == null ? null : Number(r.amount), r.tx || '', now, day); audit('erp-puller', 'pull-removed', 'shipment', project + ':' + r.id, { state: 'in previous pull' }, { state: 'solved', meter: r.serial || '' }); if (!wasSolved) solved++; }
     for (const g of db.prepare('SELECT id, serial FROM solved_shipments WHERE project=? AND reopened_at IS NULL').all(project)) if (newIds.has(g.id)) { db.prepare('UPDATE solved_shipments SET reopened_at=? WHERE project=? AND id=?').run(now, project, g.id); audit('erp-puller', 'pull-reappeared', 'shipment', project + ':' + g.id, { state: 'solved' }, { state: 'back in pull', meter: g.serial || '' }); reopened++; }
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); console.error('markSolved failed', e.message); }
@@ -680,7 +681,7 @@ async function handleCore(req, res) {
           if (!ser && sidOf.has(id)) { ser = sidOf.get(id); fromCache++; } if (!ser) noSerial++; if (Number(r.Docstatus) === 2) cancelled++; const dt = fdate(r['Transaction Date Time']); if (!dt) badDate++;
           return { id, amount: r['Recharge Amount'], serial: ser, unit: r['Customer Units'] || '', problem: (ser && pm.get(ser)) || 'N-A', date: dt, recharged: r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']), docstatus: Number(r.Docstatus) || 0 }; });
         const prevWater = (() => { const pd = (db.prepare('SELECT MAX(date) d FROM shipments WHERE date<=?').get(day) || {}).d; return pd ? db.prepare('SELECT id, serial, unit, amount, sdate tx FROM shipments WHERE date=?').all(pd) : []; })();
-        const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(day).map((x) => x.id)); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
+        const solvedWater = new Set(db.prepare("SELECT id FROM solved_shipments WHERE project='water' AND reopened_at IS NULL").all().map((x) => x.id)); const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(day).map((x) => x.id).filter((x) => !solvedWater.has(x))); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
         importDetails(day, out); saveReport(buildReport(db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(day), day));
         const svw = markSolved('water', prevWater, new Set(out.map((x) => x.id)), day);
         // Water: a shipment that disappeared from the pull is SOLVED, reason "مشكلة مودم" (the modem was offline). Keep it on the report as Success.
