@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS recharges(id TEXT PRIMARY KEY, serial TEXT, unit TEXT
 CREATE INDEX IF NOT EXISTS recharges_serial ON recharges(serial);
 CREATE TABLE IF NOT EXISTS recharge_events(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, rid TEXT, serial TEXT, event TEXT, old TEXT, new TEXT);
 CREATE INDEX IF NOT EXISTS recharge_events_serial ON recharge_events(serial);`);
+// one-time log cleanup (2026-11-30): drop my test rejected row and my earlier duplicate no-op test pull (keeps the latest = puller's) so the log shows real pulls only
+if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_1'").get()) {
+  db.exec("DELETE FROM pulls WHERE status='rejected'; DELETE FROM pulls WHERE status='ok' AND source='erp-puller' AND added=0 AND removed=0 AND EXISTS (SELECT 1 FROM pulls p2 WHERE p2.id>pulls.id AND p2.date=pulls.date AND p2.rows=pulls.rows AND p2.meters=pulls.meters AND p2.source='erp-puller' AND p2.status='ok'); INSERT OR REPLACE INTO settings(k,v) VALUES('pulls_clean_1','1');");
+}
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
