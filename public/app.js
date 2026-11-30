@@ -299,7 +299,7 @@ function allStatusView(stc) {
   // One place for every status of the project: Success, Failed (= Field, not solved) and In Progress, with a pie (meters) and the reasons under each. Read-only, from the same status counter the cards use.
   if (!stc || !stc.groups) return h('p', { class: 'notice' }, 'لسه مفيش بيانات.');
   const G = stc.groups; const defs = [['Success', G.success], ['Failed (Field)', G.field], ['In Progress', G.progress]]; const tot = defs.reduce((a, [, g]) => a + g.meters, 0) || 1;
-  const pie = chartPie({ rows: defs.filter(([, g]) => g.meters > 0).map(([l, g]) => ({ label: l, value: g.meters })), config: { type: 'pie', width: 'full' } });
+  const pie = chartPie({ rows: defs.filter(([, g]) => g.meters > 0).map(([l, g]) => ({ label: l, value: g.meters })), config: { type: 'pie', width: 'full', colors: { 'Success': '#16a34a', 'Failed (Field)': '#dc2626', 'In Progress': '#f59e0b' } } });
   const pieCard = h('div', { class: 'card w-full t-pie', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'كل الحالات · تحليل الحالة'), h('span', { class: 'meta' }, 'عدد العدادات')), h('div', { class: 'cardbody' }, pie.body.lastChild));
   const trs = []; for (const [l, g] of defs) { trs.push(h('tr', { class: 'tot' }, h('td', {}, h('b', {}, l)), h('td', { class: 'num' }, fmt(g.meters)), h('td', { class: 'num' }, fmt(g.shipments)), h('td', { class: 'num' }, (Math.round((g.meters / tot) * 1000) / 10) + '%'))); for (const t of (g.types || [])) trs.push(h('tr', {}, h('td', {}, '   ' + t.label), h('td', { class: 'num' }, fmt(t.meters)), h('td', { class: 'num' }, fmt(t.shipments)), h('td', {}, ''))); }
   const tbl = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'كل الحالات · الجدول')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الحالة', 'العدادات', 'الشحنات', 'النسبة'].map((x) => h('th', {}, x)))), h('tbody', {}, trs)))));
@@ -346,6 +346,7 @@ function playWhenSeen(el) {
 function chartPie(c) {
   const rows = pieRows(c).map((x) => (x.raw === 'N-A' || /بدون حالة/.test(x.label || '')) ? Object.assign({}, x, { label: 'جاري العمل عليها' }) : x);
   if (!rows.length) return h('p', { class: 'notice' }, 'مفيش مشاكل متسجلة لسه');
+  const PCOL = (c.config && c.config.colors) || {}; const colOf = (r, i) => PCOL[r.label] || BLUE[i % BLUE.length];
   const total = rows.reduce((a, r) => a + Number(r.value), 0) || 1;
   const W = 400, H = 330, CX = 200, CY = 165, R = 140;
   const s = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'pie', role: 'img' });
@@ -365,7 +366,7 @@ function chartPie(c) {
     const d = frac > 0.9995
       ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
       : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
-    const p = svg('path', { d, fill: BLUE[i % BLUE.length], stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i};--dx:${(Math.cos((a0 + a1) / 2) * 22).toFixed(1)}px;--dy:${(Math.sin((a0 + a1) / 2) * 22).toFixed(1)}px` });
+    const p = svg('path', { d, fill: colOf(r, i), stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i};--dx:${(Math.cos((a0 + a1) / 2) * 22).toFixed(1)}px;--dy:${(Math.sin((a0 + a1) / 2) * 22).toFixed(1)}px` });
     p.append(Object.assign(svg('title'), { textContent: `${r.label}: ${fmt(r.value)} (${pct(frac)})` }));
     if (r.raw && r.raw !== 'N-A') { const dr = drill(r); p.setAttribute('class', 'click'); for (const [k, v] of Object.entries(dr)) if (k.startsWith('on')) p.addEventListener(k.slice(2), v); else if (k !== 'class') p.setAttribute(k, v); }
     g.append(p); slices.push(Object.assign({ frac, mid: (a0 + a1) / 2 }, r));
@@ -382,7 +383,7 @@ function chartPie(c) {
     t.append(Object.assign(svg('tspan', { x: lx, dy: 16, style: `fill:${lite ? '#0a2c5c' : '#cfe0f3'}`, 'font-size': '11.5', 'font-weight': '600' }), { textContent: `${pct(x.frac)} (${fmt(x.value)})` }));
     s.append(t);
   });
-  const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${BLUE[i % BLUE.length]}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
+  const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${colOf(x, i)}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
   const head = t && t.shipments ? h('a', { class: 'click', href: '/api/meters?format=csv', download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
