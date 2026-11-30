@@ -51,6 +51,8 @@ CREATE INDEX IF NOT EXISTS recharge_events_serial ON recharge_events(serial);`);
 if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_1'").get()) {
   db.exec("DELETE FROM pulls WHERE status='rejected'; DELETE FROM pulls WHERE status='ok' AND source='erp-puller' AND added=0 AND removed=0 AND EXISTS (SELECT 1 FROM pulls p2 WHERE p2.id>pulls.id AND p2.date=pulls.date AND p2.rows=pulls.rows AND p2.meters=pulls.meters AND p2.source='erp-puller' AND p2.status='ok'); INSERT OR REPLACE INTO settings(k,v) VALUES('pulls_clean_1','1');");
 }
+// one-time log cleanup 2: my two test rows (source 'erp-puller:bogus' and 'zzz') are not real pulls
+if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_2'").get()) { db.exec("DELETE FROM pulls WHERE source IN ('erp-puller:bogus','zzz'); INSERT OR REPLACE INTO settings(k,v) VALUES('pulls_clean_2','1');"); }
 db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
 CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);
 CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT NULL, reason TEXT, resolved INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial));`);
