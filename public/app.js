@@ -805,7 +805,7 @@ async function viewElecDash(pk, p) {
   if (!d.dates.length) return [chips, hero, sw, h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما الـpuller يسحب.'), flow];
   if (dv === 'pending') {
     const pd = await api('/api/proj-pending?project=' + pk); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
-    return [chips, hero, toolbar, sw, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.'))), flow, meterSearch(pk)];
+    return [chips, hero, toolbar, sw, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.')))];
   }
   if (dv === 'completed') {
     const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved); const by = {}; L.forEach((m) => { by[m.solved_reason || 'غير محدد'] = (by[m.solved_reason || 'غير محدد'] || 0) + 1; });
