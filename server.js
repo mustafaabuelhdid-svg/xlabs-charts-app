@@ -561,7 +561,7 @@ async function handleCore(req, res) {
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
-      if (p === '/api/pulls' && method === 'GET') { const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
+      if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
       if (p === '/api/meters' && method === 'GET') {
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];
