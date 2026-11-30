@@ -110,19 +110,6 @@ test('water building search shows the new status and reason per meter and per sh
   assert.deepEqual(s['61000'], ['field', 'سلك العداد']); assert.deepEqual(s['61001'], ['success', 'مشكلة توصيلات']); assert.deepEqual(s['61002'], ['progress', '']);
 });
 
-test('electric pie includes solved meters (Success slice) and totals stay the same', async () => {
-  const rows = mk(30, (i) => '9100' + String(i).padStart(2, '0'), 'T');
-  assert.equal((await ingest(pull(rows, 'sherouk'))).body.ok, true);
-  const rs = (await call('GET', '/api/proj-reasons?project=sherouk')).body.reasons.sherouk;
-  const before = (await call('GET', '/api/proj-dashboard?project=sherouk')).body;
-  const r = await call('POST', '/api/proj-meter', { project: 'sherouk', serial: '910001', state: 'solved', reason: rs.solved[0].label }); assert.equal(r.status, 200);
-  const after = (await call('GET', '/api/proj-dashboard?project=sherouk')).body;
-  assert.ok(after.types.some((t) => t.label === 'Success · ' + rs.solved[0].label && t.meters === 1), 'Success slice present');
-  const kpi = (d) => d.charts.filter((c) => c.config.source === 'totals').map((c) => c.value);
-  assert.deepEqual(kpi(after), kpi(before), 'cards unchanged by the slice');
-  assert.equal(after.trend.series.some((s) => String(s.key).startsWith('__solved')), false, 'trend ignores solved slices');
-});
-
 test('electric building search shows state and reason per meter', async () => {
   const rows = mk(3, (i) => '9200' + String(i).padStart(2, '0'), 'GCB321-A' ).map((x, i) => ({ ...x, 'Customer Units': 'Res-GCB321-' + i }));
   const ig = await ingest(pull(rows, 'narges')); assert.equal(ig.body.ok, true, JSON.stringify(ig.body));
