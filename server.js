@@ -408,6 +408,7 @@ function pendingMeters(date) {
   // "In progress" group: meters whose shipments have no status yet, one row per meter, minus the ones already given a manual result.
   const man = manualSet(); const by = new Map();
   for (const x of db.prepare(`SELECT serial, unit, COUNT(*) n FROM shipments WHERE date=? AND serial<>'' AND ${NOSTATUS} GROUP BY serial, unit`).all(date)) { if (man.has(x.serial)) continue; const e = by.get(x.serial) || { serial: x.serial, unit: x.unit || '', shipments: 0, problem: 'N-A' }; e.shipments += x.n; by.set(x.serial, e); }
+  const dd = new Map(); for (const x of db.prepare(`SELECT serial, MIN(sdate) a, MAX(sdate) b FROM shipments WHERE date=? AND serial<>'' AND ${NOSTATUS} GROUP BY serial`).all(date)) dd.set(x.serial, x); for (const e of by.values()) { const x = dd.get(e.serial); e.sdate = x ? (x.a && x.b && x.a !== x.b ? x.a + ' ، ' + x.b : x.a || x.b || '') : ''; }
   return [...by.values()].sort((a, b) => b.shipments - a.shipments || String(a.serial).localeCompare(String(b.serial)));
 }
 function problemMeters(date) {
@@ -892,7 +893,7 @@ async function handleCore(req, res) {
       }
       if (p === '/api/proj-pending' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
-        const L = projMeterLists(pr); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: (() => { const ids = new Map(); for (const r of db.prepare('SELECT serial, id FROM proj_rows WHERE project=? AND day=? ORDER BY tx').all(pr, L.day)) { (ids.get(r.serial) || ids.set(r.serial, []).get(r.serial)).push(r.id); } return rows.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount, ids: ids.get(m.serial) || [] })); })() });
+        const L = projMeterLists(pr); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: (() => { const ids = new Map(), dts = new Map(); for (const r of db.prepare('SELECT serial, id, tx FROM proj_rows WHERE project=? AND day=? ORDER BY tx').all(pr, L.day)) { (ids.get(r.serial) || ids.set(r.serial, []).get(r.serial)).push(r.id); (dts.get(r.serial) || dts.set(r.serial, []).get(r.serial)).push(r.tx || ''); } return rows.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount, ids: ids.get(m.serial) || [], dates: dts.get(m.serial) || [] })); })() });
       }
       if (p === '/api/proj-export' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });

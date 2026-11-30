@@ -139,3 +139,11 @@ test('disappeared_no_reason: the pull marks vanished shipments Success with no r
   assert.equal((await ingest(pull(rows.slice(0, 35), 'sherouk'))).body.solved, 5);
   const by = await mo(); assert.equal(by['غير محدد'], 10); assert.equal((by['Modem offline'] || 0) - (b0['Modem offline'] || 0), 5);
 });
+
+test('in-progress lists carry the shipment date (electric per shipment, water first/last), without changing counts', async () => {
+  const rows = mk(5, (i) => '9500' + String(i).padStart(2, '0'), 'GCB960');
+  assert.equal((await ingest(pull(rows, 'taj'))).body.ok, true);
+  const pe = (await call('GET', '/api/proj-pending?project=taj')).body; const r0 = pe.rows.find((x) => x.serial === '950000');
+  assert.ok(r0 && r0.dates.length === r0.ids.length && /2026/.test(r0.dates[0]), JSON.stringify(r0));
+  const w = (await call('GET', '/api/pending')).body; assert.ok(w.rows.length > 0 && w.rows.every((x) => typeof x.sdate === 'string'));
+});
