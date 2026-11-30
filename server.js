@@ -739,7 +739,7 @@ async function handleCore(req, res) {
         return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
       if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
-      if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
+      if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT ' + Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 24))).all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
       if (p === '/api/meters' && method === 'GET') {
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];

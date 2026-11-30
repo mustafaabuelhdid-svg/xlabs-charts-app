@@ -466,7 +466,7 @@ function renderForceChange() {
 
 function shell(content) {
   const tabs = [['dash', 'لوحة التحكم'], ['meters', 'عدادات المشاكل'], ['visits', 'زيارات الفنيين'], ['history', 'السجل']];
-  if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']); if (state.me.role === 'admin' || (state.me.perms || []).includes('db')) tabs.push(['db', 'قاعدة البيانات']);
+  if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين'], ['pulls', 'سجل السحب']); if (state.me.role === 'admin' || (state.me.perms || []).includes('db')) tabs.push(['db', 'قاعدة البيانات']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
@@ -482,7 +482,7 @@ async function render() {
   if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
   const elec = state.project && state.project !== 'water' && state.project !== 'all';
   const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
-  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, db: viewDb }[state.tab] || viewDash;
+  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -689,6 +689,16 @@ async function viewVisits() {
     h('div', { class: 'cardbody' }, note, statChips([['عدادات نزل لها فني', d.total], ['اتحلت', d.resolved], ['لسه ما اتحلتش', d.unresolved], ['إجمالي شحناتها', d.shipments]]), listTable(d.rows, cols, { filter: flt, test })))];
 }
 
+async function viewPulls() {
+  const r = await api('/api/pulls?limit=100'); const last = r.last;
+  const ago = last ? Math.max(0, Math.round((Date.now() - new Date(String(last.at).replace(' ', 'T') + 'Z').getTime()) / 60000)) : null;
+  const agoTxt = ago == null ? '' : ago < 60 ? 'من ' + ago + ' دقيقة' : ago < 1440 ? 'من ' + Math.round(ago / 60) + ' ساعة' : 'من ' + Math.round(ago / 1440) + ' يوم';
+  const stTxt = (x) => x.status === 'ok' ? 'تم' : x.status === 'rejected' ? 'مرفوض' + (x.note ? ': ' + x.note : '') : x.status;
+  const rows = r.list.map((x) => h('tr', { class: x.status === 'ok' ? '' : 'st-field' }, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date || ''), h('td', { dir: 'ltr' }, x.source || ''), h('td', { class: 'num' }, fmt(x.rows)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, x.added ? '+' + fmt(x.added) : '0'), h('td', { class: 'num' }, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, stTxt(x))));
+  return h('div', {},
+    h('div', { class: 'hero' }, h('h1', {}, 'سجل السحب'), h('div', { class: 'sub' }, last ? ['آخر سحب: ', h('bdi', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) ', agoTxt] : 'لسه مفيش سحب مسجّل')),
+    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, r.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['وقت السحب (القاهرة)', 'تاريخ التقرير', 'المصدر', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : h('p', {}, 'مفيش سحوبات.'))));
+}
 async function viewUsers() {
   const { users } = await api('/api/users');
   const ik = await api('/api/ingest-key').catch(() => ({ set: false }));
