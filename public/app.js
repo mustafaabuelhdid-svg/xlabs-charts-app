@@ -522,15 +522,20 @@ async function viewDash() {
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
   const pb = await pullBar();
   const stc = await api('/api/status-counter?date=' + encodeURIComponent(d.date)).catch(() => null);
-  const body = d.charts.length
-    ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); const cc = counterCard(stc); if (cc) cards.splice(sc ? 5 : 4, 0, cc); return cards; })())
-    : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
+  const cardsAll = d.charts.map((c, i) => chartCard(c, i)); const scard = summaryCard((d.charts.find((c) => c.meta) || {}).meta); const ccard = counterCard(stc);
+  const noFailed = !!(stc && stc.groups && stc.groups.field && stc.groups.field.meters === 0);
+  const pieIdx = d.charts.findIndex((c) => c.config && c.config.type === 'pie');
+  const failedPart = pieIdx < 0 ? null : noFailed ? h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, 'مفيش عدادات Failed.'))) : cardsAll[pieIdx];
+  const restCards = cardsAll.filter((_, i) => i >= 4 && i !== pieIdx);
+  const kpiGrid = d.charts.length ? h('div', { class: 'grid' }, ...cardsAll.slice(0, 4)) : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
+  const analysis = d.charts.length ? h('div', { class: 'grid' }, h('h2', { class: 'sec-title', style: 'grid-column:1/-1;margin:var(--s-4) 0 0' }, 'التحليل'), ...[scard, ...restCards].filter(Boolean), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null) : null;
+  const statusRow = ccard ? h('div', { class: 'grid' }, ccard) : null;
   const dv = state.dview || 'problems';
   const vis = dv === 'completed' ? await api('/api/visits' + (state.sday ? '?day=' + encodeURIComponent(state.sday) : '')).catch(() => null) : null;
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Failed'], ['pending', 'In Progress'], ['completed', 'Success']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, pb, sw, meterSearch('water'), await waterReasonAdmin(), body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
+  return [hero, toolbar, pb, sw, statusRow, meterSearch('water'), kpiGrid, failedPart ? h('div', { class: 'grid' }, failedPart) : null, analysis, await waterReasonAdmin()];
 }
 
 
