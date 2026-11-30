@@ -514,7 +514,7 @@ async function viewDash() {
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['pending', PENDING_NAME], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
+  return [hero, meterSearch('water'), toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
 
@@ -775,5 +775,53 @@ async function viewProject() {
   const cards = KPI_TITLES.map((t, i) => chartCard({ title: t, value: vals[i], config: { type: 'kpi', width: 'quarter' } }, i));
   const note = cur === 'all' ? null : (dayNote ? h('p', { class: 'notice' }, 'آخر بيانات: ' + dayNote) : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.'));
   const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
-  return [hero, h('div', { class: 'grid' }, ...cards), tbl, note];
+  const flow = (cur !== 'all' && p && p.kind === 'electric') ? await projFlow(cur) : null;
+  return [hero, cur === 'all' ? null : meterSearch(cur), h('div', { class: 'grid' }, ...cards), tbl, note, flow];
+}
+
+async function projFlow(pk) {
+  const RR = (await api('/api/proj-reasons')).reasons[pk]; const R = { problem: RR.problem.map((x) => x.label), solved: RR.solved.map((x) => x.label) }; const admin = state.me && state.me.role === 'admin'; const L = (await api('/api/proj-meters?project=' + pk)).list; const HL = (await api('/api/proj-history?project=' + pk)).list;
+  const err = h('div', { class: 'err', role: 'alert' }); const info = h('div', { class: 'pf-info' });
+  const serial = h('input', { placeholder: 'رقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', onkeydown: (e) => { if (e.key === 'Enter') look(); } });
+  const stSel = h('select', { onchange: fillReasons }, h('option', { value: 'problem' }, 'لم يُحل'), h('option', { value: 'solved' }, 'تم الحل'));
+  const reason = h('select', {});
+  function fillReasons() { reason.replaceChildren(...R[stSel.value].map((x) => h('option', { value: x }, x))); }
+  fillReasons();
+  async function look() { err.textContent = ''; info.textContent = ''; const sr = serial.value.trim(); if (!sr) return; try { const r = await api('/api/proj-meter?project=' + pk + '&serial=' + encodeURIComponent(sr));
+    if (!r.shipments.length) { err.textContent = 'العداد ده مش في آخر سحب للمشروع'; return; }
+    info.textContent = 'عدد الشحنات: ' + r.shipments.length + (r.state ? ' · الحالة: ' + (r.state.resolved ? 'تم الحل (' + (r.state.solved_reason || '') + ')' : 'لم يُحل (' + r.state.reason + ')') : ' · مفيش حالة متسجلة'); } catch (e) { err.textContent = e.message; } }
+  async function save() { err.textContent = ''; try { await api('/api/proj-meter', { method: 'POST', body: { project: pk, serial: serial.value.trim(), state: stSel.value, reason: reason.value } }); toast('اتسجل'); await render(); } catch (e) { err.textContent = e.message; } }
+  const rows = L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
+  const reasonAdmin = () => {
+    if (!admin) return null; const e2 = h('div', { class: 'err', role: 'alert' });
+    const call = async (path, body) => { e2.textContent = ''; try { await api(path, { method: 'POST', body }); await render(); } catch (e) { e2.textContent = e.message; } };
+    const block = (kind, title) => { const nw = h('input', { placeholder: 'سبب جديد' });
+      return h('div', { class: 'pf-rs' }, h('b', {}, title), ...RR[kind].map((x) => h('div', { class: 'pf-r' }, h('span', {}, x.label), h('button', { class: 'btn sm', onclick: () => { const v = prompt('الاسم الجديد', x.label); if (v && v.trim() && v.trim() !== x.label) call('/api/proj-reason-rename', { id: x.id, label: v.trim() }); } }, 'تعديل'), h('button', { class: 'btn sm ghost', onclick: () => { if (confirm('تخفي السبب ده من القايمة؟ العدادات اللي عليه بتفضل زي ما هي.')) call('/api/proj-reason-del', { id: x.id }); } }, 'إخفاء'))),
+        h('div', { class: 'pf-r' }, nw, h('button', { class: 'btn sm primary', onclick: () => { if (nw.value.trim()) call('/api/proj-reason-add', { project: pk, kind, label: nw.value.trim() }); } }, 'إضافة'))); };
+    return h('details', { class: 'pf-admin' }, h('summary', {}, 'إدارة الأسباب (للأدمن)'), block('problem', 'أسباب المشكلة (لم يُحل)'), block('solved', 'أسباب الحل (تم الحل)'), e2);
+  };
+  return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تسجيل حالة عداد')),
+    h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, serial, h('button', { class: 'btn', onclick: look }, 'بحث'), stSel, reason, h('button', { class: 'btn primary', onclick: save }, 'حفظ')), info, err, reasonAdmin(),
+      h('h4', {}, 'العدادات اللي ليها مشكلة / اتحلت'),
+      rows.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['العداد', 'الحالة', 'السبب', 'آخر تحديث', 'بواسطة'].map((x) => h('th', {}, x)))), h('tbody', {}, rows))) : h('p', { class: 'notice' }, 'مفيش عدادات متسجلة لسه.'),
+      h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'),
+      HL.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الوقت', 'مين', 'العداد', 'قبل', 'بعد'].map((x) => h('th', {}, x)))), h('tbody', {}, HL.map((e) => { const f = (v) => { try { const o = JSON.parse(v); return o ? o.state + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } }; return h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))); })))) : h('p', { class: 'notice' }, 'مفيش سجل لسه.')));
+}
+
+function meterSearch(pk) {
+  const out = h('div', { class: 'ms-out' }); const inp = h('input', { placeholder: 'ابحث برقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم العداد', onkeydown: (e) => { if (e.key === 'Enter') go(); } });
+  const f = (v) => { try { const o = JSON.parse(v); return o ? (o.state === 'solved' || o.state === 'problem' ? (o.state === 'solved' ? 'تم الحل' : 'لم يُحل') : o.state || '') + (o.reason ? ' · ' + o.reason : '') + (o.problem_type ? ' · ' + o.problem_type : '') : '—'; } catch { return v || '—'; } };
+  const tbl = (cols, rows) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
+  async function go() { const sr = inp.value.trim(); if (!sr) return; out.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
+    let r; try { r = await api('/api/meter-card?project=' + pk + '&serial=' + encodeURIComponent(sr)); } catch (e) { out.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message)); return; }
+    if (!r.found) { out.replaceChildren(h('p', { class: 'notice' }, 'مفيش بيانات للعداد ' + r.serial + ' في المشروع ده')); return; }
+    const pb = r.problem; const rs = pb ? (pb.state === 'solved' ? 'تم الحل' + (pb.solved_reason ? ' · ' + pb.solved_reason : '') + (pb.reason ? ' (المشكلة: ' + pb.reason + ')' : '') : 'لم يُحل · ' + (pb.reason || '')) : 'مفيش مشكلة متسجلة';
+    out.replaceChildren(h('div', { class: 'card ms-card' }, h('h3', { dir: 'ltr' }, 'عداد ' + r.serial),
+      h('div', { class: 'ms-kv' }, h('b', {}, 'المكان: '), r.units.length ? r.units.join(' ، ') : '—'), h('div', { class: 'ms-kv' }, h('b', {}, 'المشكلة والحالة: '), rs),
+      h('div', { class: 'ms-kv' }, h('b', {}, 'آخر سحب: '), r.day || '—'),
+      h('h4', {}, 'الشحنات (' + r.shipments.length + ')'), r.shipments.length ? tbl(['الشحنة', 'القيمة', 'الوقت', 'رد الشحن'], r.shipments.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', {}, x.amount == null ? '' : String(x.amount)), h('td', { dir: 'ltr' }, x.tx || ''), h('td', {}, x.recharged || (x.problem && x.problem !== 'N-A' ? x.problem : ''))))) : h('p', {}, 'مفيش شحنات في آخر سحب'),
+      r.visits && r.visits.length ? [h('h4', {}, 'الزيارات'), tbl(['الحالة', 'التاريخ', 'ملاحظة', 'بواسطة'], r.visits.map((v) => h('tr', {}, h('td', {}, v.resolved ? 'تم الحل' : 'لم يُحل'), h('td', { dir: 'ltr' }, v.visited || ''), h('td', {}, v.reason || v.note || v.problem || ''), h('td', {}, v.by_user || ''))))] : null,
+      r.solved.length ? [h('h4', {}, 'شحنات اختفت من السحب (اتحلت)'), tbl(['الشحنة', 'اتحلت (UTC)', 'رجعت'], r.solved.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', { dir: 'ltr' }, x.solved_at || ''), h('td', { dir: 'ltr' }, x.reopened_at || ''))))] : null,
+      h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'), r.history.length ? tbl(['الوقت', 'مين', 'قبل', 'بعد'], r.history.map((e) => h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))))) : h('p', {}, 'مفيش تعديلات متسجلة'))); }
+  return h('div', { class: 'card w-full meter-search' }, h('div', { class: 'cardbody' }, h('div', { class: 'pf-row' }, inp, h('button', { class: 'btn primary', onclick: go }, 'بحث برقم العداد')), out));
 }

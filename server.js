@@ -65,6 +65,18 @@ function markSolved(project, prevRows, newIds, day) {
   } catch (e) { db.exec('ROLLBACK'); console.error('markSolved failed', e.message); }
   return { solved, reopened };
 }
+// Technician reasons for the electricity projects. EDIT HERE: per project, `problem` = not solved, `solved` = solved (تم الحل).
+const ELEC_REASONS = {
+  station: { problem: ['مشكلة مودم', 'الشريحة مش مطابقة للسيستم'], solved: ['تم حل مشكلة الشريحة', 'عمل ريست/إعادة تشغيل للمودم', 'تركيب مودم آخر لتسجيل الشحنة'] },
+  sherouk: { problem: ['الباقة خلصت (الشريحة)', 'المودم أوفلاين'], solved: ['إعادة تشغيل المودم فقط'] },
+  taj: { problem: ['المودم أوفلاين', 'السيرفر مود (شحنة أولية)', 'الشريحة مش مطابقة للسيستم'], solved: ['تعديل السيرفر مود', 'مطابقة الشريحة مع السيستم', 'إعادة تشغيل المودم'] },
+  narges: { problem: ['محتاج إعادة تشغيل للمودم'], solved: ['إعادة تشغيل المودم فقط', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين'] },
+};
+db.exec('CREATE TABLE IF NOT EXISTS proj_reasons(id INTEGER PRIMARY KEY, project TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, UNIQUE(project, kind, label))');
+if (!db.prepare('SELECT 1 FROM proj_reasons LIMIT 1').get()) { const ri = db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)'); for (const [pk, o] of Object.entries(ELEC_REASONS)) for (const kind of ['problem', 'solved']) o[kind].forEach((l, i) => ri.run(pk, kind, l, i)); }
+const reasonsFor = (pk) => { const o = { problem: [], solved: [] }; for (const r of db.prepare('SELECT id, kind, label FROM proj_reasons WHERE project=? AND active=1 ORDER BY sort, id').all(pk)) o[r.kind].push({ id: r.id, label: r.label }); return o; };
+try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
+try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
@@ -418,6 +430,7 @@ const EXPORTS = {
   pulls: "SELECT id, at AS 'الوقت (UTC)', date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC",
   shipments_latest: "SELECT date, id, amount, serial, unit, problem, sdate FROM shipments WHERE date=(SELECT MAX(date) FROM shipments)",
   water_problems: "SELECT serial AS 'رقم العداد', problem AS 'المشكلة', CASE WHEN status='solved' THEN 'محلول' ELSE 'مفتوح' END AS 'الحالة', updated AS 'آخر تحديث', source AS 'المصدر' FROM water_problems ORDER BY serial",
+  proj_problems: "SELECT project AS 'المشروع', serial AS 'رقم العداد', reason AS 'سبب المشكلة', CASE WHEN resolved=1 THEN 'تم الحل' ELSE 'لم يُحل' END AS 'الحالة', solved_reason AS 'سبب الحل', by_user AS 'بواسطة', updated AS 'آخر تحديث (UTC)' FROM proj_problems ORDER BY updated DESC",
   solved_shipments: "SELECT project AS 'المشروع', id, serial, unit, amount, tx AS 'وقت العملية', solved_at AS 'اتحلت (UTC)', reopened_at AS 'رجعت (UTC)' FROM solved_shipments ORDER BY solved_at DESC",
   shipment_status: "SELECT date, id, state, note, closed, resolved_at, by_user, updated FROM shipment_status ORDER BY updated DESC",
 };
@@ -625,6 +638,49 @@ async function handleCore(req, res) {
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
+      if (p === '/api/proj-reasons' && method === 'GET') { const o = {}; for (const k of Object.keys(ELEC_REASONS)) o[k] = reasonsFor(k); return json(res, 200, { reasons: o }); }
+      if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state
+        const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
+        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ships = d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : [];
+        const st = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
+      }
+      if (p === '/api/proj-meter' && method === 'POST') {
+        const b = await readBody(req); const pr = String(b.project || ''); const sr = normDigits(String(b.serial || '')).trim(); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
+        if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' }); if (!['problem', 'solved'].includes(state)) return json(res, 400, { error: 'اختار الحالة: لم يُحل أو تم الحل' });
+        if (!reasonsFor(pr)[state].some((x) => x.label === reason)) return json(res, 400, { error: 'اختار السبب' });
+        const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!d || !db.prepare("SELECT 1 FROM proj_rows WHERE project=? AND day=? AND serial=?").get(pr, d, sr)) return json(res, 404, { error: 'العداد ده مش في آخر سحب للمشروع' });
+        const cur = db.prepare('SELECT reason, resolved, solved_reason FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; const old = cur ? { state: cur.resolved ? 'solved' : 'problem', reason: cur.resolved ? cur.solved_reason : cur.reason } : null;
+        if (state === 'problem') db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,0,?,CURRENT_TIMESTAMP,NULL,NULL) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, resolved=0, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=NULL, solved_at=NULL").run(pr, sr, reason, user.email);
+        else db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,1,?,CURRENT_TIMESTAMP,?,CURRENT_TIMESTAMP) ON CONFLICT(project,serial) DO UPDATE SET resolved=1, by_user=excluded.by_user, updated=CURRENT_TIMESTAMP, solved_reason=excluded.solved_reason, solved_at=CURRENT_TIMESTAMP").run(pr, sr, cur ? cur.reason : '', user.email, reason);
+        audit(user.email, 'proj-meter-' + state, 'proj-meter', pr + ':' + sr, old, { state, reason }); return json(res, 200, { ok: true, totals: projTotals(pr).totals });
+      }
+      if (p === '/api/meter-card' && method === 'GET') { // one meter, everything we hold, for any project
+        const pr = String(url.searchParams.get('project') || 'water'); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim();
+        if ((pr !== 'water' && !ELEC_REASONS[pr]) || !sr) return json(res, 400, { error: 'اكتب رقم العداد' });
+        const out = { project: pr, serial: sr, units: [], shipments: [], problem: null, visits: [], history: [], recharges: [], solved: [] };
+        if (pr === 'water') {
+          const d = latestShipDate(); out.day = d; out.shipments = d ? db.prepare('SELECT id, amount, unit, problem, sdate tx FROM shipments WHERE date=? AND serial=? ORDER BY sdate DESC').all(d, sr) : [];
+          const wp = db.prepare('SELECT problem, status, updated FROM water_problems WHERE serial=?').get(sr); out.problem = wp ? { reason: wp.problem, state: wp.status === 'solved' ? 'solved' : 'problem', updated: wp.updated || '' } : null;
+          out.visits = db.prepare('SELECT * FROM visits WHERE serial=?').all(sr);
+          out.history = db.prepare("SELECT at, actor, action, old, new FROM audit WHERE entity='meter' AND key=? ORDER BY id DESC LIMIT 100").all(sr);
+          out.recharges = db.prepare('SELECT id, tx, amount, recharged, docstatus, gone FROM recharges WHERE serial=? ORDER BY tx DESC LIMIT 100').all(sr);
+        } else {
+          const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; out.day = d; out.shipments = d ? db.prepare('SELECT id, amount, unit, recharged, docstatus, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : [];
+          const q = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr); out.problem = q ? { state: q.resolved ? 'solved' : 'problem', reason: q.reason, solved_reason: q.solved_reason, by: q.by_user, updated: q.updated } : null;
+          out.history = db.prepare("SELECT at, actor, action, old, new FROM audit WHERE entity='proj-meter' AND key=? ORDER BY id DESC LIMIT 100").all(pr + ':' + sr);
+        }
+        out.units = [...new Set(out.shipments.map((x) => x.unit).filter(Boolean))];
+        out.solved = db.prepare('SELECT id, solved_at, reopened_at FROM solved_shipments WHERE project=? AND serial=? ORDER BY solved_at DESC LIMIT 100').all(pr, sr);
+        out.found = !!(out.shipments.length || out.problem || out.visits.length || out.history.length || out.solved.length); return json(res, 200, out);
+      }
+      if (p === '/api/proj-history' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        return json(res, 200, { list: db.prepare("SELECT at, actor, action, key, old, new FROM audit WHERE entity='proj-meter' AND key LIKE ? ORDER BY id DESC LIMIT 200").all(pr + ':%') });
+      }
+      if (p === '/api/proj-meters' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        return json(res, 200, { list: db.prepare('SELECT serial, reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? ORDER BY resolved, updated DESC LIMIT 500').all(pr) });
+      }
       if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
       if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
@@ -795,6 +851,24 @@ async function handleCore(req, res) {
       }
       // ----- admin only below -----
       if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+      if (p === '/api/proj-reason-add' && method === 'POST') {
+        const b = await readBody(req); const pk = String(b.project || ''), kind = String(b.kind || ''), label = String(b.label || '').trim().slice(0, 80);
+        if (!ELEC_REASONS[pk] || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' });
+        const ex = db.prepare('SELECT id, active FROM proj_reasons WHERE project=? AND kind=? AND label=?').get(pk, kind, label);
+        if (ex) { if (ex.active) return json(res, 409, { error: 'السبب ده موجود' }); db.prepare('UPDATE proj_reasons SET active=1 WHERE id=?').run(ex.id); } else db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM proj_reasons WHERE project=? AND kind=?))').run(pk, kind, label, pk, kind);
+        audit(user.email, 'reason-add', 'proj-reason', pk + ':' + kind, null, { label }); return json(res, 200, { ok: true });
+      }
+      if (p === '/api/proj-reason-rename' && method === 'POST') {
+        const b = await readBody(req); const id = Number(b.id), label = String(b.label || '').trim().slice(0, 80); const r = db.prepare('SELECT * FROM proj_reasons WHERE id=?').get(id);
+        if (!r || !label) return json(res, 400, { error: 'اكتب الاسم الجديد' }); if (db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=? AND id<>?').get(r.project, r.kind, label, id)) return json(res, 409, { error: 'الاسم ده موجود' });
+        db.prepare('UPDATE proj_reasons SET label=? WHERE id=?').run(label, id);
+        db.prepare(r.kind === 'problem' ? 'UPDATE proj_problems SET reason=? WHERE project=? AND reason=?' : 'UPDATE proj_problems SET solved_reason=? WHERE project=? AND solved_reason=?').run(label, r.project, r.label);
+        audit(user.email, 'reason-rename', 'proj-reason', r.project + ':' + r.kind, { label: r.label }, { label }); return json(res, 200, { ok: true });
+      }
+      if (p === '/api/proj-reason-del' && method === 'POST') { // hides it from the lists; meters already using it keep their text
+        const b = await readBody(req); const id = Number(b.id); const r = db.prepare('SELECT * FROM proj_reasons WHERE id=?').get(id); if (!r) return json(res, 404, { error: 'مش موجود' });
+        db.prepare('UPDATE proj_reasons SET active=0 WHERE id=?').run(id); audit(user.email, 'reason-hide', 'proj-reason', r.project + ':' + r.kind, { label: r.label }, null); return json(res, 200, { ok: true });
+      }
       if (p === '/api/db/tables' && method === 'GET') return json(res, 200, { tables: Object.keys(EXPORTS).map((k) => ({ name: k, rows: db.prepare('SELECT COUNT(*) c FROM (' + EXPORTS[k] + ')').get().c })), size: fs.statSync(path.join(DATA_DIR, 'app.db')).size });
       if (p === '/api/db/export' && method === 'GET') {
         const t = url.searchParams.get('table') || ''; if (!EXPORTS[t]) return json(res, 400, { error: 'unknown table' }); const rows = db.prepare(EXPORTS[t]).all(); const cols = rows.length ? Object.keys(rows[0]) : [];
