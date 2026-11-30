@@ -466,7 +466,7 @@ function renderForceChange() {
 
 function shell(content) {
   const tabs = [['dash', 'لوحة التحكم'], ['meters', 'عدادات المشاكل'], ['visits', 'زيارات الفنيين'], ['history', 'السجل']];
-  if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين'], ['db', 'قاعدة البيانات']);
+  if (state.me.role === 'admin') tabs.push(['users', 'المستخدمين']); if (state.me.role === 'admin' || (state.me.perms || []).includes('db')) tabs.push(['db', 'قاعدة البيانات']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
@@ -495,7 +495,17 @@ async function render() {
   } finally { $app.classList.remove('busy'); state.tabAnim = false; }
 }
 
+async function waterReasonsLoad() { try { const r = await api('/api/reasons'); if (Array.isArray(r.reasons) && r.reasons.length) MT_OK = r.reasons; if (Array.isArray(r.field) && r.field.length) MT_BAD = r.field; return r.all || null; } catch { return null; } }
+async function waterReasonAdmin() {
+  if (!state.me || state.me.role !== 'admin') return null; const RR = (await api('/api/proj-reasons')).reasons.water; if (!RR) return null; const e2 = h('div', { class: 'err', role: 'alert' });
+  const call = async (path, body) => { e2.textContent = ''; try { await api(path, { method: 'POST', body }); await render(); } catch (e) { e2.textContent = e.message; } };
+  const block = (kind, title) => { const nw = h('input', { placeholder: 'اسم السبب' });
+    return h('div', { class: 'pf-rs' }, h('b', {}, title), ...RR[kind].map((x) => h('div', { class: 'pf-r' }, h('span', {}, x.label), h('button', { class: 'btn sm', onclick: () => { const v = prompt('اسم السبب', x.label); if (v && v.trim() && v.trim() !== x.label) call('/api/proj-reason-rename', { id: x.id, label: v.trim() }); } }, 'تعديل'), h('button', { class: 'btn sm ghost', onclick: () => { if (confirm('تخفي السبب ده من القايمة؟ العدادات اللي عليه بتفضل زي ما هي.')) call('/api/proj-reason-del', { id: x.id }); } }, 'إخفاء'))),
+      h('div', { class: 'pf-r' }, nw, h('button', { class: 'btn sm primary', onclick: () => { if (nw.value.trim()) call('/api/proj-reason-add', { project: 'water', kind, label: nw.value.trim() }); } }, 'إضافة'))); };
+  return h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('details', { class: 'pf-admin' }, h('summary', {}, 'إدارة الأسباب (للأدمن)'), block('problem', 'أسباب لم يُحل'), block('solved', 'أسباب تم الحل'), e2)));
+}
 async function viewDash() {
+  await waterReasonsLoad();
   const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : ''));
   state.date = d.date;
   (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
@@ -519,7 +529,7 @@ async function viewDash() {
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'لم يُحل'], ['pending', PENDING_NAME], ['completed', 'تم الحل']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, meterSearch('water')];
+  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, meterSearch('water'), await waterReasonAdmin()];
 }
 
 
@@ -555,7 +565,7 @@ async function pendingView() {
     }
     let m; try { m = await api('/api/meter-lookup?serial=' + encodeURIComponent(q)); } catch (e) { res.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message || 'حصل خطأ')); return; }
     const rs = (await api('/api/reasons').catch(() => ({ reasons: [] }))).reasons;
-    const dl = h('span', {}); const FR = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; const FF = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; const optsFor = (st) => (st === 'success' ? FR : st === 'field' ? FF : []);
+    const dl = h('span', {}); const FR = MT_OK; const FF = MT_BAD; const optsFor = (st) => (st === 'success' ? FR : st === 'field' ? FF : []);
     const GL0 = { success: 'تم الحل', field: 'لم يُحل', progress: 'جاري العمل' };
     const apply = async () => { try { const r = await api('/api/meter-apply', { method: 'POST', body: { serial: m.serial } });
         if (r.group === 'progress') { toast(`اتحفظت. العداد لسه في جاري العمل (${fmt(r.resolved)} من ${fmt(r.total)} اتحلت)`); return; }
@@ -620,8 +630,8 @@ async function viewHistory() {
 
 /* ---------- problem meters: one row per meter, no duplicates ---------- */
 function statChips(items) { return h('div', { class: 'chips' }, items.map(([l, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, fmt(v)), h('span', {}, l)))); }
-const MT_OK = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; // solved: what was done
-const MT_BAD = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; // not solved: why
+let MT_OK = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; // solved: what was done
+let MT_BAD = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; // not solved: why
 // Meter-level status: solved / not solved + the problem type, saved on the meter (all its open shipments follow).
 function meterCtl(serial, init, done) {
   const st = h('select', { 'aria-label': 'حالة العداد' }, h('option', { value: '', disabled: true, selected: !init.state }, 'اختار الحالة'), h('option', { value: 'success', selected: init.state === 'success' }, 'تم الحل'), h('option', { value: 'field', selected: init.state === 'field' }, 'لم يُحل'));
@@ -696,6 +706,7 @@ async function viewUsers() {
     h('td', { class: 'mean nm' }, u.photo ? h('img', { class: 'avatar sm', src: u.photo, alt: '', style: 'vertical-align:middle;margin-inline-end:8px' }) : null, u.name || u.email),
     h('td', { class: 'mean hide-sm' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', { class: 'lg' }, h('select', { 'aria-label': 'اللغة', onchange: async (e) => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { lang: e.target.value } }); toast('اتحفظت اللغة'); } catch (x) { alert(x.message); } } }, h('option', { value: 'ar', selected: u.lang !== 'en' }, 'عربي'), h('option', { value: 'en', selected: u.lang === 'en' }, 'English'))),
+    h('td', { class: 'lg' }, u.role === 'admin' ? h('span', { class: 'badge soft' }, 'دايمًا') : h('input', { type: 'checkbox', 'aria-label': 'قاعدة البيانات', checked: (u.perms || '').split(',').includes('db'), onchange: async (e) => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { perms: e.target.checked ? ['db'] : [] } }); toast('اتحفظ'); } catch (x) { e.target.checked = !e.target.checked; alert(x.message); } } })),
     h('td', { class: 'rl' }, h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : 'soft') }, u.role === 'admin' ? 'أدمن' : 'مشاهد')),
     h('td', { class: 'act' }, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
       h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); toast('اتحفظ'); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
@@ -720,7 +731,7 @@ async function viewUsers() {
       h('div', { class: 'cardhead' }, h('h3', {}, 'المستخدمين')),
       h('div', { class: 'cardbody', style: 'padding:0' },
         h('table', { class: 'tbl users' },
-          h('thead', {}, h('tr', {}, ['الاسم', 'الإيميل', 'اللغة', 'الصلاحية', 'إجراءات'].map((x) => h('th', {}, x)))),
+          h('thead', {}, h('tr', {}, ['الاسم', 'الإيميل', 'اللغة', 'قاعدة البيانات', 'الصلاحية', 'إجراءات'].map((x) => h('th', {}, x)))),
           h('tbody', {}, rows)))));
 }
 

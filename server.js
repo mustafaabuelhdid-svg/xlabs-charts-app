@@ -79,8 +79,10 @@ try { db.exec('ALTER TABLE proj_reasons ADD COLUMN label_en TEXT'); } catch {}
 const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش مطابقة للسيستم': 'SIM does not match the system', 'تم حل مشكلة الشريحة': 'SIM issue fixed', 'عمل ريست/إعادة تشغيل للمودم': 'Modem reset / restart', 'تركيب مودم آخر لتسجيل الشحنة': 'Installed another modem to register the shipment', 'الباقة خلصت (الشريحة)': 'Data plan ran out (SIM)', 'المودم أوفلاين': 'Modem offline', 'إعادة تشغيل المودم فقط': 'Modem restart only', 'السيرفر مود (شحنة أولية)': 'Server mode (initial shipment)', 'تعديل السيرفر مود': 'Server mode adjusted', 'مطابقة الشريحة مع السيستم': 'SIM matched with the system', 'إعادة تشغيل المودم': 'Modem restart', 'محتاج إعادة تشغيل للمودم': 'Modem needs a restart', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين': 'Shared connection (extension), modem came online' };
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT'); } catch {}
-for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare('UPDATE proj_reasons SET label=? WHERE label=?').run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
+for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare("UPDATE proj_reasons SET label=? WHERE label=? AND project<>'water'").run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
 try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'"); } catch {}
+try { db.exec("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''"); } catch {}
+const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
@@ -322,7 +324,7 @@ const attempts = new Map();
 function rateLimited(ip) { const now = Date.now(); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
-  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.perms,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
   if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
   return row;
 }
@@ -333,8 +335,10 @@ function sameOrigin(req) { const o = req.headers.origin; if (!o) return true; tr
 const NOSTATUS = "(problem IS NULL OR problem='' OR problem='N-A' OR problem='بدون حالة')";
 function latestShipDate() { const r = db.prepare('SELECT MAX(date) d FROM shipments').get(); return r && r.d; }
 const manualSet = (resolvedOnly) => new Set(db.prepare('SELECT serial FROM visits WHERE manual=1' + (resolvedOnly ? ' AND resolved=1' : '')).all().map((x) => x.serial));
-const FIXED_REASONS = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; // when the shipment is SOLVED
-const FIELD_REASONS = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; // when it is NOT solved
+const FIXED_REASONS0 = ['مشكلة توصيلات', 'مشكلة مودم', 'الشريحة مش مطابقة للسيستم']; // when the shipment is SOLVED
+const FIELD_REASONS0 = ['شاشة العداد لا تعمل', 'سلك العداد', 'لا يوجد عداد', 'مشكلة مودم']; // when it is NOT solved
+if (!db.prepare("SELECT 1 FROM proj_reasons WHERE project='water' LIMIT 1").get()) { const ri = db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)'); FIXED_REASONS0.forEach((l, i) => ri.run('water', 'solved', l, i)); FIELD_REASONS0.forEach((l, i) => ri.run('water', 'problem', l, i)); }
+const waterReasons = () => { const r = reasonsFor('water'); return { solved: r.solved.map((x) => x.label), field: r.problem.map((x) => x.label) }; };
 const DEFAULT_REASONS = ['فني ميداني', 'حل عن بعد', 'إعادة تشغيل العداد', 'استبدال العداد', 'تغيير الشريحة', 'تم الحل من العميل'];
 function pendingMeters(date) {
   // "In progress" group: meters whose shipments have no status yet, one row per meter, minus the ones already given a manual result.
@@ -623,7 +627,7 @@ async function handleCore(req, res) {
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
-      if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
+      if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', perms: String(user.perms || '').split(',').filter(Boolean), email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
       if (p === '/api/me/photo' && method === 'POST') {
         const b = await readBody(req, 400_000); const d = String(b.data || '');
         if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(d) || d.length > 150_000) return json(res, 400, { error: 'الصورة لازم تكون JPG/PNG/WebP وأقل من 100 كيلو' });
@@ -654,7 +658,7 @@ async function handleCore(req, res) {
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
-      if (p === '/api/proj-reasons' && method === 'GET') { const o = {}; for (const k of Object.keys(ELEC_REASONS)) o[k] = reasonsFor(k); return json(res, 200, { reasons: o }); }
+      if (p === '/api/proj-reasons' && method === 'GET') { const o = {}; for (const k of [...Object.keys(ELEC_REASONS), 'water']) o[k] = reasonsFor(k); return json(res, 200, { reasons: o }); }
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state
         const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ships = d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : [];
@@ -788,7 +792,7 @@ async function handleCore(req, res) {
         const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); const d = latestShipDate(); const state = String(b.state || ''); const note = String(b.note || '').trim();
         if (!serial || !d) return json(res, 400, { error: 'رقم العداد مطلوب' });
         if (!['field', 'success'].includes(state)) return json(res, 400, { error: 'اختار الحالة: تم الحل أو لم يُحل' });
-        if (!(state === 'success' ? FIXED_REASONS : FIELD_REASONS).includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' });
+        if (!(state === 'success' ? waterReasons().solved : waterReasons().field).includes(note)) return json(res, 400, { error: 'اختار نوع المشكلة' });
         const ships = db.prepare("SELECT s.id, t.state ost, t.closed, t.resolved_at FROM shipments s LEFT JOIN shipment_status t ON t.date=s.date AND t.id=s.id WHERE s.date=? AND s.serial=?").all(d, serial);
         if (!ships.length) return json(res, 404, { error: 'العداد ده مش في تقرير النهارده' });
         const locked = (x) => x.closed || (x.ost === 'success' && x.resolved_at && x.resolved_at < cairoDay());
@@ -853,7 +857,7 @@ async function handleCore(req, res) {
         const meters = [...mm.values()].map((e) => ({ serial: e.serial, unit: e.unit, shipments: e.shipments, amount: e.amount, group: man.has(e.serial) ? (man.get(e.serial) ? 'success' : 'field') : e.problem ? 'field' : 'progress' }));
         return json(res, 200, { date: d, building: b, meters, shipments: rows.length, amount: rows.reduce((a, x) => a + (Number(x.amount) || 0), 0), rows: rows.map((x) => ({ id: x.id || '', serial: x.serial || '', unit: x.unit || '', amount: x.amount, problem: na(x) ? '' : canonProblem(x.problem), sdate: x.sdate || '' })) });
       }
-      if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT r, SUM(c) c FROM (SELECT reason r, COUNT(*) c FROM visits WHERE manual=0 AND reason IS NOT NULL AND reason<>'' GROUP BY reason UNION ALL SELECT note r, COUNT(*) c FROM shipment_status WHERE note IS NOT NULL AND note<>'' GROUP BY note) GROUP BY r ORDER BY c DESC").all().map((x) => x.r); return json(res, 200, { reasons: FIXED_REASONS, legacy: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
+      if (p === '/api/reasons' && method === 'GET') { const used = db.prepare("SELECT r, SUM(c) c FROM (SELECT reason r, COUNT(*) c FROM visits WHERE manual=0 AND reason IS NOT NULL AND reason<>'' GROUP BY reason UNION ALL SELECT note r, COUNT(*) c FROM shipment_status WHERE note IS NOT NULL AND note<>'' GROUP BY note) GROUP BY r ORDER BY c DESC").all().map((x) => x.r); return json(res, 200, { reasons: waterReasons().solved, field: waterReasons().field, all: reasonsFor('water'), legacy: [...new Set([...used, ...DEFAULT_REASONS])].slice(0, 30) }); }
       if (p === '/api/visit-set' && method === 'POST') {
         const b = await readBody(req); const serial = normDigits(String(b.serial || '')).trim(); if (!serial) return json(res, 400, { error: 'رقم العداد مطلوب' });
         const resolved = b.resolved === true || b.resolved === 'resolved'; if (resolved && !String(b.reason || '').trim()) return json(res, 400, { error: 'اختار سبب الحل' });
@@ -903,18 +907,19 @@ async function handleCore(req, res) {
         return json(res, 200, { date: d, problem: pr, count: rows.length, meters: new Set(rows.map((r) => r.serial).filter(Boolean)).size, available: total > 0, rows });
       }
       // ----- admin only below -----
-      if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+      if (user.role !== 'admin' && !(p.startsWith('/api/db/') && hasPerm(user, 'db'))) return json(res, 403, { error: 'admin only' });
       if (p === '/api/proj-reason-add' && method === 'POST') {
         const b = await readBody(req); const pk = String(b.project || ''), kind = String(b.kind || ''), label = String(b.label || '').trim().slice(0, 80);
-        if (!ELEC_REASONS[pk] || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' }); if (/[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' });
+        if ((!ELEC_REASONS[pk] && pk !== 'water') || !['problem', 'solved'].includes(kind) || !label) return json(res, 400, { error: 'اكتب السبب' }); if (pk !== 'water' && /[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' });
         const ex = db.prepare('SELECT id, active FROM proj_reasons WHERE project=? AND kind=? AND label=?').get(pk, kind, label);
         if (ex) { if (ex.active) return json(res, 409, { error: 'السبب ده موجود' }); db.prepare('UPDATE proj_reasons SET active=1 WHERE id=?').run(ex.id); } else db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM proj_reasons WHERE project=? AND kind=?))').run(pk, kind, label, pk, kind);
         audit(user.email, 'reason-add', 'proj-reason', pk + ':' + kind, null, { label }); return json(res, 200, { ok: true });
       }
       if (p === '/api/proj-reason-rename' && method === 'POST') {
         const b = await readBody(req); const id = Number(b.id), label = String(b.label || '').trim().slice(0, 80); const r = db.prepare('SELECT * FROM proj_reasons WHERE id=?').get(id);
-        if (!r || !label) return json(res, 400, { error: 'اكتب الاسم الجديد' }); if (/[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' }); if (db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=? AND id<>?').get(r.project, r.kind, label, id)) return json(res, 409, { error: 'الاسم ده موجود' });
+        if (!r || !label) return json(res, 400, { error: 'اكتب الاسم الجديد' }); if (r.project !== 'water' && /[\u0600-\u06FF]/.test(label)) return json(res, 400, { error: 'اكتب اسم السبب بالإنجليزي' }); if (db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=? AND id<>?').get(r.project, r.kind, label, id)) return json(res, 409, { error: 'الاسم ده موجود' });
         db.prepare('UPDATE proj_reasons SET label=? WHERE id=?').run(label, id);
+        if (r.project === 'water') db.prepare('UPDATE shipment_status SET note=? WHERE note=? AND state=?').run(label, r.label, r.kind === 'solved' ? 'success' : 'field'); else
         db.prepare(r.kind === 'problem' ? 'UPDATE proj_problems SET reason=? WHERE project=? AND reason=?' : 'UPDATE proj_problems SET solved_reason=? WHERE project=? AND solved_reason=?').run(label, r.project, r.label);
         audit(user.email, 'reason-rename', 'proj-reason', r.project + ':' + r.kind, { label: r.label }, { label }); return json(res, 200, { ok: true });
       }
@@ -942,7 +947,7 @@ async function handleCore(req, res) {
         const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
         return json(res, 200, { key });
       }
-      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo,lang FROM users ORDER BY id').all() });
+      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo,lang,perms FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
         const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();
         if (nm.length < 2 || pw.length < 8) return json(res, 400, { error: 'الاسم (حرفين على الأقل) وباسورد 8 حروف على الأقل' });
@@ -966,6 +971,7 @@ async function handleCore(req, res) {
           db.prepare('UPDATE users SET name=? WHERE id=?').run(nm, id);
         }
         if (b.lang !== undefined) { if (!['ar', 'en'].includes(b.lang)) return json(res, 400, { error: 'لغة غلط' }); db.prepare('UPDATE users SET lang=? WHERE id=?').run(b.lang, id); }
+        if (b.perms !== undefined) { const ok = ['db']; const v = (Array.isArray(b.perms) ? b.perms : []).filter((x) => ok.includes(x)); db.prepare('UPDATE users SET perms=? WHERE id=?').run(v.join(','), id); }
         if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); }
         return json(res, 200, { ok: true });
       }
