@@ -36,6 +36,7 @@ try { db.exec('ALTER TABLE visits ADD COLUMN manual INTEGER NOT NULL DEFAULT 0')
 try { db.exec('ALTER TABLE visits ADD COLUMN prev TEXT'); } catch {}
 try { db.exec('ALTER TABLE visits ADD COLUMN by_user TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0'); } catch {}
+db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
 const checkPass = (pw, stored) => { const [s, h] = stored.split(':'); const x = crypto.scryptSync(pw, Buffer.from(s, 'hex'), 64); return crypto.timingSafeEqual(x, Buffer.from(h, 'hex')); };
@@ -135,6 +136,25 @@ function saveReport(r) {
 
 // ---------- per-shipment details (seed/details/YYYY-MM-DD.json: {date, rows:[{id,amount,serial,unit,problem}]}) ----------
 const canonProblem = (p) => { const k = String(p ?? '').trim(); return (TYPE_MERGE[k] && TYPE_MERGE[k].key) || k; };
+
+// Report numbers from the shipment rows (same shape the daily report file had). Used when a pull sends report:true.
+const NA_KEY = 'N-A';
+const REPORT_LABELS = { 'شاشه العداد لاتعمل': 'شاشة العداد لا تعمل', 'timed out': 'انتهت مهلة الاتصال بالعداد', 'N-A': 'بدون حالة (غير موجود في شيت المشاكل)', 'لا يوجد عداد': 'لا يوجد عداد في الوحدة', 'مشاكل سلك': 'مشاكل في الكابل / السلك', 'كابل': 'مشكلة في الكابل', '[Errno 104] Connection reset by peer': 'العداد قطع الاتصال', 'DLMS Add Charge operation failed': 'فشلت عملية الشحن (DLMS)', 'modem off': 'الموديم مطفأ', 'battery off': 'البطارية مطفأة', 'مشكله في السلك': 'مشكلة في السلك', 'مفكوك': 'العداد مفكوك' };
+function buildReport(rows, date) {
+  const ship = new Map(), met = new Map(), bld = new Map(), hours = new Array(24).fill(0), hprob = new Array(24).fill(0), allm = new Set(); let amt = 0, amtp = 0;
+  for (const r of rows) {
+    let p = canonProblem(r.problem); if (!p || p === 'بدون حالة') p = NA_KEY; const key = r.serial ? String(r.serial) : 'u:' + (r.unit || '');
+    ship.set(p, (ship.get(p) || 0) + 1); if (!met.has(p)) met.set(p, new Set()); met.get(p).add(key); allm.add(key);
+    const u = String(r.unit || ''); const parts = u.split('-'); const b = parts.length >= 3 ? parts[1] : 'غير معروف'; const e = bld.get(b) || [0, new Set(), 0]; e[0]++; e[1].add(key);
+    const h = r.date && /^\d{4}-\d{2}-\d{2}[ T]\d{2}/.test(String(r.date)) ? Number(String(r.date).slice(11, 13)) : 0; hours[h]++;
+    const isp = p !== NA_KEY; if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
+  const tot = rows.length, na = ship.get(NA_KEY) || 0;
+  const order = [...ship.keys()].filter((k) => k !== NA_KEY).sort((a, b) => ship.get(b) - ship.get(a));
+  const types = order.map((k) => ({ key: k, raw: k, label: REPORT_LABELS[k] || k, meters: met.get(k).size, shipments: ship.get(k) }));
+  if (na) types.push({ key: NA_KEY, raw: NA_KEY, label: REPORT_LABELS['N-A'], meters: met.get(NA_KEY).size, shipments: na });
+  const top = [...bld.entries()].sort((a, b) => b[1][2] - a[1][2]).slice(0, 10);
+  return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na, problemMeters: allm.size - (met.get(NA_KEY) ? met.get(NA_KEY).size : 0), naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
+}
 function importDetails(date, rows) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Array.isArray(rows)) throw new Error('invalid details');
   const del = db.prepare('DELETE FROM shipments WHERE date=?'), ins = db.prepare('INSERT INTO shipments(date,id,amount,serial,unit,problem,sdate) VALUES(?,?,?,?,?,?,?)');
@@ -350,7 +370,13 @@ async function handle(req, res) {
         const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? null : body.rows; const date = String(body.date || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Array.isArray(rows) || rows.length > 60000) return json(res, 400, { error: 'need date (YYYY-MM-DD) and rows[]' });
         if (date < cutoff()) return json(res, 400, { error: 'date is past the retention window' });
-        importDetails(date, rows); return json(res, 200, { ok: true, date, rows: rows.length });
+        const before = new Set(db.prepare('SELECT id FROM shipments WHERE date=?').all(date).map((x) => x.id)); const prevAny = new Set(db.prepare('SELECT DISTINCT id FROM shipments').all().map((x) => x.id));
+        importDetails(date, rows); let reportBuilt = false;
+        if (body.report === true) { saveReport(buildReport(db.prepare('SELECT id, amount, serial, unit, problem, sdate date FROM shipments WHERE date=?').all(date), date)); reportBuilt = true; }
+        const ids = new Set(rows.map((r) => r.id == null ? null : String(r.id))); const added = [...ids].filter((x) => x && !prevAny.has(x)).length, removed = [...before].filter((x) => !ids.has(x)).length;
+        const mt = db.prepare('SELECT COUNT(DISTINCT serial) c FROM shipments WHERE date=? AND serial IS NOT NULL').get(date).c;
+        db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(date, rows.length, mt, added, removed, String(body.source || 'api').slice(0, 40), 'ok', String(body.note || '').slice(0, 200)); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
+        return json(res, 200, { ok: true, date, rows: rows.length, report: reportBuilt, added, removed });
       }
       if (p === '/api/ingest-visits' && method === 'POST') {
         const ip = req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress; if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
@@ -413,6 +439,7 @@ async function handle(req, res) {
         const trend = { dates, series: top.map((e) => ({ key: e.key, label: e.label, values: reports.map((r) => { const t = (r.types || []).find((x) => (x.raw || x.key) === e.key); return t ? t.shipments || 0 : 0; }) })) };
         return json(res, 200, { date, dates, charts, types: rep ? rep.types : [], trend });
       }
+      if (p === '/api/pulls' && method === 'GET') { const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ORDER BY id DESC LIMIT 24').all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
       if (p === '/api/meters' && method === 'GET') {
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];

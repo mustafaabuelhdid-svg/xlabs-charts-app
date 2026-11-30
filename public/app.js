@@ -274,6 +274,14 @@ function pieTable(rows, total) {
   }
   return h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, th.map((x, i) => h('th', { class: counts && i === 0 ? 'hide-sm' : '' }, x)))), tb));
 }
+
+async function pullBar() {
+  const r = await api('/api/pulls').catch(() => null); if (!r) return null;
+  const last = r.last; const head = last ? ['آخر سحب: ', h('b', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) · ', fmt(last.rows), ' شحنة · ', fmt(last.meters), ' عداد', last.added ? ' · +' + fmt(last.added) + ' جديدة' : '', last.removed ? ' · -' + fmt(last.removed) + ' اختفت' : ''] : ['لسه مفيش سحب مسجّل'];
+  const rows = r.list.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date), h('td', {}, fmt(x.rows)), h('td', {}, fmt(x.meters)), h('td', {}, x.added ? '+' + fmt(x.added) : '0'), h('td', {}, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, x.status === 'ok' ? 'تم' : x.status)));
+  return h('details', { class: 'pullbar' }, h('summary', {}, ...head),
+    r.list.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['وقت السحب', 'تاريخ التقرير', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : null);
+}
 function summaryCard(t) {
   // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
@@ -494,6 +502,7 @@ async function viewDash() {
     h('h1', {}, 'تحليل مشاكل العدادات والشحنات'),
     h('div', { class: 'sub' }, 'تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)));
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
+  const pb = await pullBar();
   const stc = await api('/api/status-counter?date=' + encodeURIComponent(d.date)).catch(() => null);
   const body = d.charts.length
     ? h('div', { class: 'grid' }, (() => { const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); const cc = counterCard(stc); if (cc) cards.splice(sc ? 5 : 4, 0, cc); return cards; })())
@@ -503,7 +512,7 @@ async function viewDash() {
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Field Water'], ['pending', PENDING_NAME], ['completed', 'Success Water']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
+  return [hero, toolbar, pb, sw, body, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null];
 }
 
 
