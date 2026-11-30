@@ -285,6 +285,16 @@ async function pullBar() {
   return h('details', { class: 'pullbar' }, h('summary', {}, ...head),
     r.list.length ? h('div', { class: 'tablewrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['وقت السحب', 'تاريخ التقرير', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : null);
 }
+function compactSummary(meta, k) {
+  // One compact summary (replaces the 4 KPI cards + the summary table): same numbers, same download links, same day-over-day comparison.
+  if (!meta || meta.naMeters == null || !k || k.length < 4) return null;
+  const cell = (v, sc, unit, kc) => h('td', { class: 'num' }, h('div', { class: 'sm-cell' }, dlNum(fmt(v), sc, unit), kc ? deltaEl(kc) : null));
+  const row = (label, sc, m, mk, s, sk, cls) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, dlNum(label, sc, 'all', '', 'rowlbl')), cell(m, sc, 'meters', mk), cell(s, sc, 'shipments', sk));
+  return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
+    h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini sumcmp' },
+      h('thead', {}, h('tr', {}, ['', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, row('إجمالي العدادات', 'total', meta.meters, k[1], meta.shipments, k[0], 'total'), row('العدادات التي بها مشاكل', 'problem', meta.problemMeters, k[2], meta.problemShipments, k[3]), row('جاري العمل عليها', 'progress', meta.naMeters, null, meta.naShipments, null))))));
+}
 function summaryCard(t) {
   // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
@@ -522,20 +532,25 @@ async function viewDash() {
   const toolbar = h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), prevB, sel, nextB);
   const pb = await pullBar();
   const stc = await api('/api/status-counter?date=' + encodeURIComponent(d.date)).catch(() => null);
-  const cardsAll = d.charts.map((c, i) => chartCard(c, i)); const scard = summaryCard((d.charts.find((c) => c.meta) || {}).meta); const ccard = counterCard(stc);
-  const noFailed = !!(stc && stc.groups && stc.groups.field && stc.groups.field.meters === 0);
+  const cardsAll = d.charts.map((c, i) => chartCard(c, i)); const ccard = counterCard(stc);
   const pieIdx = d.charts.findIndex((c) => c.config && c.config.type === 'pie');
-  const failedPart = pieIdx < 0 ? null : noFailed ? h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, 'مفيش عدادات Failed.'))) : cardsAll[pieIdx];
+  // Failed tab: the problem-type pie shows only the Failed problem types (the "no status" / In Progress slice belongs to the In Progress tab).
+  let failedPart = null;
+  if (pieIdx >= 0) { const pc = d.charts[pieIdx]; const keep = (r) => r.raw !== 'N-A'; const rows = (pc.rows || []).filter(keep); const idx = (pc.raws || []).map((r, i) => (r !== 'N-A' ? i : -1)).filter((i) => i >= 0);
+    failedPart = rows.length ? chartCard(Object.assign({}, pc, { rows, labels: idx.map((i) => pc.labels[i]), values: idx.map((i) => pc.values[i]), raws: idx.map((i) => pc.raws[i]), pairs: idx.map((i) => (pc.pairs || [])[i]) }), pieIdx) : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, 'مفيش عدادات Failed.'))); }
   const restCards = cardsAll.filter((_, i) => i >= 4 && i !== pieIdx);
-  const kpiGrid = d.charts.length ? h('div', { class: 'grid' }, ...cardsAll.slice(0, 4)) : h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'مفيش شارتس لسه.')));
-  const analysis = d.charts.length ? h('div', { class: 'grid' }, h('h2', { class: 'sec-title', style: 'grid-column:1/-1;margin:var(--s-4) 0 0' }, 'التحليل'), ...[scard, ...restCards].filter(Boolean), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null) : null;
+  const sumCard = d.charts.length ? compactSummary((d.charts.find((c) => c.meta) || {}).meta, d.charts.slice(0, 4)) : null;
+  const analysis = d.charts.length ? h('div', { class: 'grid' }, h('h2', { class: 'sec-title', style: 'grid-column:1/-1;margin:var(--s-4) 0 0' }, 'التحليل'), ...restCards, d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null) : null;
   const statusRow = ccard ? h('div', { class: 'grid' }, ccard) : null;
   const dv = state.dview || 'problems';
   const vis = dv === 'completed' ? await api('/api/visits' + (state.sday ? '?day=' + encodeURIComponent(state.sday) : '')).catch(() => null) : null;
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['problems', 'Failed'], ['pending', 'In Progress'], ['completed', 'Success']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = true; render(); } }, l)));
   if (dv === 'completed') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'الشحنات المكتملة'; } if (dv === 'completed') return [hero, toolbar, sw, h('div', { class: 'grid' }, daysCard(vis), completedCard(vis), completedPie(vis), manualCard(vis))];
   if (dv === 'pending') { const h1 = hero.querySelector('h1'); if (h1) h1.textContent = 'عدادات جاري العمل عليها'; return [hero, toolbar, sw, await pendingView()]; }
-  return [hero, toolbar, pb, sw, statusRow, meterSearch('water'), kpiGrid, failedPart ? h('div', { class: 'grid' }, failedPart) : null, analysis, await waterReasonAdmin()];
+  const sin = h('input', { placeholder: 'ابحث برقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم العداد' });
+  const found = meterSearch('water', sin); sin.addEventListener('keydown', (e) => { if (e.key === 'Enter') found.go(); });
+  const head = h('div', { class: 'card w-full wl-head' }, h('div', { class: 'cardbody' }, h('div', { class: 'wl-row' }, toolbar, pb, h('div', { class: 'wl-find' }, sin, h('button', { class: 'btn primary', onclick: () => found.go() }, 'بحث')))));
+  return [hero, head, sw, found, statusRow, sumCard ? h('div', { class: 'grid' }, sumCard) : null, failedPart ? h('div', { class: 'grid' }, failedPart) : null, analysis, await waterReasonAdmin()];
 }
 
 

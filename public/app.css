@@ -568,3 +568,9 @@ img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px
   .ship-stack tbody td[data-l]::before{content:attr(data-l);font-size:12px;color:var(--c-ink-muted);flex:none}
   .ship-stack select{min-width:0;flex:1;max-width:none!important}
 }
+
+.wl-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.wl-row .toolbar{margin:0}.wl-row .pullbar{flex:1 1 260px;margin:0}
+.wl-find{display:flex;gap:8px;flex:1 1 260px;min-width:0}.wl-find input{flex:1;min-width:0}
+.sm-cell{display:flex;flex-direction:row;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}.sm-cell .delta{margin:0}
+@media (max-width:640px){.wl-row{flex-direction:column;align-items:stretch}.wl-row .toolbar,.wl-find,.wl-row .pullbar{flex:none}}
