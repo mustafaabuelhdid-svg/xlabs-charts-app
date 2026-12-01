@@ -113,6 +113,30 @@ function autoSolveElec(proj, day, noReason) {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); console.error('autoSolveElec failed', e.message); }
 }
+// Meter reference sheet for an electricity project (serial -> problem, e.g. "Modem Expired").
+// Those meters are Failed with the sheet's problem even when the ERP pull shows their shipments fine.
+db.exec("CREATE TABLE IF NOT EXISTS proj_meter_ref(project TEXT NOT NULL, serial TEXT NOT NULL, unit TEXT, problem TEXT NOT NULL, source TEXT, added TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial))");
+// Applies the reference sheet to the project's latest pull. Only meters that are in that pull get a problem row.
+// A record a person made (any by_user other than erp-puller / ref-sheet) always wins and is never overwritten.
+function applyMeterRef(proj) {
+  const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(proj) || {}).d;
+  const total = db.prepare('SELECT COUNT(*) c FROM proj_meter_ref WHERE project=?').get(proj).c;
+  if (!d) return { day: null, added: 0, kept: 0, not_in_pull: total };
+  const inPull = new Set(db.prepare("SELECT DISTINCT serial FROM proj_rows WHERE project=? AND day=? AND serial<>''").all(proj, d).map((x) => x.serial));
+  const getP = db.prepare('SELECT reason, resolved, by_user FROM proj_problems WHERE project=? AND serial=?');
+  const insP = db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,0,'ref-sheet',CURRENT_TIMESTAMP,NULL,NULL) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, resolved=0, by_user='ref-sheet', updated=CURRENT_TIMESTAMP, solved_reason=NULL, solved_at=NULL");
+  let added = 0, kept = 0, notInPull = 0;
+  for (const r of db.prepare('SELECT serial, problem FROM proj_meter_ref WHERE project=?').all(proj)) {
+    if (!inPull.has(r.serial)) { notInPull++; continue; }
+    const cur = getP.get(proj, r.serial) || null;
+    if (cur && cur.by_user && cur.by_user !== 'erp-puller' && cur.by_user !== 'ref-sheet') { kept++; continue; }
+    if (cur && cur.resolved === 0 && cur.reason === r.problem) continue;
+    insP.run(proj, r.serial, r.problem);
+    audit('ref-sheet', 'meter-ref-problem', 'proj-meter', proj + ':' + r.serial, cur ? { reason: cur.reason, resolved: cur.resolved, by: cur.by_user } : { state: 'none' }, { reason: r.problem, resolved: 0, by: 'ref-sheet' });
+    added++;
+  }
+  return { day: d, added, kept, not_in_pull: notInPull };
+}
 // Technician reasons for the electricity projects. EDIT HERE: per project, `problem` = not solved, `solved` = solved (تم الحل).
 const ELEC_REASONS = {
   station: { problem: ['مشكلة مودم', 'الشريحة مش مطابقة للسيستم'], solved: ['تم حل مشكلة الشريحة', 'عمل ريست/إعادة تشغيل للمودم', 'تركيب مودم آخر لتسجيل الشحنة'] },
@@ -694,9 +718,9 @@ async function handleCore(req, res) {
               ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0); }
             db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
           db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
-          const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); autoSolveElec(proj, day, !Array.isArray(body) && body.disappeared_no_reason === true); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
-          db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [sv.solved && 'solved=' + sv.solved, sv.reopened && 'reopened=' + sv.reopened, noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc].filter(Boolean).join(' '));
-          return json(res, 200, { ok: true, project: proj, solved: sv.solved, reopened: sv.reopened, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer });
+          const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); autoSolveElec(proj, day, !Array.isArray(body) && body.disappeared_no_reason === true); const refr = applyMeterRef(proj); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);
+          db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, tt.totals[1], added, removed, psrc, 'ok', [sv.solved && 'solved=' + sv.solved, sv.reopened && 'reopened=' + sv.reopened, noSer && 'no_serial=' + noSer, canc && 'cancelled=' + canc, refr.added && 'ref_problems=' + refr.added].filter(Boolean).join(' '));
+          return json(res, 200, { ok: true, project: proj, solved: sv.solved, reopened: sv.reopened, date: day, rows: rows.length, meters: tt.totals[1], problem_meters: tt.totals[2], problem_shipments: tt.totals[3], added, removed, cancelled: canc, no_serial: noSer, ref_problems: refr.added, ref_kept_manual: refr.kept, ref_not_in_pull: refr.not_in_pull });
         }
         const sidOf = new Map(db.prepare("SELECT id, MAX(serial) serial FROM shipments WHERE serial IS NOT NULL AND serial<>'' GROUP BY id").all().map((x) => [x.id, x.serial]));
         const pm = new Map(db.prepare('SELECT serial, problem FROM problem_map').all().map((x) => [x.serial, x.problem]));
@@ -726,6 +750,31 @@ async function handleCore(req, res) {
         const note = [svw.solved && 'solved=' + svw.solved, svw.reopened && 'reopened=' + svw.reopened, rchg && 'changes=' + rchg, fromCache && 'serial_from_id=' + fromCache, noSerial && 'no_serial=' + noSerial, cancelled && 'cancelled=' + cancelled, badDate && 'bad_date=' + badDate].filter(Boolean).join(' ');
         db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(day, rows.length, mt, added, removed, 'erp-puller', 'ok', note); db.prepare('DELETE FROM pulls WHERE id NOT IN (SELECT id FROM pulls ORDER BY id DESC LIMIT 200)').run();
         return json(res, 200, { ok: true, date: day, rows: rows.length, meters: mt, added, removed, solved: svw.solved, reopened: svw.reopened, cancelled, no_serial: noSerial });
+      }
+      // meter reference sheet for an electricity project: rows of {serial, problem, unit?}. Bearer <ingest key>.
+      // mode:"replace" replaces that project's whole sheet. The problem names are added to the project's reason list if missing.
+      if (p === '/api/ingest-meter-ref' && method === 'POST') {
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const body = await readBody(req, 4_000_000); const rows = Array.isArray(body) ? body : body.rows;
+        const proj = Array.isArray(body) ? '' : String(body.project || '').trim().toLowerCase();
+        if (!PROJ_KEYS.includes(proj)) return json(res, 400, { error: 'project must be one of ' + PROJ_KEYS.join('/') });
+        if (!Array.isArray(rows) || !rows.length || rows.length > 20000) return json(res, 400, { error: 'need rows[] (1..20000) of {serial, problem, unit?}' });
+        const seen = new Set(); const clean = [];
+        for (const r of rows) {
+          const a = Array.isArray(r); const sr = String((a ? r[0] : r.serial) ?? '').trim(), pr = String((a ? r[1] : r.problem) ?? '').trim(), un = String((a ? r[2] : r.unit) ?? '').trim();
+          if (!sr || !pr) return json(res, 400, { error: 'row without serial or problem' });
+          if (seen.has(sr)) return json(res, 400, { error: 'duplicate serial ' + sr });
+          seen.add(sr); clean.push([sr, un, pr]);
+        }
+        const src = String((Array.isArray(body) ? '' : body.source) || 'ref-sheet').slice(0, 60);
+        const ins = db.prepare('INSERT INTO proj_meter_ref(project,serial,unit,problem,source,added) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(project,serial) DO UPDATE SET unit=excluded.unit, problem=excluded.problem, source=excluded.source');
+        db.exec('BEGIN');
+        try { if (!Array.isArray(body) && body.mode === 'replace') db.prepare('DELETE FROM proj_meter_ref WHERE project=?').run(proj); for (const [sr, un, pr] of clean) ins.run(proj, sr, un, pr, src); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'failed' }); }
+        const reasonsAdded = [];
+        for (const pr of [...new Set(clean.map((r) => r[2]))]) if (!db.prepare('SELECT 1 FROM proj_reasons WHERE project=? AND kind=? AND label=?').get(proj, 'problem', pr)) { db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM proj_reasons WHERE project=? AND kind=?))').run(proj, 'problem', pr, proj, 'problem'); reasonsAdded.push(pr); audit('ref-sheet', 'reason-added', 'proj-reason', proj + ':' + pr, null, { kind: 'problem', label: pr }); }
+        const ap = applyMeterRef(proj);
+        return json(res, 200, { ok: true, project: proj, stored: db.prepare('SELECT COUNT(*) c FROM proj_meter_ref WHERE project=?').get(proj).c, day: ap.day, problems_set: ap.added, kept_manual: ap.kept, not_in_pull: ap.not_in_pull, reasons_added: reasonsAdded });
       }
       if (p === '/api/ingest-visits' && method === 'POST') {
         const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
