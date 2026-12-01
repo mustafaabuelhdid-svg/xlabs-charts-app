@@ -960,7 +960,7 @@ async function handleCore(req, res) {
         const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Failed', success: 'Success' }; let lines;
         if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Charges', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
         else { const by = new Map(ms.map((m) => [m.serial, m])); lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Status', 'Problem', 'Solved by', 'Time'], ...db.prepare('SELECT id, amount, serial, unit, tx FROM proj_rows WHERE project=? AND day=? ORDER BY serial, id').all(pr, L.day).filter((r) => by.has(r.serial || '')).map((r) => { const m = by.get(r.serial || ''); return [r.id, r.amount, r.serial, r.unit, GL[m.group], m.reason || '', m.solved_reason || '', r.tx || '']; })]; }
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + pr + '-' + scope + '-' + unit + '.csv"', 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + pr + '-' + scope + '-' + (unit === 'meters' ? 'meters' : 'charges') + '.csv"', 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
       if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
