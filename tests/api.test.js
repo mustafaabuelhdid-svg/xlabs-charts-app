@@ -161,3 +161,27 @@ test('water pie and cards use the same source: pie In Progress (N-A) meters == c
   assert.equal(tot[1], c.success.meters * 0 + c.progress.meters + c.field.meters + (tot[1] - c.progress.meters - c.field.meters), 'sanity');
   assert.ok(progressNA + withType >= 0 && tot.every((v) => v >= 0));
 });
+
+test('electric: charges without a serial are listed and counted by unit (lists match the summary)', async () => {
+  const rows = [...mk(3, (i) => '96000' + i, 'S'), ...mk(3, () => '', 'N').map((r, i) => ({ ...r, ID: 'T-NOSER-' + i, 'Customer Units': i < 2 ? 'Residential-GCB900-GCA001' : 'Residential-GCB900-GCA002' }))];
+  assert.equal((await ingest(pull(rows, 'taj'))).body.ok, true);
+  const proj = (await call('GET', '/api/projects')).body.projects.taj;
+  const c = (await call('GET', '/api/proj-status-counter?project=taj')).body.groups;
+  assert.equal(c.progress.meters + c.field.meters + c.success.meters, proj.totals[1], 'status counter meters = summary meters');
+  assert.equal(c.progress.shipments + c.field.shipments + c.success.shipments, proj.totals[0], 'status counter charges = summary charges');
+  const pe = (await call('GET', '/api/proj-pending?project=taj')).body;
+  assert.equal(pe.meters, c.progress.meters); assert.equal(pe.rows.filter((x) => !x.serial).length, 2, 'two serial-less units listed');
+  assert.equal(pe.rows.find((x) => !x.serial && x.unit.endsWith('GCA001')).ids.length, 2, 'its charges are attached');
+  const r = await fetch(B + '/api/proj-export?project=taj&scope=progress&unit=shipments', { headers: { Cookie: cookie } }); const t = await r.text();
+  assert.ok(t.includes('T-NOSER-0') && t.includes('T-NOSER-2'), 'charge export includes serial-less charges');
+});
+
+test('audit log records user create / rename / role / password / delete without any password value', async () => {
+  const mkU = await call('POST', '/api/users', { name: 'Audit Tester', password: 'Secret-pass-1', role: 'viewer' }); assert.equal(mkU.status, 200);
+  const id = (await call('GET', '/api/users')).body.users.find((u) => u.name === 'Audit Tester').id;
+  assert.equal((await call('PUT', '/api/users/' + id, { name: 'Audit Tester 2', role: 'admin', password: 'Another-pass-2' })).status, 200);
+  assert.equal((await call('DELETE', '/api/users/' + id)).status, 200);
+  const r = await fetch(B + '/api/db/export?table=history', { headers: { Cookie: cookie } }); const t = await r.text();
+  for (const a of ['user-create', 'user-rename', 'user-role', 'user-password-change', 'user-delete']) assert.ok(t.includes(a), a);
+  assert.ok(!t.includes('Secret-pass-1') && !t.includes('Another-pass-2'), 'no password in the audit log');
+});

@@ -426,7 +426,9 @@ const theme = {
   get: () => document.documentElement.dataset.theme || 'light',
   set(v) { const r = document.documentElement; r.classList.add('theming'); clearTimeout(theme._t); theme._t = setTimeout(() => r.classList.remove('theming'), 350); r.dataset.theme = v; document.querySelectorAll('.logo-img').forEach((i) => { i.src = logoSrc(); }); try { localStorage.setItem('xl-theme', v); } catch {} const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = v === 'dark' ? '#0b1d38' : '#092b59'; },
 };
-const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { if (!reduced) e.currentTarget.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); e.currentTarget.textContent = theme.get() === 'dark' ? '☀' : '☾'; } }, theme.get() === 'dark' ? '☀' : '☾');
+const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+  return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
+const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
 const state = { me: null, tab: 'dash', date: null, project: 'all' };
 
 async function boot() {
@@ -831,7 +833,7 @@ async function viewElecDash(pk, p) {
   if (dv === 'pending') {
     const pd = await api('/api/proj-pending?project=' + pk); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
     const pstc = await api('/api/proj-status-counter?project=' + pk).catch(() => null); const pcc = counterCard(pstc);
-    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' ، ') }, { h: 'تاريخ الشحنة', v: (x) => [...new Set((x.dates || []).map((d) => String(d).slice(0, 16)))].join(' ، '), num: true }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.')))];
+    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial || '—' }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' ، ') }, { h: 'تاريخ الشحنة', v: (x) => [...new Set((x.dates || []).map((d) => String(d).slice(0, 16)))].join(' ، '), num: true }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.')))];
   }
   if (dv === 'completed') {
     const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved); const by = {}; L.forEach((m) => { by[m.solved_reason || 'غير محدد'] = (by[m.solved_reason || 'غير محدد'] || 0) + 1; });
@@ -957,7 +959,7 @@ async function viewProjTab(kind, pk) {
     const sheet = (await problemSheetCard(pk)).card;
     return [h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد لسه لم يُحل')),
       sheet,
-      card('حسب السبب', Object.keys(by).length ? tb(['السبب', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, fmt(v))))) : h('p', { class: 'notice' }, 'مفيش عدادات بمشاكل متسجلة. بتتسجل من صفحة المشروع.')),
+      Object.keys(by).length ? card('حسب السبب', tb(['السبب', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, fmt(v)))))) : null,
       L.length ? card('العدادات', tb(['العداد', 'السبب', 'آخر تحديث', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : null]; }
   if (kind === 'visits') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved);
     return [h('div', { class: 'hero' }, h('h1', {}, 'زيارات الفنيين · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد اتحل')),
