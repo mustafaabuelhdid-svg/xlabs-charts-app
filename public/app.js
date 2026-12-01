@@ -388,7 +388,8 @@ function chartPie(c) {
   });
   const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${colOf(x, i)}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
-  const head = t && t.shipments ? h('a', { class: 'click', href: '/api/meters?format=csv', download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
+  const ek = elecPk(); // electric: download THIS project's problem sheet, not the water one (owner request 2026-12-01)
+  const head = t && t.shipments ? h('a', { class: 'click', href: ek ? '/api/problem-sheet?format=csv&project=' + ek : '/api/meters?format=csv', download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
   const left = h('div', { class: 'pieside' }, s, legend);
   return { head, body: h('div', { class: 'piegrid' }, right, left) };
