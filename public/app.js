@@ -111,7 +111,7 @@ function chartLine(c) {
   c.labels.forEach((l, i) => { if (i % step === 0) s.append(Object.assign(svg('text', { x: x(i), y: H - 8, 'text-anchor': 'middle' }), { textContent: l.length > 8 ? l.slice(5) : l })); });
   c.values.forEach((v, i) => {
     const dot = svg('circle', { cx: x(i), cy: y(v), r: 3.5, class: 'dot' });
-    dot.append(Object.assign(svg('title'), { textContent: `${c.labels[i]}: ${fmt(v)}` }));
+    dot.append(Object.assign(svg('title'), { textContent: `${window.xlLang.tr(c.labels[i])}: ${fmt(v)}` }));
     s.append(dot);
   });
   if (!reduced) { path.style.strokeDasharray = 2400; path.style.strokeDashoffset = 2400; raf(() => { path.style.transition = 'stroke-dashoffset 1.4s ease'; path.style.strokeDashoffset = 0; }); }
@@ -125,7 +125,7 @@ function chartDonut(c) {
   c.values.forEach((v, i) => {
     const len = v / total * C;
     const arc = svg('circle', { cx: 100, cy: 100, r: R, fill: 'none', stroke: PALETTE[i % PALETTE.length], 'stroke-width': 26, 'stroke-dasharray': `0 ${C}`, 'stroke-dashoffset': -off, style: 'transition:stroke-dasharray .9s ease' });
-    arc.append(Object.assign(svg('title'), { textContent: `${c.labels[i]}: ${fmt(v)}` }));
+    arc.append(Object.assign(svg('title'), { textContent: `${window.xlLang.tr(c.labels[i])}: ${fmt(v)}` }));
     g.append(arc);
     raf(() => setTimeout(() => arc.setAttribute('stroke-dasharray', `${len} ${C - len}`), i * 120));
     off += len;
@@ -367,7 +367,7 @@ function chartPie(c) {
       ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
       : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
     const p = svg('path', { d, fill: colOf(r, i), stroke: '#fff', 'stroke-width': '1.5', 'stroke-linejoin': 'round', style: `--k:${i};--dx:${(Math.cos((a0 + a1) / 2) * 22).toFixed(1)}px;--dy:${(Math.sin((a0 + a1) / 2) * 22).toFixed(1)}px` });
-    p.append(Object.assign(svg('title'), { textContent: `${r.label}: ${fmt(r.value)} (${pct(frac)})` }));
+    p.append(Object.assign(svg('title'), { textContent: `${window.xlLang.tr(r.label)}: ${fmt(r.value)} (${pct(frac)})` }));
     if (r.raw && r.raw !== 'N-A') { const dr = drill(r); p.setAttribute('class', 'click'); for (const [k, v] of Object.entries(dr)) if (k.startsWith('on')) p.addEventListener(k.slice(2), v); else if (k !== 'class') p.setAttribute(k, v); }
     g.append(p); slices.push(Object.assign({ frac, mid: (a0 + a1) / 2 }, r));
   });
@@ -377,7 +377,7 @@ function chartPie(c) {
   if (!reduced) { s.append(svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring', fill: 'none' }), svg('circle', { cx: CX, cy: CY, r: R, class: 'pie-ring r2', fill: 'none' })); }
   slices.forEach((x, i) => { x.i = i; }); slices.filter((x) => x.frac >= 0.2).forEach((x) => {
     const rr = R * .62, lx = CX + rr * Math.cos(x.mid), ly = CY + rr * Math.sin(x.mid);
-    const lines = twoLines(x.label, 15); const lite = x.i >= 6;
+    const lines = twoLines(window.xlLang.tr(x.label), 15); const lite = x.i >= 6;
     const t = svg('text', { x: lx, y: ly - lines.length * 7, 'text-anchor': 'middle', 'font-size': '12', 'font-weight': '700', style: `fill:${lite ? '#0a2c5c' : '#fff'}` });
     lines.forEach((ln, i) => t.append(Object.assign(svg('tspan', { x: lx, dy: i ? 15 : 0 }), { textContent: ln })));
     t.append(Object.assign(svg('tspan', { x: lx, dy: 16, style: `fill:${lite ? '#0a2c5c' : '#cfe0f3'}`, 'font-size': '11.5', 'font-weight': '600' }), { textContent: `${pct(x.frac)} (${fmt(x.value)})` }));

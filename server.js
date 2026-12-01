@@ -284,7 +284,7 @@ const csvCell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"
 // Exported CSVs: English headers, Arabic problem names (unified). No-status rows show as بدون حالة.
 const enProblem = (p) => { const k = String(p ?? '').trim(); return k === '' || k === 'N-A' ? 'بدون حالة' : k; };
 function reportCsv(r) {
-  const rows = [['Report', r.date], [], ['Totals'], ...Object.entries(r.totals || {}), [], ['Problem', 'Meters', 'Shipments'], ...(r.types || []).map((t) => [enProblem(t.raw || t.key), t.meters, t.shipments]), [], ['Building', 'Shipments', 'Meters', 'Shipments with problems'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['Hour', 'Shipments', 'Shipments with problems'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
+  const rows = [['Report', r.date], [], ['Totals'], ...Object.entries(r.totals || {}), [], ['Problem', 'Meters', 'Charges'], ...(r.types || []).map((t) => [enProblem(t.raw || t.key), t.meters, t.shipments]), [], ['Building', 'Charges', 'Meters', 'Charges with problems'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['Hour', 'Charges', 'Charges with problems'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
   return '\ufeff' + rows.map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 }
 function saveReport(r) {
@@ -958,7 +958,7 @@ async function handleCore(req, res) {
         const L = projMeterLists(pr); if (!L.day) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
         const want = (m) => scope === 'total' ? true : scope === 'problem' ? m.group === 'field' : scope === 'progress' ? m.group === 'progress' : scope === 'success' ? m.group === 'success' && (!reasonQ || m.solved_reason === reasonQ) : false;
         const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Failed', success: 'Success' }; let lines;
-        if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Shipments', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
+        if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Charges', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
         else { const by = new Map(ms.map((m) => [m.serial, m])); lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Status', 'Problem', 'Solved by', 'Time'], ...db.prepare('SELECT id, amount, serial, unit, tx FROM proj_rows WHERE project=? AND day=? ORDER BY serial, id').all(pr, L.day).filter((r) => by.has(r.serial || '')).map((r) => { const m = by.get(r.serial || ''); return [r.id, r.amount, r.serial, r.unit, GL[m.group], m.reason || '', m.solved_reason || '', r.tx || '']; })]; }
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + pr + '-' + scope + '-' + unit + '.csv"', 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
@@ -969,7 +969,7 @@ async function handleCore(req, res) {
       if (p === '/api/meters' && method === 'GET') {
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];
         if (url.searchParams.get('format') === 'csv') {
-          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Shipments'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments])];
+          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Charges'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments])];
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="problem-meters-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }
@@ -1065,7 +1065,7 @@ async function handleCore(req, res) {
           const ml = [...ms.values()].sort((a, b) => String(a.serial).localeCompare(String(b.serial))).map((e) => [e.serial, [...e.probs].join(' + '), st(e)]);
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + [['Meter Serial Number', 'Problem', 'Status'], ...ml].map((r2) => r2.map(csvCell).join(',')).join('\r\n')); }
-        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Shipments', 'Meter Amount', 'Meter Group', 'Shipment ID', 'Original Problem', 'Shipment Amount', 'Report Date', 'Shipment Status', 'Solved by', 'Other problem details', 'Solved on', 'Not solved type'];
+        const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Charges', 'Meter Amount', 'Meter Group', 'Charge ID', 'Original Problem', 'Charge Amount', 'Report Date', 'Charge Status', 'Solved by', 'Other problem details', 'Solved on', 'Not solved type'];
         const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
           return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '', t && t.state === 'field' ? t.note || '' : '']; });
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-shipments-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
@@ -1101,7 +1101,7 @@ async function handleCore(req, res) {
       if (p === '/api/visits' && method === 'GET') {
         const rows = visitsList();
         if (url.searchParams.get('format') === 'csv') {
-          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Shipments', 'Resolved', 'Visit date'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments, x.resolved === null ? '' : x.resolved ? 'resolved' : 'not resolved', x.visited])];
+          const lines = [['Meter Serial Number', 'Customer Units', 'Problem', 'Charges', 'Resolved', 'Visit date'], ...rows.map((x) => [x.serial, x.unit, x.problem, x.shipments, x.resolved === null ? '' : x.resolved ? 'resolved' : 'not resolved', x.visited])];
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="technician-visits.csv"', 'Cache-Control': 'no-store' });
           return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
         }

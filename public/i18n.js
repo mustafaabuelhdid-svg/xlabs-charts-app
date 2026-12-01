@@ -204,14 +204,15 @@
   const trAr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = AX[k]; if (v == null) for (const [re, f] of AP) { if (re.test(k)) { v = k.replace(re, f); break; } } if (v == null) { let w = k; for (const [re, f] of AW) w = w.replace(re, f); if (w !== k) v = w; } return v == null ? null : s.replace(k, v); };
   for (const k of Object.keys(D)) { const t = k.trim(); if (t !== k && !(t in D)) D[t] = D[k].trim(); }
   const AR = /[\u0600-\u06FF]/; const tr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
-  Object.assign(AX, { 'عداد حالة العدادات': 'إحصاء حالة العدادات' });
+  Object.assign(AX, { 'عداد حالة العدادات': 'إحصاء حالة العدادات', 'مشكلة مودم': 'مشكلة في المودم', 'مشكلة توصيلات': 'مشكلة في التوصيلات', 'الشريحة مش مطابقة للسيستم': 'الشريحة غير مطابقة للنظام' }); // display-only formal Arabic for the stored water reasons
   // "meter" -> "meter serial" everywhere (user request 42640711). English: Meter(s) -> Meter Serial(s). Arabic: العداد/العدادات -> رقم العداد/أرقام العدادات. Display only; stored data and CSV schema are untouched. Idempotent.
-  const mE = (t) => t.replace(/\b([Mm])eter (numbers?)\b/g, '$1eter serial $2').replace(/\b([Mm])eter(s?)\b(?!\s+serial)/g, (m, c, pl) => (c === 'M' ? 'Meter Serial' : 'meter serial') + (pl ? 's' : ''));
+  const mE = (t) => t.replace(/\b([Mm])eter (numbers?)\b/g, '$1eter serial $2').replace(/\b([Mm])eter(s?)\b(?!\s+(?:serial|screen|cable|in the unit))/g, (m, c, pl, off, str) => (!pl && /\b[Nn]o $/.test(str.slice(0, off))) ? m : (c === 'M' ? 'Meter Serial' : 'meter serial') + (pl ? 's' : '')).replace(/،/g, ',');
   const AB = '(?<![\\u0600-\\u06FF])'; const NA = '(?![\\u0600-\\u06FF])';
   const AMR = [[/للعدادات/g, 'لأرقام العدادات'], [/للعداد/g, 'لرقم العداد'], [/(?<!رقم |أرقام )العدادات/g, 'أرقام العدادات'], [/(?<!رقم |أرقام )العداد(?!ات)/g, 'رقم العداد'], [new RegExp('(?<!رقم |أرقام )' + AB + 'عدادات' + NA, 'g'), 'أرقام عدادات'], [new RegExp('(?<!رقم |أرقام )' + AB + 'عداد' + NA, 'g'), 'رقم عداد']];
-  const mA = (t) => { let w = t; for (const [re, f] of AMR) w = w.replace(re, f); return w; };
+  const KEEP = ['شاشة العداد', 'سلك العداد', 'لا يوجد عداد', 'عداد في الوحدة']; // stored water reasons that mean the physical meter, not its serial
+  const mA = (t) => { let w = t; const hold = []; for (const k of KEEP) w = w.split(k).join('\uE000' + (hold.push(k) - 1) + '\uE001'); for (const [re, f] of AMR) w = w.replace(re, f); return w.replace(/\uE000(\d+)\uE001/g, (m, i) => hold[+i]); };
   const trAr = (s) => { const r = trAr0(s); if (r == null) return AR.test(s) ? mA(s) : null; return mA(r); };
-  const tr = (s) => { const r = tr0(s); return r == null ? null : mE(r); };
+  const tr = (s) => { const r = tr0(s); if (r != null) return mE(r); return /،/.test(s) && !/[\u0621-\u064A\u066E-\u06D3]/.test(s) ? s.replace(/،/g, ',') : null; };
   const ATTR = ['placeholder', 'title', 'aria-label'];
   function pass(root) {
     const T = lang() === 'en' ? tr : trAr; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const nodes = []; for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
