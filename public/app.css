@@ -579,3 +579,6 @@ img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px
 html[lang="en"] :is(h1,h2,h3,h4,p,li,td,th,label,button,.sub,.meta,.notice,.sc-lbl,.sc-sub,.sc-types span,.rd-sub,.hint,.cardhead span){unicode-bidi:plaintext}
 
 @media (min-width:901px){html[dir="ltr"] .layout{flex-direction:row;justify-content:flex-start}}
+
+/* Total view: the two KPI cards sit dead center (owner request 2026-12-01) */
+@media (min-width:1001px){.grid.ctr2>.t-kpi.w-quarter:nth-child(1){grid-column:4/span 3}.grid.ctr2>.t-kpi.w-quarter:nth-child(2){grid-column:7/span 3}}

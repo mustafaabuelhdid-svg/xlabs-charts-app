@@ -873,7 +873,8 @@ async function viewProject() {
     const mk = (title, f, pm) => { const rs = rows.map((r) => ({ label: r[0], raw: '', value: f(r), meters: pm ? r[3] : r[2], shipments: pm ? r[4] : r[1] })); return { title, config: { type: 'pie', width: 'full' }, labels: rs.map((x) => x.label), values: rs.map((x) => x.value), rows: rs }; };
     pies = [chartCard(mk('توزيع الشحنات حسب المشروع', (r) => Number(r[1]) || 0), 4), chartCard(mk('العدادات اللي بها مشاكل حسب المشروع', (r) => Number(r[3]) || 0, true), 5)];
   }
-  return [hero, h('div', { class: 'grid' }, ...cards, ...pies), tbl, note, flow, (cur === 'all' || flow) ? null : meterSearch(cur)];
+  // Total view: the two top cards sit dead center (owner request 2026-12-01).
+  return [hero, h('div', { class: 'grid' + (cur === 'all' ? ' ctr2' : '') }, ...cards, ...pies), tbl, note, flow, (cur === 'all' || flow) ? null : meterSearch(cur)];
 }
 
 async function projFlow(pk) {
