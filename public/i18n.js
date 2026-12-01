@@ -204,6 +204,7 @@
   const trAr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = AX[k]; if (v == null) for (const [re, f] of AP) { if (re.test(k)) { v = k.replace(re, f); break; } } if (v == null) { let w = k; for (const [re, f] of AW) w = w.replace(re, f); if (w !== k) v = w; } return v == null ? null : s.replace(k, v); };
   for (const k of Object.keys(D)) { const t = k.trim(); if (t !== k && !(t in D)) D[t] = D[k].trim(); }
   const AR = /[\u0600-\u06FF]/; const tr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
+  Object.assign(AX, { 'عداد حالة العدادات': 'إحصاء حالة العدادات' });
   // "meter" -> "meter serial" everywhere (user request 42640711). English: Meter(s) -> Meter Serial(s). Arabic: العداد/العدادات -> رقم العداد/أرقام العدادات. Display only; stored data and CSV schema are untouched. Idempotent.
   const mE = (t) => t.replace(/\b([Mm])eter (numbers?)\b/g, '$1eter serial $2').replace(/\b([Mm])eter(s?)\b(?!\s+serial)/g, (m, c, pl) => (c === 'M' ? 'Meter Serial' : 'meter serial') + (pl ? 's' : ''));
   const AB = '(?<![\\u0600-\\u06FF])'; const NA = '(?![\\u0600-\\u06FF])';
