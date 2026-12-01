@@ -288,7 +288,8 @@ async function pullBar() {
 function compactSummary(meta, k) {
   // One compact summary (replaces the 4 KPI cards + the summary table): same numbers, same download links, same day-over-day comparison.
   if (!meta || meta.naMeters == null || !k || k.length < 4) return null;
-  const cell = (v, sc, unit, kc) => h('td', { class: 'num' }, h('div', { class: 'sm-cell' }, dlNum(fmt(v), sc, unit), kc ? deltaEl(kc) : null));
+  // Summary table shows plain numbers only, no % badge / "vs" comparison (owner request 2026-12-01); the 4 top cards keep theirs.
+  const cell = (v, sc, unit, kc) => h('td', { class: 'num' }, h('div', { class: 'sm-cell' }, dlNum(fmt(v), sc, unit)));
   const row = (label, sc, m, mk, s, sk, cls) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, dlNum(label, sc, 'all', '', 'rowlbl')), cell(m, sc, 'meters', mk), cell(s, sc, 'shipments', sk));
   return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
     h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini sumcmp' },
