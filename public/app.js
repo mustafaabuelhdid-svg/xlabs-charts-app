@@ -552,7 +552,9 @@ async function viewDash() {
   const sin = h('input', { placeholder: 'ابحث برقم العداد', inputmode: 'numeric', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم العداد' });
   const found = meterSearch('water', sin); sin.addEventListener('keydown', (e) => { if (e.key === 'Enter') found.go(); });
   const head = h('div', { class: 'card w-full wl-head' }, h('div', { class: 'cardbody' }, h('div', { class: 'wl-row' }, toolbar, pb, h('div', { class: 'wl-find' }, sin, h('button', { class: 'btn primary', onclick: () => found.go() }, 'بحث')))));
-  return [hero, head, sw, found, sumCard ? h('div', { class: 'grid' }, sumCard) : null, failedPart ? h('div', { class: 'grid' }, failedPart) : null, analysis, await waterReasonAdmin()];
+  // The 4 headline cards are back on Water (owner request 2026-12-01), same as the electricity projects, with the compact summary under them.
+  const top4 = cardsAll.slice(0, 4);
+  return [hero, head, sw, found, top4.length ? h('div', { class: 'grid' }, ...top4) : null, sumCard ? h('div', { class: 'grid' }, sumCard) : null, failedPart ? h('div', { class: 'grid' }, failedPart) : null, analysis, await waterReasonAdmin()];
 }
 
 
@@ -861,7 +863,8 @@ async function viewProject() {
   }
   const hero = h('div', { class: 'hero' }, h('h1', {}, cur === 'all' ? 'كل المشاريع' : p.name), h('div', { class: 'sub' }, cur === 'all' ? 'إجمالي المشاريع الخمسة' : (p.kind === 'electric' ? 'مشروع كهرباء' : 'مشروع مياه')));
   const KT = (cur !== 'all' && p && p.kind === 'electric') ? KPI_TITLES.map((t, i) => i === 2 ? 'عدادات المفروض نشتغل عليها (لم تُحل)' : i === 3 ? 'شحنات العدادات اللي نشتغل عليها' : t) : KPI_TITLES;
-  const cards = KT.map((t, i) => chartCard({ title: t, value: vals[i], config: { type: 'kpi', width: 'quarter' } }, i));
+  // Total view: only Total charges + Total meter serials stay on top (owner request 2026-12-01); the per-project table below keeps all four numbers.
+  const cards = KT.slice(0, 2).map((t, i) => chartCard({ title: t, value: vals[i], config: { type: 'kpi', width: 'quarter' } }, i));
   const note = cur === 'all' ? null : (dayNote ? h('p', { class: 'notice' }, 'آخر بيانات: ' + dayNote) : h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما تتضاف.'));
   const tbl = rows.length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب المشروع')), h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['المشروع', ...KPI_TITLES].map((x) => h('th', {}, x)))), h('tbody', {}, rows.map((r) => h('tr', {}, h('td', { class: 'mean' }, r[0]), ...r.slice(1).map((v) => h('td', { class: 'num' }, fmt(v)))))))))) : null;
   const flow = (cur !== 'all' && p && p.kind === 'electric') ? await projFlow(cur) : null;
