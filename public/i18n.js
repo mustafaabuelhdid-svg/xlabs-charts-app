@@ -201,14 +201,21 @@
     [/^من (\d+) دقيقة$/, 'منذ $1 دقيقة'], [/^من (\d+) ساعة$/, 'منذ $1 ساعة'], [/^من (\d+) يوم$/, 'منذ $1 يوم'], [/^مفيش عدادات (.+)\.$/, 'لا توجد عدادات $1.'],
   ];
   const AW = [[/الباسورد/g, 'كلمة المرور'], [/الإيميل/g, 'البريد الإلكتروني'], [/النهارده/g, 'اليوم'], [/مفيش/g, 'لا يوجد']];
-  const trAr = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = AX[k]; if (v == null) for (const [re, f] of AP) { if (re.test(k)) { v = k.replace(re, f); break; } } if (v == null) { let w = k; for (const [re, f] of AW) w = w.replace(re, f); if (w !== k) v = w; } return v == null ? null : s.replace(k, v); };
+  const trAr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = AX[k]; if (v == null) for (const [re, f] of AP) { if (re.test(k)) { v = k.replace(re, f); break; } } if (v == null) { let w = k; for (const [re, f] of AW) w = w.replace(re, f); if (w !== k) v = w; } return v == null ? null : s.replace(k, v); };
   for (const k of Object.keys(D)) { const t = k.trim(); if (t !== k && !(t in D)) D[t] = D[k].trim(); }
-  const AR = /[\u0600-\u06FF]/; const tr = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
+  const AR = /[\u0600-\u06FF]/; const tr0 = (s) => { const k = s.trim(); if (!AR.test(k)) return null; let v = D[k]; if (v == null) for (const [re, f] of P) { if (re.test(k)) { v = k.replace(re, f); break; } } return v == null ? null : s.replace(k, v); };
+  // "meter" -> "meter serial" everywhere (user request 42640711). English: Meter(s) -> Meter Serial(s). Arabic: العداد/العدادات -> رقم العداد/أرقام العدادات. Display only; stored data and CSV schema are untouched. Idempotent.
+  const mE = (t) => t.replace(/\b([Mm])eter (numbers?)\b/g, '$1eter serial $2').replace(/\b([Mm])eter(s?)\b(?!\s+serial)/g, (m, c, pl) => (c === 'M' ? 'Meter Serial' : 'meter serial') + (pl ? 's' : ''));
+  const AB = '(?<![\\u0600-\\u06FF])'; const NA = '(?![\\u0600-\\u06FF])';
+  const AMR = [[/للعدادات/g, 'لأرقام العدادات'], [/للعداد/g, 'لرقم العداد'], [/(?<!رقم |أرقام )العدادات/g, 'أرقام العدادات'], [/(?<!رقم |أرقام )العداد(?!ات)/g, 'رقم العداد'], [new RegExp('(?<!رقم |أرقام )' + AB + 'عدادات' + NA, 'g'), 'أرقام عدادات'], [new RegExp('(?<!رقم |أرقام )' + AB + 'عداد' + NA, 'g'), 'رقم عداد']];
+  const mA = (t) => { let w = t; for (const [re, f] of AMR) w = w.replace(re, f); return w; };
+  const trAr = (s) => { const r = trAr0(s); if (r == null) return AR.test(s) ? mA(s) : null; return mA(r); };
+  const tr = (s) => { const r = tr0(s); return r == null ? null : mE(r); };
   const ATTR = ['placeholder', 'title', 'aria-label'];
   function pass(root) {
     const T = lang() === 'en' ? tr : trAr; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const nodes = []; for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
     for (const n of nodes) { const v = AR.test(n.nodeValue) && T(n.nodeValue); if (v && v !== n.nodeValue) n.nodeValue = v; }
-    if (lang() === 'en') for (const n of nodes) { const t = n.nodeValue; if (t && /(^|[^\d,.])1 (charges|meters)\b/.test(t)) n.nodeValue = t.replace(/(^|[^\d,.])1 (charge|meter)s\b/g, '$11 $2'); }
+    if (lang() === 'en') for (const n of nodes) { const t = n.nodeValue; if (t && /(^|[^\d,.])1 (charges|meters|meter serials)\b/.test(t)) n.nodeValue = t.replace(/(^|[^\d,.])1 (charge|meter serial|meter)s\b/g, '$11 $2'); }
     for (const el of (root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label]') : [])) for (const a of ATTR) { const cur = el.getAttribute(a); if (cur && AR.test(cur)) { const v = (lang() === 'en' ? tr : trAr)(cur); if (v && v !== cur) el.setAttribute(a, v); } }
   }
   const lang = () => { try { return localStorage.getItem('xl-lang') === 'ar' ? 'ar' : 'en'; } catch { return 'en'; } };
