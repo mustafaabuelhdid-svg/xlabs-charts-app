@@ -574,3 +574,6 @@ img.avatar{object-fit:cover;background:#dde5f2}.avatar.sm{width:26px;height:26px
 .wl-find{display:flex;gap:8px;flex:1 1 260px;min-width:0}.wl-find input{flex:1;min-width:0}
 .sm-cell{display:flex;flex-direction:row;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap}.sm-cell .delta{margin:0}
 @media (max-width:640px){.wl-row{flex-direction:column;align-items:stretch}.wl-row .toolbar,.wl-find,.wl-row .pullbar{flex:none}}
+
+/* English text keeps correct word/punctuation order while the page layout stays fixed right-to-left (user rule, voice 37735077) */
+html[lang="en"] :is(h1,h2,h3,h4,p,li,td,th,label,button,.sub,.meta,.notice,.sc-lbl,.sc-sub,.sc-types span,.rd-sub,.hint,.cardhead span){unicode-bidi:plaintext}

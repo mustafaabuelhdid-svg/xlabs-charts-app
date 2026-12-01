@@ -100,12 +100,13 @@
     'لغة غلط': 'Invalid language.', 'مينفعش تشيل الأدمن من نفسك': 'You cannot remove your own admin role.', 'مينفعش تمسح نفسك': 'You cannot delete yourself.',
     'اكتب رقم المبنى': 'Enter the building number.', 'اكتب رقم العداد': 'Enter the meter number.', 'مفيش تعديل يدوي للعداد ده': 'No manual change for this meter.',
     'العداد ده مش في تقرير النهارده': "This meter is not in today's report.", 'فني ميداني': 'Field technician', 'مفيش بيانات': 'No data', 'بيدوّر...': 'Searching…', 'جاري الدخول…': 'Signing in…',
-    'عليها': '', 'شحنات اختفت من السحب (اتحلت)': 'Charges that disappeared from the pull (solved)', 'لم يتم الحل (محدد يدويًا)': 'Not solved (set manually)', 'لم يتم الحل': 'Not solved', 'تم الانتهاء': 'Done',
+    '(محدد يدويًا)': '(set manually)', 'عليها': '', 'شحنات اختفت من السحب (اتحلت)': 'Charges that disappeared from the pull (solved)', 'لم يتم الحل (محدد يدويًا)': 'Not solved (set manually)', 'لم يتم الحل': 'Not solved', 'تم الانتهاء': 'Done',
     'اتحفظت اللغة': 'Language saved', 'اتحفظت صورتك': 'Your photo was saved', 'بيتحمّل الملف': 'Downloading the file…',
   });
   const wd = (n) => (n === '1' ? '' : 's');
   P.push(
     [/^عرض (\S+) كمان \(باقي (\S+)\)$/, 'Show $1 more ($2 remaining)'],
+    [/^\(توقيت القاهرة\) · (\S+) شحنة · (\S+) عداد$/, (m, a, c) => `(Cairo time) · ${a} charge${a === '1' ? '' : 's'} · ${c} meter${c === '1' ? '' : 's'}`], [/^· \+(\S+) جديدة$/, '· +$1 new'], [/^· -(\S+) اختفت$/, '· -$1 disappeared'],
     [/^النهارده · (.+)$/, 'Today · $1'], [/^(عدادات المشاكل|زيارات الفنيين|السجل) · (.+)$/, (m, a, c) => ({ 'عدادات المشاكل': 'Problem meters', 'زيارات الفنيين': 'Technician visits', 'السجل': 'History' })[a] + ' · ' + c],
     [/^(تم الحل|لم يُحل|جاري العمل) · (.+)$/, (m, a, c) => ({ 'تم الحل': 'Solved', 'لم يُحل': 'Not solved', 'جاري العمل': 'In progress' })[a] + ' · ' + c],
     [/^(\S+) شحنة$/, (m, a) => `${a} charge${wd(a)}`], [/^(\S+) عداد$/, (m, a) => `${a} meter${wd(a)}`],
@@ -206,6 +207,7 @@
   function pass(root) {
     const T = lang() === 'en' ? tr : trAr; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const nodes = []; for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n);
     for (const n of nodes) { const v = AR.test(n.nodeValue) && T(n.nodeValue); if (v && v !== n.nodeValue) n.nodeValue = v; }
+    if (lang() === 'en') for (const n of nodes) { const t = n.nodeValue; if (t && /(^|[^\d,.])1 (charges|meters)\b/.test(t)) n.nodeValue = t.replace(/(^|[^\d,.])1 (charge|meter)s\b/g, '$11 $2'); }
     for (const el of (root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label]') : [])) for (const a of ATTR) { const cur = el.getAttribute(a); if (cur && AR.test(cur)) { const v = (lang() === 'en' ? tr : trAr)(cur); if (v && v !== cur) el.setAttribute(a, v); } }
   }
   const lang = () => { try { return localStorage.getItem('xl-lang') === 'en' ? 'en' : 'ar'; } catch { return 'ar'; } };
