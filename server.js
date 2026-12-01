@@ -60,6 +60,7 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_2'").get()) { db.ex
 db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
 CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);
 CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT NULL, reason TEXT, resolved INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial));`);
+addCol('ALTER TABLE proj_rows ADD COLUMN meter TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, tx TEXT, solved_at TEXT, day TEXT, reopened_at TEXT, PRIMARY KEY(project, id));`);
 // Rule: a shipment present in the previous pull of the SAME project and gone from the new one = recharged = solved (history kept in audit)
 function markSolved(project, prevRows, newIds, day) {
@@ -122,17 +123,19 @@ function applyMeterRef(proj) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(proj) || {}).d;
   const total = db.prepare('SELECT COUNT(*) c FROM proj_meter_ref WHERE project=?').get(proj).c;
   if (!d) return { day: null, added: 0, kept: 0, not_in_pull: total };
-  const inPull = new Set(db.prepare("SELECT DISTINCT serial FROM proj_rows WHERE project=? AND day=? AND serial<>''").all(proj, d).map((x) => x.serial));
+  // a sheet serial matches the pull's Meter Serial Number first; if none, the optional Meter field (the problem is stored under the row's serial)
+  const bySerial = new Set(), byMeter = new Map();
+  for (const x of db.prepare("SELECT DISTINCT serial, meter FROM proj_rows WHERE project=? AND day=? AND serial<>''").all(proj, d)) { bySerial.add(x.serial); if (x.meter && !byMeter.has(x.meter)) byMeter.set(x.meter, x.serial); }
   const getP = db.prepare('SELECT reason, resolved, by_user FROM proj_problems WHERE project=? AND serial=?');
   const insP = db.prepare("INSERT INTO proj_problems(project,serial,reason,resolved,by_user,updated,solved_reason,solved_at) VALUES(?,?,?,0,'ref-sheet',CURRENT_TIMESTAMP,NULL,NULL) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, resolved=0, by_user='ref-sheet', updated=CURRENT_TIMESTAMP, solved_reason=NULL, solved_at=NULL");
   let added = 0, kept = 0, notInPull = 0;
   for (const r of db.prepare('SELECT serial, problem FROM proj_meter_ref WHERE project=?').all(proj)) {
-    if (!inPull.has(r.serial)) { notInPull++; continue; }
-    const cur = getP.get(proj, r.serial) || null;
+    const key = bySerial.has(r.serial) ? r.serial : byMeter.get(r.serial); if (!key) { notInPull++; continue; }
+    const cur = getP.get(proj, key) || null;
     if (cur && cur.by_user && cur.by_user !== 'erp-puller' && cur.by_user !== 'ref-sheet') { kept++; continue; }
     if (cur && cur.resolved === 0 && cur.reason === r.problem) continue;
-    insP.run(proj, r.serial, r.problem);
-    audit('ref-sheet', 'meter-ref-problem', 'proj-meter', proj + ':' + r.serial, cur ? { reason: cur.reason, resolved: cur.resolved, by: cur.by_user } : { state: 'none' }, { reason: r.problem, resolved: 0, by: 'ref-sheet' });
+    insP.run(proj, key, r.problem);
+    audit('ref-sheet', 'meter-ref-problem', 'proj-meter', proj + ':' + key, cur ? { reason: cur.reason, resolved: cur.resolved, by: cur.by_user } : { state: 'none' }, { reason: r.problem, resolved: 0, by: 'ref-sheet' });
     added++;
   }
   return { day: d, added, kept, not_in_pull: notInPull };
@@ -710,12 +713,12 @@ async function handleCore(req, res) {
           const prevIds = new Set(db.prepare('SELECT id FROM proj_rows WHERE project=? AND day=?').all(proj, day).map((x) => x.id)); const everIds = new Set(db.prepare('SELECT DISTINCT id FROM proj_rows WHERE project=?').all(proj).map((x) => x.id));
           const prevAll = (() => { const pd = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=? AND day<=?').get(proj, day) || {}).d; return pd ? db.prepare('SELECT id, serial, unit, amount, tx FROM proj_rows WHERE project=? AND day=?').all(proj, pd) : []; })();
           let noSer = 0, canc = 0;
-          const ins = db.prepare('INSERT INTO proj_rows(project,day,id,serial,unit,amount,docstatus,recharged,tx,problem) VALUES(?,?,?,?,?,?,?,?,?,?)');
+          const ins = db.prepare('INSERT INTO proj_rows(project,day,id,serial,unit,amount,docstatus,recharged,tx,problem,meter) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
           db.exec('BEGIN');
           try { db.prepare('DELETE FROM proj_rows WHERE project=? AND day=?').run(proj, day);
             for (const r of rows) { const id = String(r.ID).trim(); let ser = r['Meter Serial Number'] == null ? '' : String(r['Meter Serial Number']).trim(); if (!ser && known.has(id)) ser = known.get(id); if (!ser) noSer++; if (Number(r.Docstatus) === 2) canc++;
               const rc = r['Meter Recharged'] == null ? '' : String(r['Meter Recharged']);
-              ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0); }
+              ins.run(proj, day, id, ser, r['Customer Units'] || '', r['Recharge Amount'] == null ? null : Number(r['Recharge Amount']), Number(r.Docstatus) || 0, rc, fd(r['Transaction Date Time']), 0, r.Meter == null ? '' : String(r.Meter).trim()); }
             db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); return json(res, 500, { ok: false, error: 'store failed' }); }
           db.prepare('INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(lrKey, String(rows.length));
           const ids = new Set(rows.map((r) => String(r.ID).trim())); const sv = markSolved(proj, prevAll, ids, day); autoSolveElec(proj, day, !Array.isArray(body) && body.disappeared_no_reason === true); const refr = applyMeterRef(proj); const added = [...ids].filter((x) => !everIds.has(x)).length, removed = [...prevIds].filter((x) => !ids.has(x)).length; const tt = projTotals(proj);

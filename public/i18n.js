@@ -212,7 +212,7 @@
     for (const el of (root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label]') : [])) for (const a of ATTR) { const cur = el.getAttribute(a); if (cur && AR.test(cur)) { const v = (lang() === 'en' ? tr : trAr)(cur); if (v && v !== cur) el.setAttribute(a, v); } }
   }
   const lang = () => { try { return localStorage.getItem('xl-lang') === 'ar' ? 'ar' : 'en'; } catch { return 'en'; } };
-  function apply() { const l = lang(); document.documentElement.lang = l; document.documentElement.dir = 'rtl'; }
+  function apply() { const l = lang(); document.documentElement.lang = l; document.documentElement.dir = l === 'en' ? 'ltr' : 'rtl'; }
   let q = false; const obs = new MutationObserver(() => { if (q) return; q = true; requestAnimationFrame(() => { q = false; pass(document.body); }); });
   apply(); document.addEventListener('DOMContentLoaded', () => { pass(document.body); obs.observe(document.body, { childList: true, subtree: true, characterData: true }); });
   window.xlLang = { get: lang, set(l) { try { localStorage.setItem('xl-lang', l); } catch {} apply(); }, addDict(o) { Object.assign(D, o); }, tr: (s) => (lang() === 'en' ? (tr(s) || s) : (trAr(s) || s)) };
