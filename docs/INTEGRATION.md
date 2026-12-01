@@ -1,6 +1,6 @@
-# Connecting the shipments system to the dashboard
+# Connecting the charges (ERP) system to the dashboard
 
-The dashboard keeps its own database (SQLite file `/data/app.db` on Railway). The shipments system sends data to it over HTTPS. No Excel is involved.
+The dashboard keeps its own database (SQLite file `/data/app.db` on Railway). The charges system sends data to it over HTTPS. No Excel is involved.
 
 All calls: `POST`, header `Authorization: Bearer <INGEST KEY>`, header `Content-Type: application/json`. The key is created by the admin in the dashboard (Users tab, "مفتاح الرفع"). Re-creating it cancels the old one.
 
@@ -11,7 +11,7 @@ Send a meter every time its status, resolution or reason changes. It updates by 
 | Field | Meaning | Required |
 |---|---|---|
 | `serial` | meter number | yes |
-| `shipments` | number of shipments for this meter (if omitted, counted from the shipment rows below) | no |
+| `shipments` | number of charges for this meter (if omitted, counted from the charge rows below) | no |
 | `status` | the problem / status, e.g. `timed out` | no |
 | `resolved` | `true` = solved, `false` = not solved, `null` = unknown | no |
 | `reason` | solved by what (free text, e.g. "تعديل السلك") | no |
@@ -25,7 +25,7 @@ curl -X POST https://<APP-URL>/api/ingest-visits \
 ```
 Answer: `{"ok":true,"rows":1,"total":<all meters>}`. Up to 20,000 rows per call.
 
-## 2) Shipments (one row per shipment): `POST /api/ingest-details`
+## 2) Charges (one row per charge): `POST /api/ingest-details`
 
 Body: `{"date":"YYYY-MM-DD","rows":[{"id","amount","serial","unit","problem","sdate"}]}`. Send the full day (it replaces that day). `problem` empty or `N-A` = no status yet ("جاري العمل عليها"). The four top numbers, the summary table and the problem meters list are all calculated from these rows.
 
@@ -38,4 +38,4 @@ Uses the environment key `INGEST_TOKEN`. Body = the daily report JSON (see `seed
 - Technician Visits and Success Water (table + pie by `reason`): from (1).
 
 ## Rules
-Rows older than 30 days are removed for shipments and reports. Meters in (1) are kept. Back up the `/data` volume.
+Rows older than 30 days are removed for charges and reports. Meters in (1) are kept. Back up the `/data` volume.

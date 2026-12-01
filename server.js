@@ -151,7 +151,7 @@ db.exec('CREATE TABLE IF NOT EXISTS proj_reasons(id INTEGER PRIMARY KEY, project
 if (!db.prepare('SELECT 1 FROM proj_reasons LIMIT 1').get()) { const ri = db.prepare('INSERT INTO proj_reasons(project,kind,label,sort) VALUES(?,?,?,?)'); for (const [pk, o] of Object.entries(ELEC_REASONS)) for (const kind of ['problem', 'solved']) o[kind].forEach((l, i) => ri.run(pk, kind, l, i)); }
 const reasonsFor = (pk) => { const o = { problem: [], solved: [] }; for (const r of db.prepare('SELECT id, kind, label FROM proj_reasons WHERE project=? AND active=1 ORDER BY sort, id').all(pk)) o[r.kind].push({ id: r.id, label: r.label }); return o; };
 addCol('ALTER TABLE proj_reasons ADD COLUMN label_en TEXT');
-const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش مطابقة للسيستم': 'SIM does not match the system', 'تم حل مشكلة الشريحة': 'SIM issue fixed', 'عمل ريست/إعادة تشغيل للمودم': 'Modem reset / restart', 'تركيب مودم آخر لتسجيل الشحنة': 'Installed another modem to register the shipment', 'الباقة خلصت (الشريحة)': 'Data plan ran out (SIM)', 'المودم أوفلاين': 'Modem offline', 'إعادة تشغيل المودم فقط': 'Modem restart only', 'السيرفر مود (شحنة أولية)': 'Server mode (initial shipment)', 'تعديل السيرفر مود': 'Server mode adjusted', 'مطابقة الشريحة مع السيستم': 'SIM matched with the system', 'إعادة تشغيل المودم': 'Modem restart', 'محتاج إعادة تشغيل للمودم': 'Modem needs a restart', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين': 'Shared connection (extension), modem came online' };
+const REASON_EN = { 'مشكلة مودم': 'Modem problem', 'الشريحة مش مطابقة للسيستم': 'SIM does not match the system', 'تم حل مشكلة الشريحة': 'SIM issue fixed', 'عمل ريست/إعادة تشغيل للمودم': 'Modem reset / restart', 'تركيب مودم آخر لتسجيل الشحنة': 'Installed another modem to register the charge', 'الباقة خلصت (الشريحة)': 'Data plan ran out (SIM)', 'المودم أوفلاين': 'Modem offline', 'إعادة تشغيل المودم فقط': 'Modem restart only', 'السيرفر مود (شحنة أولية)': 'Server mode (initial charge)', 'تعديل السيرفر مود': 'Server mode adjusted', 'مطابقة الشريحة مع السيستم': 'SIM matched with the system', 'إعادة تشغيل المودم': 'Modem restart', 'محتاج إعادة تشغيل للمودم': 'Modem needs a restart', 'توصيل مشترك (Extension) فالمودم ظهر أونلاين': 'Shared connection (extension), modem came online' };
 addCol('ALTER TABLE proj_problems ADD COLUMN solved_reason TEXT');
 addCol('ALTER TABLE proj_problems ADD COLUMN solved_at TEXT');
 for (const [ar, en] of Object.entries(REASON_EN)) { db.prepare("UPDATE proj_reasons SET label=? WHERE label=? AND project<>'water'").run(en, ar); db.prepare('UPDATE proj_problems SET reason=? WHERE reason=?').run(en, ar); db.prepare('UPDATE proj_problems SET solved_reason=? WHERE solved_reason=?').run(en, ar); }
@@ -323,7 +323,7 @@ function importDetails(date, rows) {
   try { lockSolvedAndReopen(date, rows, known); } catch (e) { console.error('lockSolvedAndReopen failed:', e.message); }
 }
 function lockSolvedAndReopen(date, rows, known) {
-  // 1) carry every earlier "solved" shipment status (with its type and solve day) onto today's rows, so old solved shipments never reset
+  // 1) carry every earlier "solved" charge status (with its type and solve day) onto today's rows, so old solved charges never reset
   const prior = db.prepare("SELECT state, note, extra, resolved_at, by_user, closed FROM shipment_status WHERE id=? AND (state IN ('success','field') OR closed=1) AND date<>? ORDER BY date DESC LIMIT 1");
   const has = db.prepare('SELECT 1 FROM shipment_status WHERE date=? AND id=?'); const put = db.prepare('INSERT INTO shipment_status(date,id,state,note,extra,by_user,updated,resolved_at,closed) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?)');
   const newBySerial = new Map();
@@ -337,7 +337,7 @@ function lockSolvedAndReopen(date, rows, known) {
     if (p) put.run(date, id, p.state, p.note, p.extra, p.by_user, p.state === 'success' ? p.resolved_at : null, p.closed || (isRetry && p.state === 'field') ? 1 : 0);
     else if (isRetry) put.run(date, id, 'progress', '', null, 'auto', null, 1); }
   // 2) a solved meter reopens ONLY when a brand-new shipment arrives for it; the old ones stay closed
-  for (const [serial] of newBySerial) { const v = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial); if (v && v.manual === 1 && v.resolved === 1) { try { undoManual(serial); console.log('Meter reopened by a new shipment:', serial); } catch (e) { console.error('undoManual failed', serial, e.message); } }
+  for (const [serial] of newBySerial) { const v = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial); if (v && v.manual === 1 && v.resolved === 1) { try { undoManual(serial); console.log('Meter reopened by a new charge:', serial); } catch (e) { console.error('undoManual failed', serial, e.message); } }
     // a meter already known as a problem meter (some shipment of it was marked "not solved" with a meter problem type) goes straight to Field Water
     const cur = db.prepare('SELECT manual, resolved FROM visits WHERE serial=?').get(serial);
     if (!(cur && cur.manual === 1)) { const fr = db.prepare("SELECT DISTINCT ss.note FROM shipment_status ss JOIN shipments s ON s.date=ss.date AND s.id=ss.id WHERE s.serial=? AND ss.state='field' AND ss.note<>''").all(serial).map((x) => x.note);
@@ -860,7 +860,7 @@ async function handleCore(req, res) {
         for (const e of mm.values()) { const m = stM.get(String(e.serial)); e.group = m ? m.group : 'progress'; e.reason = m ? (m.group === 'success' ? (m.solved_reason || '') : m.group === 'field' ? (m.reason || '') : '') : ''; }
         return json(res, 200, { project: pr, day: d, building: b, meters: [...mm.values()], shipments: rows.length });
       }
-      if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's shipments in the project's latest pull + its current state
+      if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's charges in the project's latest pull + its current state
         const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ssm = new Map(db.prepare('SELECT id, state, reason FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x])); const ships = (d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : []).map((x) => ({ ...x, st: ssm.get(x.id) || null }));
         const st = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
@@ -1068,7 +1068,7 @@ async function handleCore(req, res) {
         const head = ['Meter Serial Number', 'Customer Units', 'Building', 'Meter Charges', 'Meter Amount', 'Meter Group', 'Charge ID', 'Original Problem', 'Charge Amount', 'Report Date', 'Charge Status', 'Solved by', 'Other problem details', 'Solved on', 'Not solved type'];
         const lines = list.slice().sort((a, b) => (mm.get(b.serial || '').n - mm.get(a.serial || '').n) || String(a.serial).localeCompare(String(b.serial)) || String(a.id).localeCompare(String(b.id))).map((x) => { const m = mm.get(x.serial || ''); const t = sst.get(String(x.id)); const succ = isSucc(x);
           return [x.serial || '', x.unit || '', (String(x.unit || '').match(/(GC[A-Z]\d+)/) || [])[1] || '', m.n, m.amt, grp(x), x.id || '', isNA(x) ? 'بدون حالة' : canonProblem(x.problem), x.amount == null ? '' : x.amount, d, t ? SL[t.state] || '' : (ing.has(x.serial) ? 'تم الحل' : ''), succ ? (t && t.note ? t.note : reasonOf(x)) : '', t && t.extra ? t.extra : '', succ ? dayOf(x) : '', t && t.state === 'field' ? t.note || '' : '']; });
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-shipments-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${scope}-meters-with-charges-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end('\ufeff' + [head, ...lines].map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
       }
       if (p === '/api/building-lookup' && method === 'GET') {
