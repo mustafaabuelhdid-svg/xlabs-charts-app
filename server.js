@@ -176,7 +176,7 @@ const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projec
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
   const sh = db.prepare('SELECT COUNT(*) c FROM proj_rows WHERE project=? AND day=?').get(project, d).c;
-  const mt = db.prepare("SELECT COUNT(DISTINCT serial) c FROM proj_rows WHERE project=? AND day=? AND serial<>''").get(project, d).c;
+  const mt = db.prepare("SELECT COUNT(DISTINCT CASE WHEN serial<>'' THEN serial ELSE 'u:'||COALESCE(unit,'') END) c FROM proj_rows WHERE project=? AND day=?").get(project, d).c; // same rule as the project page (buildReport): a charge without a serial counts as its unit
   // problems are set only in the app (technician flow, table proj_problems), never derived from the ERP rows
   const pm = db.prepare("SELECT COUNT(DISTINCT r.serial) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
   const ps = db.prepare("SELECT COUNT(*) c FROM proj_rows r JOIN proj_problems q ON q.project=r.project AND q.serial=r.serial AND q.resolved=0 WHERE r.project=? AND r.day=? AND r.serial<>''").get(project, d).c;
