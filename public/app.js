@@ -618,12 +618,12 @@ async function pendingView() {
     h('div', { class: 'cardbody' }, h('div', { class: 'toolbar', style: 'margin:0 0 var(--s-3)' }, h('span', { class: 'lbl' }, 'العداد'), inp, h('button', { class: 'btn primary', onclick: () => look(null, 'meter') }, 'عرض شحنات العداد')),
       h('div', { class: 'toolbar', style: 'margin:0' }, h('span', { class: 'lbl' }, 'المبنى'), binp, h('button', { class: 'btn primary', onclick: () => look(null, 'building') }, 'عرض شحنات المبنى')), res));
   const stc = await api('/api/status-counter').catch(() => null); { const cc = counterCard(stc); if (cc) out.append(cc); }
+  out.append(find);
   if (d && d.available) {
     const SB = { success: ['ok', 'تم الحل'], field: ['bad', 'لم يُحل'] };
     const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'تاريخ الشحنة', v: (x) => String(x.sdate || '').slice(0, 40), num: true }, { h: 'الحالة', v: () => '', node: (x) => { x._c = x._c || meterCtl(x.serial, { state: x.status === 'success' || x.status === 'field' ? x.status : '', note: '' }); return x._c.st; } }, { h: 'نوع المشكلة', v: () => '', node: (x) => x._c.nt }, { h: '', v: () => '', node: (x) => h('span', { class: 'ship-act' }, x._c.btn, x._c.msg) }];
-    const lt = listTable(d.rows, cols, { filter: [['all', 'الكل'], ['success', 'تم الحل'], ['field', 'لم يُحل'], ['none', 'بدون حالة']], test: (x, f) => (f === 'none' ? !x.status : x.status === f), needQuery: true });
+    const lt = listTable(d.rows, cols, { filter: [['all', 'الكل'], ['success', 'تم الحل'], ['field', 'لم يُحل'], ['none', 'بدون حالة']], test: (x, f) => (f === 'none' ? !x.status : x.status === f) });
     out.append(h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'ابحث برقم العداد، اختار حالته ونوع المشكلة واضغط حفظ. العداد بيروح تم الحل أو لم يُحل.'), lt))); }
-  out.append(find);
   return out;
 }
 function manualCard(v) {
