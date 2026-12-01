@@ -299,19 +299,19 @@ const canonProblem = (p) => { const k = String(p ?? '').trim(); return (TYPE_MER
 const NA_KEY = 'N-A'; const SOLVED_KEY = '__solved';
 const REPORT_LABELS = { 'شاشه العداد لاتعمل': 'شاشة العداد لا تعمل', 'timed out': 'انتهت مهلة الاتصال بالعداد', 'N-A': 'بدون حالة (غير موجود في شيت المشاكل)', 'لا يوجد عداد': 'لا يوجد عداد في الوحدة', 'مشاكل سلك': 'مشاكل في الكابل / السلك', 'كابل': 'مشكلة في الكابل', '[Errno 104] Connection reset by peer': 'العداد قطع الاتصال', 'DLMS Add Charge operation failed': 'فشلت عملية الشحن (DLMS)', 'modem off': 'الموديم مطفأ', 'battery off': 'البطارية مطفأة', 'مشكله في السلك': 'مشكلة في السلك', 'مفكوك': 'العداد مفكوك' };
 function buildReport(rows, date) {
-  const ship = new Map(), met = new Map(), bld = new Map(), hours = new Array(24).fill(0), hprob = new Array(24).fill(0), allm = new Set(); let amt = 0, amtp = 0;
+  const ship = new Map(), met = new Map(), bld = new Map(), hours = new Array(24).fill(0), hprob = new Array(24).fill(0), allm = new Set(), pmset = new Set(); let amt = 0, amtp = 0;
   for (const r of rows) {
     let p = canonProblem(r.problem); if (!p || p === 'بدون حالة') p = NA_KEY; const key = r.serial ? String(r.serial) : 'u:' + (r.unit || '');
     ship.set(p, (ship.get(p) || 0) + 1); if (!met.has(p)) met.set(p, new Set()); met.get(p).add(key); allm.add(key);
     const u = String(r.unit || ''); const parts = u.split('-'); const b = parts.length >= 3 ? parts[1] : 'غير معروف'; const e = bld.get(b) || [0, new Set(), 0]; e[0]++; e[1].add(key);
     const h = r.date && /^\d{4}-\d{2}-\d{2}[ T]\d{2}/.test(String(r.date)) ? Number(String(r.date).slice(11, 13)) : 0; hours[h]++;
-    const isp = p !== NA_KEY && p !== SOLVED_KEY; if (isp) { e[2]++; hprob[h]++; } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
+    const isp = p !== NA_KEY && p !== SOLVED_KEY; if (isp) { e[2]++; hprob[h]++; pmset.add(key); } bld.set(b, e); const a = Number(r.amount || 0) || 0; amt += a; if (isp) amtp += a; }
   const tot = rows.length, na = ship.get(NA_KEY) || 0, sol = ship.get(SOLVED_KEY) || 0, solM = met.get(SOLVED_KEY) ? met.get(SOLVED_KEY).size : 0;
   const order = [...ship.keys()].filter((k) => k !== NA_KEY && k !== SOLVED_KEY).sort((a, b) => ship.get(b) - ship.get(a));
   const types = order.map((k) => ({ key: k, raw: k, label: REPORT_LABELS[k] || k, meters: met.get(k).size, shipments: ship.get(k) }));
   if (na) types.push({ key: NA_KEY, raw: NA_KEY, label: REPORT_LABELS['N-A'], meters: met.get(NA_KEY).size, shipments: na });
   const top = [...bld.entries()].sort((a, b) => b[1][2] - a[1][2]).slice(0, 10);
-  return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na - sol, problemMeters: allm.size - (met.get(NA_KEY) ? met.get(NA_KEY).size : 0) - solM, naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
+  return { date, totals: { shipments: tot, meters: allm.size, problemShipments: tot - na - sol, problemMeters: pmset.size, naShipments: na, naMeters: met.get(NA_KEY) ? met.get(NA_KEY).size : 0, amount: Math.round(amt), problemAmount: Math.round(amtp) }, types, buildings: top.map(([code, v]) => ({ code, shipments: v[0], meters: v[1].size, problem: v[2] })), hours: hours.map((n, h) => ({ h, shipments: n, problem: hprob[h] })) };
 }
 function importDetails(date, rows) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Array.isArray(rows)) throw new Error('invalid details');
@@ -966,6 +966,23 @@ async function handleCore(req, res) {
       if (p === '/api/projects' && method === 'GET') { const o = {}; for (const k of PROJ_KEYS) o[k] = projTotals(k); return json(res, 200, { projects: o }); }
       if (p === '/api/pulls' && method === 'GET') { if (user.role !== 'admin') return json(res, 403, { error: 'admin only' }); const list = db.prepare('SELECT id, at, date, rows, meters, added, removed, source, status, note FROM pulls ' + (url.searchParams.get('scope') === 'water' ? "WHERE source NOT LIKE 'erp-puller:%' " : '') + 'ORDER BY id DESC LIMIT ' + Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 24))).all().map((x) => ({ ...x, at_cairo: new Date(String(x.at).replace(' ', 'T') + 'Z').toLocaleString('en-GB', { timeZone: 'Africa/Cairo', hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) })); return json(res, 200, { last: list[0] || null, list }); }
       if (p === '/api/history' && method === 'GET') return json(res, 200, historyInfo());
+      // problem meter serials sheet for one project or all of them: one row per meter, same rules as each project's Failed list
+      if (p === '/api/problem-sheet' && method === 'GET') {
+        const pk = String(url.searchParams.get('project') || 'water'); const keys = pk === 'all' ? ['water', ...PROJ_KEYS] : [pk];
+        if (keys.some((k) => k !== 'water' && !PROJ_KEYS.includes(k))) return json(res, 400, { error: 'مشروع غلط' });
+        const NM = { water: 'Gardenia Water', station: 'Gardenia Station', sherouk: 'West Sherouk City', narges: 'Narges & Yasmin', taj: 'Taj City' };
+        let date = ''; const rows = [];
+        for (const k of keys) {
+          if (k === 'water') { const d = latestShipDate() || ''; if (d) { date = d; for (const x of problemMeters(d)) rows.push({ project: NM[k], serial: x.serial, unit: x.unit, problem: x.problem, shipments: x.shipments }); } }
+          else { const L = projMeterLists(k); if (L.day && !date) date = L.day; for (const m of L.meters.filter((x) => x.group === 'field')) rows.push({ project: NM[k], serial: m.serial, unit: m.unit, problem: m.reason || '', shipments: m.shipments }); }
+        }
+        if (url.searchParams.get('format') === 'csv') {
+          const withP = pk === 'all'; const lines = [[...(withP ? ['Project'] : []), 'Meter Serial Number', 'Customer Units', 'Problem', 'Charges'], ...rows.map((x) => [...(withP ? [x.project] : []), x.serial, x.unit, x.problem, x.shipments])];
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="problem-meters-${pk}-${String(date).replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
+          return res.end('\ufeff' + lines.map((r2) => r2.map(csvCell).join(',')).join('\r\n'));
+        }
+        return json(res, 200, { project: pk, date, meters: rows.length, shipments: rows.reduce((x, r) => x + r.shipments, 0), rows });
+      }
       if (p === '/api/meters' && method === 'GET') {
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? problemMeters(d) : [];
         if (url.searchParams.get('format') === 'csv') {

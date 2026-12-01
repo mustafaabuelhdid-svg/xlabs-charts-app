@@ -688,13 +688,17 @@ function listTable(rows, cols, opts = {}) {
     h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c.h)))), body)), h('div', { style: 'text-align:center;margin-top:var(--s-3)' }, more));
   return wrap;
 }
+// "Problem meter serials sheet" card: one project (pk) or all of them; always shown, even with zero counts
+async function problemSheetCard(pk) {
+  const d = await api('/api/problem-sheet?project=' + pk); const all = pk === 'all';
+    const cols = [...(all ? [{ h: 'المشروع', v: (x) => x.project }] : []), { h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
+  return { d, card: h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/problem-sheet?format=csv&project=' + pk, download: '' }, 'تنزيل CSV'))),
+    h('div', { class: 'cardbody' }, statChips([['عدد العدادات', d.meters], ['إجمالي الشحنات', d.shipments]]), listTable(d.rows || [], cols))) };
+}
 async function viewMeters() {
-  const d = await api('/api/meters');
+  const pk = state.project === 'all' ? 'all' : 'water'; const { d, card } = await problemSheetCard(pk);
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل'), h('div', { class: 'sub' }, 'كل عداد مرة واحدة بدون تكرار، مع عدد شحناته', d.date ? [' · تقرير ', h('bdi', { dir: 'ltr' }, d.date)] : ''));
-  if (!d.available) return [hero, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', {}, 'تفاصيل الشحنات لسه ما اترفعتش لليوم ده، فمفيش قايمة عدادات.')))];
-  const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
-  return [hero, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/meters?format=csv&date=' + d.date, download: '' }, 'تنزيل CSV'))),
-    h('div', { class: 'cardbody' }, statChips([['عدد العدادات', d.meters], ['إجمالي الشحنات', d.shipments]]), listTable(d.rows, cols)))];
+  return [hero, card];
 }
 /* ---------- technician visits: cumulative, resolved and not resolved ---------- */
 async function viewVisits() {
@@ -804,7 +808,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 function projNav() {
   const cur = state.project || 'water';
-  const pick = (k) => { state.project = k; state.date = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && state.tab !== 'dash')) state.tab = 'dash'; state.tabAnim = true; render(); };
+  const pick = (k) => { state.project = k; state.date = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     h('div', { class: 'ptitle' }, 'المشاريع'),
@@ -950,7 +954,9 @@ async function viewProjTab(kind, pk) {
   const f = (v) => { try { const o = JSON.parse(v); return o ? (o.state === 'solved' ? 'تم الحل' : o.state === 'problem' ? 'لم يُحل' : o.state || '') + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } };
   const seeMeter = (serial) => h('a', { href: '#', dir: 'ltr', onclick: (e) => { e.preventDefault(); state.tab = 'dash'; state.tabAnim = true; state.pendingSearch = serial; render(); } }, serial);
   if (kind === 'meters') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => !m.resolved); const by = {}; L.forEach((m) => { by[m.reason] = (by[m.reason] || 0) + 1; });
+    const sheet = (await problemSheetCard(pk)).card;
     return [h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد لسه لم يُحل')),
+      sheet,
       card('حسب السبب', Object.keys(by).length ? tb(['السبب', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, fmt(v))))) : h('p', { class: 'notice' }, 'مفيش عدادات بمشاكل متسجلة. بتتسجل من صفحة المشروع.')),
       L.length ? card('العدادات', tb(['العداد', 'السبب', 'آخر تحديث', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : null]; }
   if (kind === 'visits') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved);
