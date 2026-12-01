@@ -73,6 +73,8 @@ main.page{max-width:var(--w-page);margin:0 auto;padding:var(--s-6) var(--s-5) va
 }
 .cardhead h3{color:var(--c-on-dark);font-size:var(--fs-h3);font-weight:700;margin:0;line-height:1.4}
 .cardhead .meta{font-size:var(--fs-tiny);color:var(--c-on-dark-soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+.cardhead a:not(.btn):not(.dlnum){color:var(--c-on-dark)} /* plain links sit on the navy header: keep them white (owner report 2026-12-01, light mode) */
+.cardhead a:not(.btn):not(.dlnum):hover,.cardhead a:not(.btn):not(.dlnum):focus-visible{color:#fff;text-decoration:underline}
 .cardbody{padding:var(--s-4)}
 
 /* kpi tile = solid navy block, reads as one strip with its siblings */
@@ -489,9 +491,10 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .ship-msg{display:block;font-size:var(--fs-small);color:#c2410c;font-weight:600;margin-top:2px}
 .ship-msg.ok{color:#16a34a}
 
-.dlnum{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;font-variant-numeric:tabular-nums;border-bottom:1px dashed currentColor;padding:0 2px}
+.dlnum{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;font-variant-numeric:tabular-nums;border-bottom:0;padding:0 2px} /* dashed underline removed everywhere (owner request 2026-12-01); click behavior unchanged */
 .dlnum:hover,.dlnum:focus-visible{color:#0b43d8;border-bottom-style:solid}
 .dlnum.inhead{color:#fff;border-bottom-color:rgba(255,255,255,.6)}.dlnum.inhead:hover{color:#fff;opacity:.85}
+.tbl tr.total .dlnum:hover,.tbl tr.total .dlnum:focus-visible{color:#fff} /* total row is navy: hover must stay white */
 .dlic{font-size:.7em;opacity:.65}
 .kpi-dl{cursor:pointer;display:flex;align-items:center;gap:8px;direction:ltr;width:fit-content}
 .kpi-dl:hover .kpi,.kpi-dl:focus-visible .kpi{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}

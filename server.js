@@ -934,7 +934,13 @@ async function handleCore(req, res) {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         const reports = projReports(pr); const dates = reports.map((r) => r.date); const q = url.searchParams.get('date'); const date = dates.includes(q) ? q : dates[dates.length - 1] || '';
         const di = dates.indexOf(date); const prevDate = di > 0 ? dates[di - 1] : null;
-        const charts = reports.length ? db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => { const o = resolveChart(r, reports, date); if (prevDate && o.config.source === 'totals') { o.prevValue = resolveChart(r, reports, prevDate).value; o.prevDate = prevDate; } return o; }) : [];
+        // Failed tab: headline cards and the summary's total row exclude Success - totals are Failed + In Progress only (owner request 2026-12-01). Water dashboard and the Total page keep the all-inclusive totals (different endpoints).
+        const openOf = (rp) => { const t = rp && rp.totals; return t ? { m: (t.problemMeters || 0) + (t.naMeters || 0), s: (t.problemShipments || 0) + (t.naShipments || 0) } : null; };
+        const oc = openOf(reports.find((r) => r.date === date)); const op = prevDate ? openOf(reports.find((r) => r.date === prevDate)) : null;
+        const charts = reports.length ? db.prepare('SELECT * FROM charts ORDER BY position,id').all().map((r) => { const o = resolveChart(r, reports, date); if (prevDate && o.config.source === 'totals') { o.prevValue = resolveChart(r, reports, prevDate).value; o.prevDate = prevDate; }
+          if (oc && o.meta) o.meta = { ...o.meta, openMeters: oc.m, openShipments: oc.s };
+          if (oc && o.config.source === 'totals') { if (o.config.metric === 'shipments') { o.value = oc.s; if (op) o.prevValue = op.s; } else if (o.config.metric === 'meters') { o.value = oc.m; if (op) o.prevValue = op.m; } }
+          return o; }) : [];
         const rep = reports.find((r) => r.date === date); const tot = new Map();
         for (const r of reports) for (const t of (r.types || [])) { const k = t.raw || t.key; if (k === 'N-A') continue; const e = tot.get(k) || { key: k, label: t.label, sum: 0 }; e.sum += t.shipments || 0; tot.set(k, e); }
         const top = [...tot.values()].sort((a, b) => b.sum - a.sum).slice(0, 3);
@@ -956,7 +962,7 @@ async function handleCore(req, res) {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         const scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
         const L = projMeterLists(pr); if (!L.day) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
-        const want = (m) => scope === 'total' ? true : scope === 'problem' ? m.group === 'field' : scope === 'progress' ? m.group === 'progress' : scope === 'success' ? m.group === 'success' && (!reasonQ || m.solved_reason === reasonQ) : false;
+        const want = (m) => scope === 'total' ? true : scope === 'open' ? m.group !== 'success' : scope === 'problem' ? m.group === 'field' : scope === 'progress' ? m.group === 'progress' : scope === 'success' ? m.group === 'success' && (!reasonQ || m.solved_reason === reasonQ) : false; // 'open' = Failed + In Progress, matches the Failed tab totals (owner request 2026-12-01)
         const ms = L.meters.filter(want); const GL = { progress: 'In Progress', field: 'Failed', success: 'Success' }; let lines;
         if (unit === 'meters') lines = [['Meter Serial Number', 'Customer Units', 'Charges', 'Status', 'Problem', 'Solved by'], ...ms.map((m) => [m.serial, m.unit, m.shipments, GL[m.group], m.reason || '', m.solved_reason || ''])];
         else { const mk = (x) => x.serial || ('u:' + (x.unit || '')); const by = new Map(ms.map((m) => [mk(m), m])); lines = [['ID', 'Amount', 'Meter Serial Number', 'Customer Units', 'Status', 'Problem', 'Solved by', 'Time'], ...db.prepare('SELECT id, amount, serial, unit, tx FROM proj_rows WHERE project=? AND day=? ORDER BY serial, unit, id').all(pr, L.day).filter((r) => by.has(mk(r))).map((r) => { const m = by.get(mk(r)); return [r.id, r.amount, r.serial, r.unit, GL[m.group], m.reason || '', m.solved_reason || '', r.tx || '']; })]; }

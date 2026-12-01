@@ -64,7 +64,7 @@ function deltaEl(c) {
 }
 const KPI_EXPORT = { shipments: ['total', 'shipments'], meters: ['total', 'meters'], problemShipments: ['problem', 'shipments'], problemMeters: ['problem', 'meters'], naShipments: ['progress', 'shipments'], naMeters: ['progress', 'meters'] };
 function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); const ex = c.config.source === 'totals' && KPI_EXPORT[c.config.metric];
-  if (ex) { const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(ex[0], ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(ex[0], ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
+  if (ex) { const scp = ex[0] === 'total' && c.meta && c.meta.openMeters != null ? 'open' : ex[0]; const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(scp, ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(scp, ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
   return h('div', {}, el, deltaEl(c)); }
 
 function bdrill(code, v) {
@@ -299,11 +299,13 @@ function compactSummary(meta, k) {
 function summaryCard(t) {
   // Under the 4 headline cards: one row per group, meters = shipments. Same definitions as the cards (total meters = card 2).
   if (!t || t.naMeters == null) return null;
+  const open = t.openMeters != null; // electric Failed tab: the total row excludes Success (owner request 2026-12-01); water/total pages have no openMeters and keep the old numbers
+  const tm = open ? t.openMeters : t.meters; const ts = open ? t.openShipments : t.shipments; const tsc = open ? 'open' : 'total';
   const row = (label, m, sh, cls, sc) => h('tr', { class: cls || '' }, h('td', { class: 'mean' }, dlNum(label, sc, 'all', '', 'rowlbl')), h('td', { class: 'num' }, dlNum(fmt(m), sc, 'meters')), h('td', { class: 'num' }, dlNum(fmt(sh), sc, 'shipments')));
   return h('div', { class: 'card w-full t-summary', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملخص العدادات والشحنات')),
     h('div', { class: 'cardbody' }, h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
       h('thead', {}, h('tr', {}, ['', 'عدد العدادات', 'عدد الشحنات'].map((x) => h('th', {}, x)))),
-      h('tbody', {}, row('إجمالي العدادات', t.meters, t.shipments, 'total', 'total'), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments, '', 'problem'), row('جاري العمل عليها', t.naMeters, t.naShipments, '', 'progress'))))));
+      h('tbody', {}, row('إجمالي العدادات', tm, ts, 'total', tsc), row('العدادات التي بها مشاكل', t.problemMeters, t.problemShipments, '', 'problem'), row('جاري العمل عليها', t.naMeters, t.naShipments, '', 'progress'))))));
 }
 function miniTable() { return null; }
 function completedPie(v) {
@@ -433,8 +435,10 @@ const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / lig
 const state = { me: null, tab: 'dash', date: null, project: 'all' };
 
 async function boot() {
+  // Show the login form immediately on first load instead of a blank page while /api/me loads (owner request 2026-12-01); a valid session swaps it for the app.
+  if (!state.me && !$app.firstChild) renderLogin();
   try { state.me = (await api('/api/me')).user; if (state.me.lang && window.xlLang.get() !== state.me.lang) window.xlLang.set(state.me.lang); if (state.me.mustChange) renderForceChange(); else render(); }
-  catch { state.me = null; renderLogin(); }
+  catch { state.me = null; if (!$app.querySelector('.login')) renderLogin(); }
 }
 
 function renderLogin() {
