@@ -211,7 +211,7 @@
     if (lang() === 'en') for (const n of nodes) { const t = n.nodeValue; if (t && /(^|[^\d,.])1 (charges|meters)\b/.test(t)) n.nodeValue = t.replace(/(^|[^\d,.])1 (charge|meter)s\b/g, '$11 $2'); }
     for (const el of (root.querySelectorAll ? root.querySelectorAll('[placeholder],[title],[aria-label]') : [])) for (const a of ATTR) { const cur = el.getAttribute(a); if (cur && AR.test(cur)) { const v = (lang() === 'en' ? tr : trAr)(cur); if (v && v !== cur) el.setAttribute(a, v); } }
   }
-  const lang = () => { try { return localStorage.getItem('xl-lang') === 'en' ? 'en' : 'ar'; } catch { return 'ar'; } };
+  const lang = () => { try { return localStorage.getItem('xl-lang') === 'ar' ? 'ar' : 'en'; } catch { return 'en'; } };
   function apply() { const l = lang(); document.documentElement.lang = l; document.documentElement.dir = 'rtl'; }
   let q = false; const obs = new MutationObserver(() => { if (q) return; q = true; requestAnimationFrame(() => { q = false; pass(document.body); }); });
   apply(); document.addEventListener('DOMContentLoaded', () => { pass(document.body); obs.observe(document.body, { childList: true, subtree: true, characterData: true }); });

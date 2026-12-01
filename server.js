@@ -240,7 +240,7 @@ function bootstrap() {
   const email = envVal('ADMIN_EMAIL').toLowerCase(); const pw = normDigits(envVal('ADMIN_PASSWORD')); const aname = (envVal('ADMIN_NAME') || 'مصطفى').slice(0, 80);
   if (email && pw.length >= 8) {
     const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
-    if (!u) { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,0)').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
+    if (!u) { db.prepare('INSERT INTO users(email,name,role,pass,pw_set,lang) VALUES(?,?,?,?,0,\'en\')').run(email, aname, 'admin', hashPass(pw)); console.log('Created admin', email); }
     else {
       let ok = false; try { ok = checkPass(pw, u.pass); } catch {}
       if (!ok && !u.pw_set) { db.prepare('UPDATE users SET pass=? WHERE id=?').run(hashPass(pw), u.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id); console.log('Admin password re-synced from env', email); }
@@ -1197,7 +1197,7 @@ async function handleCore(req, res) {
         const all = db.prepare('SELECT email,name FROM users').all();
         if (all.some((x) => (x.name && normName(x.name) === normName(nm)) || x.email === nm.toLowerCase() || (email && x.email === email))) return json(res, 400, { error: 'الاسم ده مستخدم' });
         if (!email) email = 'u' + crypto.randomBytes(6).toString('hex') + '@users.local';
-        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set) VALUES(?,?,?,?,1)').run(email, nm, role, hashPass(pw)); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
+        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set,lang) VALUES(?,?,?,?,1,\'en\')').run(email, nm, role, hashPass(pw)); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
         return json(res, 200, { ok: true });
       }
       const m = p.match(/^\/api\/users\/(\d+)$/);
