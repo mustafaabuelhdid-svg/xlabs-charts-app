@@ -587,3 +587,49 @@ html[lang="en"] :is(h1,h2,h3,h4,p,li,td,th,label,button,.sub,.meta,.notice,.sc-l
 
 /* Total view: the two KPI cards sit dead center (owner request 2026-12-01) */
 @media (min-width:1001px){.grid.ctr2>.t-kpi.w-quarter:nth-child(1){grid-column:4/span 3}.grid.ctr2>.t-kpi.w-quarter:nth-child(2){grid-column:7/span 3}}
+
+/* ============================================================
+   Design polish pass (2026-12-02) — reference review only:
+   look, data and behavior unchanged; focus/spacing/motion polish.
+   Sources: impeccable (slop/spacing tells), hallmark (floor gates:
+   contrast, focus, reduced motion, phone layout), ui-ux-pro-max
+   (resilient text, visible focus, RTL), transitions.dev (motion
+   tokens + reduced-motion guards), uiverse galaxy (micro-states),
+   design-extract (brand consistency).
+   ============================================================ */
+:root{--t-fast:.15s;--t-med:.3s;--t-ease:cubic-bezier(.22,1,.36,1)} /* transitions.dev motion tokens */
+
+/* selection in the brand color instead of the browser default */
+::selection{background:color-mix(in srgb,var(--c-royal) 22%,transparent)}
+
+/* links: keyboard focus ring in currentColor so it stays visible on the navy headers too */
+a:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}
+
+/* project side-nav items: smooth state change + focus ring */
+.projnav .pitem{transition:background var(--t-fast),color var(--t-fast),border-color var(--t-fast)}
+.projnav .pitem:focus-visible{outline:2px solid var(--c-royal);outline-offset:2px}
+.projnav .pitem.on:focus-visible{outline-color:#fff}
+
+/* interactive bits that had no visible focus */
+.toast-undo:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.langopt:focus-visible{outline:2px solid var(--c-royal);outline-offset:-2px}
+summary:focus-visible{outline:2px solid var(--c-royal);outline-offset:2px;border-radius:4px}
+.kpi-dl:focus-visible{outline:2px solid rgba(255,255,255,.78);outline-offset:4px;border-radius:6px}
+
+/* no grey tap flash on touch */
+a,button,summary,[role="button"]{-webkit-tap-highlight-color:transparent}
+
+/* thin, quiet scrollbars on the scrollable areas */
+.tscroll,.modal-scroll,.pchips{scrollbar-width:thin;scrollbar-color:var(--c-line-strong) transparent}
+.tscroll::-webkit-scrollbar,.modal-scroll::-webkit-scrollbar,.pchips::-webkit-scrollbar{height:8px;width:8px}
+.tscroll::-webkit-scrollbar-thumb,.modal-scroll::-webkit-scrollbar-thumb,.pchips::-webkit-scrollbar-thumb{background:var(--c-line-strong);border-radius:8px}
+
+/* Arabic script must not be tracked: letter-spacing breaks letter joining */
+html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
+
+/* smooth in-page scrolling, only when motion is welcome */
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+
+/* phone: comfortable touch targets on the top bar (were 34px) */
+@media (max-width:640px){.topbar .btn{min-height:40px;height:40px}}
+@media (prefers-reduced-motion:reduce){.projnav .pitem{transition:none}}
