@@ -496,6 +496,8 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .dlnum.inhead{color:#fff;border-bottom-color:rgba(255,255,255,.6)}.dlnum.inhead:hover{color:#fff;opacity:.85}
 .tbl tr.total .dlnum:hover,.tbl tr.total .dlnum:focus-visible{color:#fff} /* total row is navy: hover must stay white */
 .dlic{font-size:.7em;opacity:.65}
+.vstack{white-space:nowrap;line-height:1.9;direction:ltr;font-variant-numeric:tabular-nums}
+.tbl td.unitx{white-space:nowrap}
 .kpi-dl{cursor:pointer;display:flex;align-items:center;gap:8px;direction:ltr;width:fit-content}
 .kpi-dl:hover .kpi,.kpi-dl:focus-visible .kpi{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}
 .kpi-dl .dlic{font-size:1em;color:#fff;opacity:.7}

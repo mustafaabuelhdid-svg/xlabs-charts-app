@@ -690,7 +690,7 @@ function listTable(rows, cols, opts = {}) {
   const fsel = opts.filter ? h('select', { onchange: (e) => { flt = e.target.value; page = 1; draw(); } }, opts.filter.map(([v, l]) => h('option', { value: v }, l))) : null;
   function draw() {
     const list = (opts.needQuery && !q) ? [] : rows.filter((x) => (flt === 'all' || opts.test(x, flt)) && (!q || cols.some((c) => String(c.v(x)).toLowerCase().includes(q))));
-    body.replaceChildren(...list.slice(0, page * PAGE).map((x) => h('tr', opts.onRow ? { class: 'rowlink', style: 'cursor:pointer', onclick: () => opts.onRow(x) } : {}, cols.map((c) => h('td', { class: c.num ? 'num' : '' }, c.node ? c.node(x) : String(c.v(x)))))));
+    body.replaceChildren(...list.slice(0, page * PAGE).map((x) => h('tr', opts.onRow ? { class: 'rowlink', style: 'cursor:pointer', onclick: () => opts.onRow(x) } : {}, cols.map((c) => h('td', { class: (c.num ? 'num' : '') + (c.cls ? ' ' + c.cls : '') }, c.node ? c.node(x) : String(c.v(x)))))));
     more.style.display = list.length > page * PAGE ? '' : 'none'; cnt.textContent = (opts.needQuery && !q) ? 'ابحث برقم العداد عشان يظهر' : fmt(list.length) + ' صف';
   }
   draw();
@@ -841,7 +841,7 @@ async function viewElecDash(pk, p) {
   if (dv === 'pending') {
     const pd = await api('/api/proj-pending?project=' + pk); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
     const pstc = await api('/api/proj-status-counter?project=' + pk).catch(() => null); const pcc = counterCard(pstc);
-    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial || '—' }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' ، ') }, { h: 'تاريخ الشحنة', v: (x) => [...new Set((x.dates || []).map((d) => String(d).slice(0, 16)))].join(' ، '), num: true }, { h: 'الشحنات', v: (x) => x.shipments }]) : h('p', { class: 'notice' }, 'فاضي.')))];
+    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial || '—' }, { h: 'الوحدة', v: (x) => x.unit, cls: 'unitx' }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map((id) => h('div', {}, id))) }, { h: 'تاريخ الشحنة', v: (x) => (x.dates || []).map((d) => String(d).slice(0, 16)).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.dates || []).map((d) => h('div', {}, String(d).slice(0, 16)))), num: true }, { h: 'الشحنات', v: (x) => x.shipments, node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map(() => h('div', {}, '1'))) }]) /* owner request 2026-12-02: one RCH per line with its own date on the same line (ids/dates are index-aligned from the server), unit spread on one line, count 1 per line */ : h('p', { class: 'notice' }, 'فاضي.')))];
   }
   if (dv === 'completed') {
     const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved); const by = {}; L.forEach((m) => { by[m.solved_reason || 'غير محدد'] = (by[m.solved_reason || 'غير محدد'] || 0) + 1; });
