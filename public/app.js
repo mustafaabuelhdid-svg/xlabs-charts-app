@@ -891,7 +891,7 @@ async function viewLegacy() {
     catch (x) { b.disabled = false; b.textContent = t0; toast(x.message || 'حصل خطأ'); }
   } }, 'اطلب بناء جديد');
   const askRow = h('div', { class: 'toolbar', style: 'margin:0' },
-    h('span', { class: 'lbl' }, 'البناء اليومي ٥:٣٠ مساءً (توقيت القاهرة)'),
+    h('span', { class: 'lbl' }, 'البناء اليومي ٥:٤٥ مساءً (توقيت القاهرة)'),
     h('span', { class: 'spacer' }),
     m.last_request ? reqTxt(m.last_request) : null,
     admin ? askBtn : h('span', { class: 'muted' }, 'طلب البناء للأدمن بس'));
