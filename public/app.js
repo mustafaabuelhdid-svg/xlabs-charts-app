@@ -64,7 +64,7 @@ function deltaEl(c) {
 }
 const KPI_EXPORT = { shipments: ['total', 'shipments'], meters: ['total', 'meters'], problemShipments: ['problem', 'shipments'], problemMeters: ['problem', 'meters'], naShipments: ['progress', 'shipments'], naMeters: ['progress', 'meters'] };
 function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); const ex = c.config.source === 'totals' && KPI_EXPORT[c.config.metric];
-  if (ex) { const scp = ex[0] === 'total' && c.meta && c.meta.openMeters != null ? 'open' : ex[0]; const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(scp, ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(scp, ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
+  if (ex) { const scp = ex[0] === 'total' ? (c.meta && c.meta.openMeters != null ? 'open' : (elecPk() ? 'total' : 'all')) : ex[0]; const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(scp, ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(scp, ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
   return h('div', {}, el, deltaEl(c)); }
 
 function bdrill(code, v) {
@@ -174,17 +174,22 @@ function userChip() {
   const wrap = h('div', { class: 'langwrap' }, btn, menu, fi);
   return h('div', { class: 'userchip' }, wrap, h('bdi', {}, nm));
 }
-const elecPk = () => (state.project && state.project !== 'water' && state.project !== 'all' && state.tab === 'dash') ? state.project : null;
+const elecPk = () => (state.project && state.project !== 'water' && state.project !== 'all') ? state.project : null;
 function exportList(scope, unit, reason) {
-  let q = `scope=${scope}&unit=${unit}&date=${encodeURIComponent(state.date || '')}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '') + (scope === 'success' && state.sday ? `&day=${encodeURIComponent(state.sday)}` : '');
-  const ek = elecPk(); if (ek) q = `project=${ek}&scope=${scope}&unit=${unit}` + (reason ? `&reason=${encodeURIComponent(reason)}` : '');
+  const ek = elecPk();
+  // the file always belongs to the project on screen and to the day on screen
+  let q = ek ? `project=${ek}&scope=${scope}&unit=${unit}&date=${encodeURIComponent(pdate(ek))}`
+    : `scope=${scope}&unit=${unit}&date=${encodeURIComponent(pdate('water'))}`;
+  if (reason) q += `&reason=${encodeURIComponent(reason)}`;
+  if (!ek && scope === 'success' && state.sday) q += `&day=${encodeURIComponent(state.sday)}`;
   fetch((ek ? '/api/proj-export?' : '/api/export?') + q, { credentials: 'same-origin' }).then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || 'حصل خطأ'); } const cd = r.headers.get('Content-Disposition') || ''; const nm = (cd.match(/filename="([^"]+)"/) || [])[1] || 'list.csv'; return r.blob().then((b) => ({ b, nm })); })
     .then(({ b, nm }) => { const u = URL.createObjectURL(b); const a = h('a', { href: u, download: nm }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); toast('بيتحمّل الملف'); })
     .catch((e) => toast(e.message || 'حصل خطأ'));
 }
 const dlNum = (text, scope, unit, reason, cls) => h('button', { type: 'button', class: 'dlnum' + (cls ? ' ' + cls : ''), title: 'تنزيل القائمة (Excel)', 'aria-label': 'تنزيل القائمة', onclick: (e) => { e.stopPropagation(); exportList(scope, unit, reason); } }, text, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇'));
 function downloadAll() {
-  const a = h('a', { href: `/api/problem-rows?format=csv&date=${encodeURIComponent(state.date)}&problem=*`, download: '' });
+  const ek = elecPk();
+  const a = h('a', { href: ek ? `/api/proj-export?project=${ek}&scope=total&unit=shipments&date=${encodeURIComponent(pdate(ek))}` : `/api/problem-rows?format=csv&date=${encodeURIComponent(pdate('water'))}&problem=*`, download: '' });
   document.body.append(a); a.click(); a.remove(); toast('بيتحمّل الملف');
 }
 const allClick = () => ({ tabindex: '0', role: 'button', title: 'اضغط لتحميل كل الشحنات CSV', onclick: downloadAll, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); downloadAll(); } } });
@@ -217,11 +222,11 @@ async function openDrill(r) {
   document.body.append(m); document.body.classList.add('noscroll'); box.focus({ preventScroll: true });
   try {
     const all = r.raw === '*', bld = !!r.building;
-    const q = bld ? `date=${encodeURIComponent(state.date)}&building=${encodeURIComponent(r.raw)}` : `date=${encodeURIComponent(state.date)}&problem=${encodeURIComponent(r.raw)}`;
+    const q = bld ? `date=${encodeURIComponent(pdate('water'))}&building=${encodeURIComponent(r.raw)}` : `date=${encodeURIComponent(pdate('water'))}&problem=${encodeURIComponent(r.raw)}`;
     const d = await api('/api/problem-rows?' + q);
     body.textContent = '';
     if (!d.available) { body.append(h('p', { class: 'muted' }, 'تفاصيل اليوم ده لسه مش متاحة.')); return; }
-    sub.textContent = `${fmt(d.count)} شحنة · ${fmt(d.meters)} عداد · تقرير ${state.date}`;
+    sub.textContent = `${fmt(d.count)} شحنة · ${fmt(d.meters)} عداد · تقرير ${pdate('water')}`;
     exp.href = '/api/problem-rows?format=csv&' + q; exp.style.display = '';
     if (all) { if (d.count < Number(r.shipments)) body.append(h('p', { class: 'note' }, `الجدول فيه ${fmt(d.count)} شحنة من ${fmt(r.shipments)}، باقي التفاصيل لسه مش متاحة.`)); }
     else if (!bld && Number(r.shipments ?? r.value) !== d.count) body.append(h('p', { class: 'note' }, `ملحوظة: الشارت فيه ${fmt(r.shipments ?? r.value)} شحنة والجدول فيه ${fmt(d.count)}، الفرق شحنات على عدادات اتنقلت لـ "تم الانتهاء".`));
@@ -389,7 +394,7 @@ function chartPie(c) {
   const legend = h('div', { class: 'legend' }, slices.map((x, i) => h('span', drill(x), h('i', { style: `background:${colOf(x, i)}` }), `${x.label} `, h('b', {}, `(${fmt(x.value)})`))));
   const t = c.meta;
   const ek = elecPk(); // electric: download THIS project's problem sheet, not the water one (owner request 2026-12-01)
-  const head = t && t.shipments ? h('a', { class: 'click', href: ek ? '/api/problem-sheet?format=csv&project=' + ek : '/api/meters?format=csv', download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
+  const head = t && t.shipments ? h('a', { class: 'click', href: ek ? '/api/problem-sheet?format=csv&project=' + ek + '&date=' + encodeURIComponent(pdate(ek)) : '/api/meters?format=csv&date=' + encodeURIComponent(pdate('water')), download: '', title: 'تنزيل شيت عدادات المشاكل CSV' }, `عدادات المشاكل: ${fmt(t.problemMeters)}  |  شحناتها: ${fmt(t.problemShipments)}  ⬇`) : null;
   const right = h('div', {}, pieTable(rows, total), miniTable(t));
   const left = h('div', { class: 'pieside' }, s, legend);
   return { head, body: h('div', { class: 'piegrid' }, right, left) };
@@ -401,7 +406,7 @@ function chartCard(c, i) {
   const boxed = out && !out.nodeType && (out.body || out.head);
   const body = boxed ? out.body : out;
   const extra = boxed ? out.head : null;
-  const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title === 'شحنة النهاردة' ? ['شحنات يوم ', h('bdi', { dir: 'ltr' }, state.date)] : c.title), extra ? h('span', { class: 'meta' }, extra) : null);
+  const head = h('div', { class: 'cardhead' }, h('h3', {}, c.title === 'شحنة النهاردة' ? ['شحنات يوم ', h('bdi', { dir: 'ltr' }, pdate('water'))] : c.title), extra ? h('span', { class: 'meta' }, extra) : null);
   return h('div', { class: `card w-${c.config.width || 'half'} t-${c.config.type}${c.config.type === 'kpi' && !i ? ' hero-kpi' : ''}`, style: `--i:${Math.min(i || 0, 8)}` }, head, h('div', { class: 'cardbody' }, body));
 }
 
@@ -433,7 +438,11 @@ const theme = {
 const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
   return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
-const state = { me: null, tab: 'dash', date: null, project: 'all' };
+const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all' };
+/* One chosen day per project ('' = that project's latest pull day). A view only ever reads/writes its own project's day. */
+const pjKey = () => (state.project && state.project !== 'all' ? state.project : 'water');
+const pdate = (k) => (state.dates[k || pjKey()] || '');
+const setPdate = (k, v) => { state.dates[k || pjKey()] = v || ''; };
 
 async function boot() {
   // Show the login form immediately on first load instead of a blank page while /api/me loads (owner request 2026-12-01); a valid session swaps it for the app.
@@ -525,12 +534,12 @@ async function waterReasonAdmin() {
 }
 async function viewDash() {
   await waterReasonsLoad();
-  const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : ''));
-  state.date = d.date;
+  const d = await api('/api/dashboard' + (pdate('water') ? `?date=${encodeURIComponent(pdate('water'))}` : ''));
+  setPdate('water', d.date);
   (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
   const di = d.dates.indexOf(d.date);
-  const go = (k) => { state.date = d.dates[k]; render(); };
-  const sel = h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { state.date = e.target.value; render(); } },
+  const go = (k) => { setPdate('water', d.dates[k]); render(); };
+  const sel = h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { setPdate('water', e.target.value); render(); } },
     d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x)));
   const prevB = h('button', { class: 'btn sm', disabled: di <= 0, onclick: () => go(di - 1) }, 'السابق');
   const nextB = h('button', { class: 'btn sm', disabled: di >= d.dates.length - 1, onclick: () => go(di + 1) }, 'التالي');
@@ -653,7 +662,7 @@ async function viewHistory() {
     h('td', { class: 'num' }, x.date), h('td', { class: 'num' }, fmt(x.shipments)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, x.problemPct + '%'),
     h('td', { class: 'num hide-sm' }, x.expiring ? h('span', { class: 'badge warn' }, x.daysLeft <= 0 ? 'النهاردة' : `باقي ${x.daysLeft} يوم`) : `${x.daysLeft} يوم`),
     h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
-      h('button', { class: 'btn sm primary', onclick: () => { state.date = x.date; state.tab = 'dash'; render(); } }, 'فتح'),
+      h('button', { class: 'btn sm primary', onclick: () => { setPdate('water', x.date); state.tab = 'dash'; render(); } }, 'فتح'),
       h('a', { class: 'btn sm', href: '/api/report.csv?date=' + x.date, download: '' }, 'تنزيل')))));
   return [hero, warn, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'التقارير المحفوظة'), h('span', { class: 'meta' }, `${d.list.length} يوم`)),
     h('div', { class: 'cardbody', style: 'padding:0' }, d.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الشحنات', 'العدادات', '% مشاكل', 'يتمسح بعد', ''].map((x, i) => h('th', { class: i === 4 ? 'hide-sm' : '' }, x)))), h('tbody', {}, rows))) : h('p', { style: 'padding:16px' }, 'مفيش تقارير لسه.')))];
@@ -700,9 +709,9 @@ function listTable(rows, cols, opts = {}) {
 }
 // "Problem meter serials sheet" card: one project (pk) or all of them; always shown, even with zero counts
 async function problemSheetCard(pk) {
-  const d = await api('/api/problem-sheet?project=' + pk); const all = pk === 'all';
+  const d = await api('/api/problem-sheet?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : '')); const all = pk === 'all';
     const cols = [...(all ? [{ h: 'المشروع', v: (x) => x.project }] : []), { h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
-  return { d, card: h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/problem-sheet?format=csv&project=' + pk, download: '' }, 'تنزيل CSV'))),
+  return { d, card: h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/problem-sheet?format=csv&project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : ''), download: '' }, 'تنزيل CSV'))),
     h('div', { class: 'cardbody' }, statChips([['عدد العدادات', d.meters], ['إجمالي الشحنات', d.shipments]]), listTable(d.rows || [], cols))) };
 }
 async function viewMeters() {
@@ -818,7 +827,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 function projNav() {
   const cur = state.project || 'water';
-  const pick = (k) => { state.project = k; state.date = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
+  const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     h('div', { class: 'ptitle' }, 'المشاريع'),
@@ -827,20 +836,20 @@ function projNav() {
     ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')));
 }
 async function viewElecDash(pk, p) {
-  const d = await api('/api/proj-dashboard?project=' + pk + (state.date ? '&date=' + encodeURIComponent(state.date) : ''));
-  state.date = d.date; (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
-  const di = d.dates.indexOf(d.date); const go = (k) => { state.date = d.dates[k]; render(); };
+  const d = await api('/api/proj-dashboard?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : ''));
+  setPdate(pk, d.date); (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
+  const di = d.dates.indexOf(d.date); const go = (k) => { setPdate(pk, d.dates[k]); render(); };
   const hero = h('div', { class: 'hero' }, h('h1', {}, p.name), h('div', { class: 'sub' }, d.date ? ['تقرير يوم ', h('bdi', { dir: 'ltr' }, d.date)] : 'مشروع كهرباء'));
   const toolbar = d.dates.length ? h('div', { class: 'toolbar daynav' }, h('span', { class: 'lbl' }, 'تاريخ التقرير'), h('button', { class: 'btn sm', disabled: di <= 0, onclick: () => go(di - 1) }, 'السابق'),
-    h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { state.date = e.target.value; render(); } }, d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x))),
+    h('select', { 'aria-label': 'تاريخ التقرير', onchange: (e) => { setPdate(pk, e.target.value); render(); } }, d.dates.slice().reverse().map((x) => h('option', { value: x, selected: x === d.date }, x))),
     h('button', { class: 'btn sm', disabled: di >= d.dates.length - 1, onclick: () => go(di + 1) }, 'التالي')) : null;
   const dv = ['completed', 'pending'].includes(state.dview) ? state.dview : 'problems';
   const sw = h('div', { class: 'seg', role: 'tablist' }, [['completed', 'Success'], ['pending', 'In Progress'], ['problems', 'Failed']].map(([k, l]) => h('button', { class: 'btn' + (dv === k ? ' on' : ''), role: 'tab', 'aria-selected': String(dv === k), onclick: () => { state.dview = k; state.tabAnim = false; render(); } }, l)));
   const flow = await projFlow(pk); const chips = projChips();
   if (!d.dates.length) return [chips, hero, sw, h('p', { class: 'notice' }, 'لسه مفيش بيانات للمشروع ده. هتظهر هنا أول ما الـpuller يسحب.'), flow];
   if (dv === 'pending') {
-    const pd = await api('/api/proj-pending?project=' + pk); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
-    const pstc = await api('/api/proj-status-counter?project=' + pk).catch(() => null); const pcc = counterCard(pstc);
+    const pd = await api('/api/proj-pending?project=' + pk + '&date=' + encodeURIComponent(d.date)); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
+    const pstc = await api('/api/proj-status-counter?project=' + pk + '&date=' + encodeURIComponent(d.date)).catch(() => null); const pcc = counterCard(pstc);
     return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial || '—' }, { h: 'الوحدة', v: (x) => x.unit, cls: 'unitx' }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map((id) => h('div', {}, id))) }, { h: 'تاريخ الشحنة', v: (x) => (x.dates || []).map((d) => String(d).slice(0, 16)).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.dates || []).map((d) => h('div', {}, String(d).slice(0, 16)))), num: true }, { h: 'الشحنات', v: (x) => x.shipments, node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map(() => h('div', {}, '1'))) }]) /* owner request 2026-12-02: one RCH per line with its own date on the same line (ids/dates are index-aligned from the server), unit spread on one line, count 1 per line */ : h('p', { class: 'notice' }, 'فاضي.')))];
   }
   if (dv === 'completed') {
@@ -851,7 +860,7 @@ async function viewElecDash(pk, p) {
     return [chips, hero, toolbar, sw, L.length ? h('div', { class: 'grid' }, pieC, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب سبب الحل')), h('div', { class: 'cardbody' }, tb(['سبب الحل', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, dlNum(fmt(v), 'success', 'meters', k))))))),
       h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي اتحلت'), dlNum('تنزيل', 'success', 'meters')), h('div', { class: 'cardbody' }, tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))))) : h('p', { class: 'notice' }, 'فاضي لحد ما الفني يسجل عدادات اتحلت.'), flow, meterSearch(pk)];
   }
-  const stc = await api('/api/proj-status-counter?project=' + pk).catch(() => null);
+  const stc = await api('/api/proj-status-counter?project=' + pk + '&date=' + encodeURIComponent(d.date)).catch(() => null);
   const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); 
   return [chips, hero, toolbar, sw, h('div', { class: 'grid' }, cards), d.trend && d.trend.series.length ? trendCard(d.trend, d.charts.length) : null, flow, meterSearch(pk)];
 }
@@ -862,7 +871,7 @@ async function viewProject() {
   const pj = (await api('/api/projects').catch(() => ({ projects: {} }))).projects || {}; const pt = (k) => (pj[k] && pj[k].totals) || [0, 0, 0, 0]; let dayNote = '';
   if (cur !== 'all') { vals = pt(cur); if (pj[cur] && pj[cur].day) dayNote = pj[cur].day; }
   if (cur === 'all') {
-    const d = await api('/api/dashboard' + (state.date ? `?date=${state.date}` : '')).catch(() => null);
+    const d = await api('/api/dashboard' + (pdate('water') ? `?date=${encodeURIComponent(pdate('water'))}` : '')).catch(() => null);
     const w = d ? d.charts.slice(0, 4).map((c) => Number(c.value) || 0) : [0, 0, 0, 0];
     PROJECTS.forEach((x) => rows.push([x.name, ...(x.key === 'water' ? w : pt(x.key))]));
     vals = [0, 1, 2, 3].map((i) => rows.reduce((s, r) => s + (Number(r[i + 1]) || 0), 0));
@@ -928,7 +937,7 @@ async function projFlow(pk) {
   const bld = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'رقم المبنى (مثال: 1 أو 100)', dir: 'ltr', autocomplete: 'off', 'aria-label': 'رقم المبنى', onkeydown: (e) => { if (e.key === 'Enter') lookBuilding(); } });
   const bBox = h('div', {}); const bErr = h('div', { class: 'err', role: 'alert' });
   async function lookBuilding() { bErr.textContent = ''; bBox.replaceChildren(); const q = bld.value.trim(); if (!q) { bld.focus(); return; }
-    try { const r = await api('/api/proj-building?project=' + pk + '&b=' + encodeURIComponent(q));
+    try { const r = await api('/api/proj-building?project=' + pk + '&b=' + encodeURIComponent(q) + '&date=' + encodeURIComponent(pdate(pk)));
       const rows = r.meters.map((m) => h('tr', {}, h('td', { dir: 'ltr', class: 'num', 'data-l': window.xlLang.tr('العداد') }, m.serial), h('td', { dir: 'ltr', 'data-l': window.xlLang.tr('الوحدة') }, m.unit), h('td', { class: 'num', 'data-l': window.xlLang.tr('الشحنات') }, m.shipments), h('td', { 'data-l': 'State' }, ({ success: 'Success', field: 'Failed' }[m.group] || 'In Progress') + (m.reason ? ' · ' + m.reason : '')), h('td', {}, h('button', { class: 'btn sm', onclick: () => { serial.value = m.serial; look(); serial.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح العداد'))));
       bBox.replaceChildren(h('h4', {}, 'المبنى ', h('bdi', { dir: 'ltr' }, r.building), ' · ' + r.meters.length + ' عداد · ' + r.shipments + ' شحنة'), h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini ship-stack' }, h('thead', {}, h('tr', {}, ['العداد', 'الوحدة', 'الشحنات', 'State', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows)))); } catch (e) { bErr.textContent = e.message || 'حصل خطأ'; } }
   return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد أو مبنى')),
