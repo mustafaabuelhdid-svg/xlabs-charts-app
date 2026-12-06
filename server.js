@@ -1068,7 +1068,7 @@ async function handleCore(req, res) {
         // CSV of the exact list behind a number. scope: total | problem | progress | success ; unit: meters | shipments ; reason (success only)
         const dayQ = url.searchParams.get('day') || '', scope = url.searchParams.get('scope') || 'total', unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'shipments', reasonQ = url.searchParams.get('reason') || '';
         const d = url.searchParams.get('date') || latestShipDate() || ''; const rows = d ? db.prepare('SELECT id,amount,serial,unit,problem FROM shipments WHERE date=?').all(d) : [];
-        if (!rows.length || !['all', 'total', 'problem', 'progress', 'success'].includes(scope)) return json(res, 404, { error: 'تفاصيل الشحنات مش موجودة للتاريخ ده' });
+        if (!rows.length || !['total', 'problem', 'progress', 'success'].includes(scope)) return json(res, 404, { error: 'تفاصيل الشحنات مش موجودة للتاريخ ده' });
         const isNA = (x) => !x.problem || x.problem === 'N-A' || x.problem === 'بدون حالة'; const live = d === latestShipDate();
         const man = new Map(live ? db.prepare('SELECT serial, resolved FROM visits WHERE manual=1').all().map((x) => [x.serial, x.resolved]) : []);
         const ing = new Map(live ? db.prepare('SELECT serial, resolved, reason, note FROM visits WHERE manual=0 AND resolved=1').all().map((x) => [x.serial, x.reason || x.note || 'غير محدد']) : []);
@@ -1079,7 +1079,7 @@ async function handleCore(req, res) {
         const reasonOf = (x) => man.get(x.serial) === 1 ? (notes.get(String(x.id)) || 'غير محدد') : (ing.get(x.serial) || '');
         const isSucc = (x) => man.get(x.serial) === 1 || ing.has(x.serial); let list;
         if (scope === 'success') { list = rows.filter(isSucc); if (dayQ) list = list.filter((x) => dayOf(x) === dayQ); if (reasonQ) list = list.filter((x) => (man.get(x.serial) === 1 ? (notes.get(String(x.id)) ? notes.get(String(x.id)).split(' - ')[0] : 'غير محدد') : reasonOf(x)) === reasonQ); }
-        else { const rest = rows.filter((x) => man.get(x.serial) !== 1); const isPr = (x) => !isNA(x) || man.get(x.serial) === 0; list = scope === 'all' ? rows : scope === 'total' ? rest : scope === 'problem' ? rest.filter(isPr) : rest.filter((x) => !isPr(x)); }
+        else { const rest = rows.filter((x) => man.get(x.serial) !== 1); const isPr = (x) => !isNA(x) || man.get(x.serial) === 0; list = scope === 'total' ? rest : scope === 'problem' ? rest.filter(isPr) : rest.filter((x) => !isPr(x)); }
         // ONE sheet: every meter with all of its shipments and every field (meter columns repeat on each shipment row)
         const sst = new Map(live ? db.prepare('SELECT id, state, note, extra FROM shipment_status WHERE date=?').all(d).map((x) => [String(x.id), x]) : []);
         const SL = { progress: 'لسه جاري العمل', field: 'لم يتم حلها', success: 'تم الحل' };

@@ -64,7 +64,7 @@ function deltaEl(c) {
 }
 const KPI_EXPORT = { shipments: ['total', 'shipments'], meters: ['total', 'meters'], problemShipments: ['problem', 'shipments'], problemMeters: ['problem', 'meters'], naShipments: ['progress', 'shipments'], naMeters: ['progress', 'meters'] };
 function chartKpi(c) { const el = h('div', { class: 'kpi' }, '0'); countUp(el, c.value ?? 0, c.suffix || ''); const ex = c.config.source === 'totals' && KPI_EXPORT[c.config.metric];
-  if (ex) { const scp = ex[0] === 'total' ? (c.meta && c.meta.openMeters != null ? 'open' : (elecPk() ? 'total' : 'all')) : ex[0]; const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(scp, ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(scp, ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
+  if (ex) { const scp = ex[0] === 'total' && c.meta && c.meta.openMeters != null ? 'open' : ex[0]; const w = h('div', { class: 'kpi-dl', role: 'button', tabindex: '0', title: 'تنزيل القائمة (Excel)', onclick: () => exportList(scp, ex[1]), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); exportList(scp, ex[1]); } } }, el, h('span', { class: 'dlic', 'aria-hidden': 'true' }, '⬇')); return h('div', {}, w, deltaEl(c)); }
   return h('div', {}, el, deltaEl(c)); }
 
 function bdrill(code, v) {
