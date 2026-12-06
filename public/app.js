@@ -922,10 +922,10 @@ async function viewLegacy() {
   const cards = LEGACY_SHEETS.map((s, i) => {
     const sz = files[s.key] || 0;
     const info = ri && !rerr && ri.sheets ? ri.sheets[s.key] : null;
-    // a sheet with no date column cannot be counted for a day or a period: its file is the whole reference
-    const dated = !!(info && info.dateCol);
-    const n = info && dated ? Number(info.rows) || 0 : null;
-    const sub = info ? (dated ? 'مفلتر على ' + info.dateCol : 'مفيش عمود تاريخ — المرجع الكامل على السيرفر') : '';
+    // the pipeline uploads one set of files per build day, so the rows of the chosen day or period are the files' own rows;
+    // sheets that also carry a date column are filtered on it
+    const n = info ? Number(info.rows) || 0 : null;
+    const sub = info ? (info.dateCol ? 'مفلتر على ' + info.dateCol : 'صفوف ملفات اليوم/الفترة') : '';
     const href = '/api/legacy/download?file=' + s.key + dq + pq;
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
