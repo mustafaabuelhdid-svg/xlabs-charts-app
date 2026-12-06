@@ -25,6 +25,7 @@ const legacyLatest = () => legacyDays()[0] || '';
 const legacyDir = (day) => path.join(LEGACY_DIR, day || legacyLatest() || '_none');
 const legacyMeta = (day) => { try { return JSON.parse(fs.readFileSync(path.join(legacyDir(day), 'meta.json'), 'utf8')); } catch { return null; } };
 const saveLegacyMeta = (m, day) => { const d = legacyDir(day); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'meta.json'), JSON.stringify(m, null, 2)); };
+const { PassThrough } = require('node:stream');
 const LEGACY_DATE_COLS = ['meterlastupdate', 'lastupdate'];
 const parseCsv = (text) => {
   const s = String(text || '').replace(/^\ufeff/, ''); const rows = []; let row = []; let cell = ''; let q = false;
@@ -37,6 +38,25 @@ const parseCsv = (text) => {
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((x) => String(x).trim() !== ''));
+};
+// one CSV line into cells; only lines that actually contain a quote pay for the scanner
+const splitLine = (line) => {
+  if (line.indexOf('"') === -1) return line.split(',');
+  const out = []; let cell = ''; let q = false;
+  for (let i = 0; i < line.length; i++) { const c = line[i];
+    if (q) { if (c === '"') { if (line[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { out.push(cell); cell = ''; }
+    else cell += c;
+  }
+  out.push(cell); return out;
+};
+// the n-th field of a line without building the whole row
+const nthField = (line, n) => {
+  if (n <= 0) { const e = line.indexOf(','); return e < 0 ? line : line.slice(0, e); }
+  let at = 0;
+  for (let k = 0; k <= n; k++) { const e = line.indexOf(',', at); if (e < 0) return k === n ? line.slice(at) : ''; if (k === n) return line.slice(at, e); at = e + 1; }
+  return '';
 };
 // accepts 2026-11-15, 15/11/2026, 15-11-2026, with or without a time; returns YYYY-MM-DD or ''
 const legacyDate = (v) => {
@@ -52,17 +72,173 @@ const legacyDateIdx = (head) => {
   for (const want of LEGACY_DATE_COLS) { const i = head.findIndex((h) => norm(h) === want); if (i >= 0) return i; }
   return head.findIndex((h) => norm(h).includes('lastupdate'));
 };
-// rows of one CSV inside [from,to] on the Meter Last Update column; without that column every row is kept
-const legacySlice = (text, from, to) => {
-  const rows = parseCsv(text);
-  if (!rows.length) return { cols: [], rows: [], total: 0, dateCol: '' };
-  const cols = rows[0].map((h) => String(h).trim()); const idx = legacyDateIdx(cols); const body = rows.slice(1);
-  const kept = idx < 0 ? body : body.filter((r) => { const d = legacyDate(r[idx]); return !!d && d >= from && d <= to; });
-  return { cols, rows: kept, total: body.length, dateCol: idx < 0 ? '' : cols[idx] };
-};
-const legacyObjs = (sl) => sl.rows.map((r) => { const o = {}; sl.cols.forEach((c, i) => { o[c] = r[i] == null ? '' : r[i]; }); return o; });
 const legacyReadCsv = (base, key) => { try { return fs.readFileSync(path.join(legacyDir(base), LEGACY_FILES[key]), 'utf8'); } catch { return ''; } };
 const legacyRangeBase = (day) => legacyDay(day) || legacyLatest();
+const legacyDaysInRange = (from, to) => legacyDays().filter((d) => d >= from && d <= to).sort();
+// the days a period covers; a period with no uploaded day falls back to the chosen day
+const legacyPeriodDays = (from, to, day) => { const ds = legacyDaysInRange(from, to); if (ds.length) return ds; const b = legacyRangeBase(day); return b ? [b] : []; };
+const legacySheetHead = (days, key) => {
+  for (const d of days) {
+    const t = legacyReadCsv(d, key); if (!t) continue;
+    const nl = t.indexOf('\n'); const line = (nl < 0 ? t : t.slice(0, nl)).replace(/\r$/, '').replace(/^\ufeff/, '');
+    if (!line) continue;
+    return { day: d, cols: splitLine(line).map((h) => String(h).trim()) };
+  }
+  return { day: '', cols: [] };
+};
+// rows of one sheet across the period's day folders: header once, the same row never twice,
+// and rows of a sheet that carries "Meter Last Update" kept only inside [from,to].
+// Nothing is materialised as objects: lines are filtered one at a time so a 60k-row sheet stays cheap.
+function* legacySheetRows(days, key, from, to) {
+  let idx = null; const seen = new Set();
+  for (const d of days) {
+    const text = legacyReadCsv(d, key); if (!text) continue;
+    const lines = text.split('\n');
+    if (!lines.length) continue;
+    if (idx === null) { const head = splitLine(lines[0].replace(/\r$/, '').replace(/^\ufeff/, '')).map((h) => String(h).trim()); idx = legacyDateIdx(head); }
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i].replace(/\r$/, '');
+      if (!line) continue;
+      if (idx >= 0) { const dt = legacyDate(nthField(line, idx)); if (!dt || dt < from || dt > to) continue; }
+      if (seen.has(line)) continue; seen.add(line);
+      yield splitLine(line);
+    }
+  }
+}
+const legacyCountRows = (days, key, from, to) => { let n = 0; for (const _ of legacySheetRows(days, key, from, to)) n++; return n; };
+const legacySheetCsv = (days, key, from, to) => {
+  const head = legacySheetHead(days, key); if (!head.cols.length) return null;
+  const out = ['\ufeff' + head.cols.map(csvCell).join(',')];
+  for (const r of legacySheetRows(days, key, from, to)) out.push(r.map(csvCell).join(','));
+  return out.join('\r\n');
+};
+
+// ---------- xlsx as a stream: rows go into deflate in batches, never one giant string ----------
+const XLSX_ESC = (v) => String(v == null ? '' : v).replace(/[&<>\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || ''));
+const xlCol = (i) => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+const rowXml = (cells, n) => '<row r="' + n + '">' + cells.map((v, ci) => {
+  if (v == null || v === '') return '';
+  const ref = xlCol(ci) + n;
+  return typeof v === 'number' && Number.isFinite(v) ? '<c r="' + ref + '"><v>' + v + '</v></c>' : '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + XLSX_ESC(v) + '</t></is></c>';
+}).join('') + '</row>';
+function* sheetChunks(sheet) {
+  yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (sheet.rtl === false ? '' : ' rightToLeft="1"') + ' workbookViewId="0"/></sheetViews><sheetData>';
+  let n = 0; let buf = [];
+  if (sheet.cols && sheet.cols.length) { n = 1; buf.push(rowXml(sheet.cols, 1)); }
+  for (const r of sheet.rows) { n++; buf.push(rowXml(r, n)); if (buf.length >= 500) { yield buf.join(''); buf = []; } }
+  if (buf.length) { yield buf.join(''); buf = []; }
+  yield '</sheetData></worksheet>';
+}
+const CRC_T = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c; } return t; })();
+const crc32 = (buf, crc = 0) => { let c = ~crc; for (let i = 0; i < buf.length; i++) c = CRC_T[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (~c) >>> 0; };
+// zip with data descriptors: each sheet starts flowing to the client while the next one is still being read
+async function zipWrite(out, files) {
+  const cen = []; let off = 0;
+  for (const f of files) {
+    const nm = Buffer.from(f.name, 'utf8');
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0808, 6); lh.writeUInt16LE(8, 8); lh.writeUInt32LE(0x00210000, 10); lh.writeUInt16LE(nm.length, 26);
+    out.write(lh); out.write(nm);
+    const def = zlib.createDeflateRaw({ level: 1 });
+    let crc = 0; let usize = 0; let csize = 0;
+    def.on('data', (c) => { csize += c.length; });
+    def.pipe(out, { end: false });
+    const done = new Promise((res2, rej) => { def.on('end', res2); def.on('error', rej); });
+    for (const ch of f.chunks) {
+      const b = Buffer.isBuffer(ch) ? ch : Buffer.from(ch, 'utf8');
+      crc = crc32(b, crc); usize += b.length; // crc is over the uncompressed bytes, not the deflated ones
+      if (!def.write(b)) await new Promise((r) => def.once('drain', r));
+    }
+    def.end(); await done;
+    const dd = Buffer.alloc(16); dd.writeUInt32LE(0x08074b50, 0); dd.writeUInt32LE(crc >>> 0, 4); dd.writeUInt32LE(csize, 8); dd.writeUInt32LE(usize, 12);
+    out.write(dd);
+    const ch2 = Buffer.alloc(46);
+    ch2.writeUInt32LE(0x02014b50, 0); ch2.writeUInt16LE(20, 4); ch2.writeUInt16LE(20, 6); ch2.writeUInt16LE(0x0808, 8); ch2.writeUInt16LE(8, 10); ch2.writeUInt32LE(0x00210000, 12); ch2.writeUInt32LE(crc >>> 0, 16); ch2.writeUInt32LE(csize, 20); ch2.writeUInt32LE(usize, 24); ch2.writeUInt16LE(nm.length, 28); ch2.writeUInt32LE(off, 42);
+    cen.push(ch2, nm);
+    off += 30 + nm.length + csize + 16;
+  }
+  const cd = Buffer.concat(cen); const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  out.write(cd); out.write(end);
+}
+const LEGACY_SHEETS_META = [['modified', 'Modified Modems'], ['new', 'New Modems'], ['meter', 'Meter Details'], ['customer', 'Customer Publish']];
+const LEGACY_CACHE = path.join(LEGACY_DIR, '.cache');
+const legacyCacheId = (days, from, to) => {
+  const h = crypto.createHash('sha1'); h.update(from + '|' + to);
+  for (const d of days) for (const f of Object.values(LEGACY_FILES)) { try { const st = fs.statSync(path.join(legacyDir(d), f)); h.update(d + '|' + f + '|' + st.size + '|' + Math.floor(st.mtimeMs)); } catch { h.update(d + '|' + f + '|-'); } }
+  return h.digest('hex').slice(0, 16);
+};
+const legacyCachePath = (id, ext) => { fs.mkdirSync(LEGACY_CACHE, { recursive: true }); return path.join(LEGACY_CACHE, id + '.' + ext); };
+// counts per sheet for a period; kept next to the workbook so a repeat view does not re-read the files
+const legacyPeriodCounts = (days, from, to) => {
+  const id = legacyCacheId(days, from, to); const cp = legacyCachePath(id, 'json');
+  try { return JSON.parse(fs.readFileSync(cp, 'utf8')); } catch {}
+  const out = { id, from, to, days, sheets: {} };
+  for (const [k] of LEGACY_SHEETS_META) {
+    const head = legacySheetHead(days, k); const dated = head.cols.length ? legacyDateIdx(head.cols) : -1;
+    out.sheets[k] = { rows: legacyCountRows(days, k, from, to), dateCol: dated >= 0 ? head.cols[dated] : '', day: head.day };
+  }
+  try { fs.writeFileSync(cp, JSON.stringify(out)); } catch {}
+  return out;
+};
+const legacyWorkbookFiles = (days, from, to) => LEGACY_SHEETS_META.map(([k, name]) => ({ name, cols: legacySheetHead(days, k).cols, rows: legacySheetRows(days, k, from, to), rtl: false }));
+const legacyWorkbookParts = (sheets) => [
+  { name: '[Content_Types].xml', chunks: (function* () { yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' + sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>'; })() },
+  { name: '_rels/.rels', chunks: (function* () { yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'; })() },
+  { name: 'xl/workbook.xml', chunks: (function* () { yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map((s, i) => '<sheet name="' + XLSX_ESC(s.name).slice(0, 31) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>'; })() },
+  { name: 'xl/_rels/workbook.xml.rels', chunks: (function* () { yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') + '</Relationships>'; })() },
+  ...sheets.map((s, i) => ({ name: 'xl/worksheets/sheet' + (i + 1) + '.xml', chunks: sheetChunks(s) })),
+];
+// one workbook per period, cached on disk; the first build streams straight to the client
+const LEGACY_BUILDING = new Set();
+async function legacyWriteWorkbook(out, sheets) { await zipWrite(out, legacyWorkbookParts(sheets)); }
+const legacyPeriodFile = async (days, from, to) => {
+  const id = legacyCacheId(days, from, to); const cp = legacyCachePath(id, 'xlsx');
+  if (fs.existsSync(cp)) return cp;
+  const sheets = legacyWorkbookFiles(days, from, to);
+  if (!sheets.some((s) => s.cols.length)) return '';
+  const tmp = cp + '.' + process.pid + '.part';
+  const ws = fs.createWriteStream(tmp);
+  try {
+    const out = { write: (b) => ws.write(b) };
+    await legacyWriteWorkbook(out, sheets);
+    ws.end(); await new Promise((r) => ws.once('close', r));
+    fs.renameSync(tmp, cp);
+  } catch (e) { try { ws.destroy(); } catch {} try { fs.unlinkSync(tmp); } catch {} throw e; }
+  return cp;
+};
+const legacyWarmWorkbook = (days, from, to) => {
+  const id = legacyCacheId(days, from, to); if (LEGACY_BUILDING.has(id)) return;
+  const cp = legacyCachePath(id, 'xlsx'); if (fs.existsSync(cp)) return;
+  LEGACY_BUILDING.add(id);
+  legacyPeriodFile(days, from, to).catch((e) => console.error('legacy warm failed:', e.message)).finally(() => LEGACY_BUILDING.delete(id));
+};
+const LEGACY_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const legacyRangeName = (from, to) => 'legacy-modems-' + from.replace(/-/g, '') + '-' + to.replace(/-/g, '') + '.xlsx';
+// answers immediately, then streams the workbook: a slow build never looks like a dead request to the proxy
+const legacySendWorkbook = async (res, days, from, to) => {
+  const id = legacyCacheId(days, from, to); const cp = legacyCachePath(id, 'xlsx');
+  const head = { 'Content-Type': LEGACY_XLSX, 'Content-Disposition': 'attachment; filename="' + legacyRangeName(from, to) + '"', 'Cache-Control': 'no-store' };
+  if (fs.existsSync(cp)) { res.writeHead(200, Object.assign({ 'Content-Length': fs.statSync(cp).size }, head)); return fs.createReadStream(cp).pipe(res); }
+  const sheets = legacyWorkbookFiles(days, from, to);
+  if (!sheets.some((s) => s.cols.length)) return json(res, 404, { error: 'مفيش ملفات في الفترة دي' });
+  res.writeHead(200, head);
+  const tmp = cp + '.' + process.pid + '.' + Date.now() + '.part';
+  const ws = fs.createWriteStream(tmp); const pt = new PassThrough();
+  let aborted = false; res.on('close', () => { if (!res.writableFinished) aborted = true; });
+  pt.pipe(res); pt.pipe(ws);
+  try {
+    await legacyWriteWorkbook(pt, sheets);
+    pt.end();
+    await new Promise((r) => ws.once('close', r));
+    if (aborted) { try { fs.unlinkSync(tmp); } catch {} } else fs.renameSync(tmp, cp);
+  } catch (e) {
+    console.error('legacy range build failed:', e.message);
+    try { pt.destroy(); ws.destroy(); } catch {}
+    try { fs.unlinkSync(tmp); } catch {}
+    try { res.destroy(); } catch {}
+  }
+};
 // an older build kept one flat set of files in the legacy folder: move it into its dated folder once
 const migrateLegacyFlat = () => { try {
   if (legacyDays().length) return;
@@ -929,40 +1105,31 @@ async function handleCore(req, res) {
         return json(res, 200, { available: !!files.workbook, date: day, days, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
       }
       if (p === '/api/legacy/dates' && method === 'GET') return json(res, 200, { days: legacyDays() });
-      // period mode: one file with Modified + New filtered on "Meter Last Update", the two reference sheets complete
+      // a period covers every build day in it: all four sheets are read from those day files and filtered on their date column
       if (p === '/api/legacy/range-info' && method === 'GET') {
         const from = legacyDay(url.searchParams.get('from')); const to = legacyDay(url.searchParams.get('to')) || from;
         if (!from || !to || from > to) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
-        const base = legacyRangeBase(url.searchParams.get('date'));
-        const mod = legacySlice(legacyReadCsv(base, 'modified'), from, to), nw = legacySlice(legacyReadCsv(base, 'new'), from, to);
-        const meter = legacySlice(legacyReadCsv(base, 'meter'), from, to), cust = legacySlice(legacyReadCsv(base, 'customer'), from, to);
-        return json(res, 200, { from, to, base, modified: { rows: mod.rows.length, total: mod.total, dateCol: mod.dateCol }, new: { rows: nw.rows.length, total: nw.total, dateCol: nw.dateCol }, meter: { rows: meter.rows.length, total: meter.total }, customer: { rows: cust.rows.length, total: cust.total } });
+        const days = legacyPeriodDays(from, to, url.searchParams.get('date'));
+        if (!days.length) return json(res, 200, { from, to, days: [], sheets: {} });
+        const c = legacyPeriodCounts(days, from, to);
+        legacyWarmWorkbook(days, from, to);
+        return json(res, 200, { from, to, days, sheets: c.sheets });
       }
       if (p === '/api/legacy/range' && method === 'GET') {
         const from = legacyDay(url.searchParams.get('from')); const to = legacyDay(url.searchParams.get('to')) || from;
         if (!from || !to || from > to) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
-        const base = legacyRangeBase(url.searchParams.get('date'));
-        const mk = (name, sl) => ({ name, cols: sl.cols, rows: legacyObjs(sl), rtl: false });
-        const sheets = [
-          mk('Modified Modems', legacySlice(legacyReadCsv(base, 'modified'), from, to)),
-          mk('New Modems', legacySlice(legacyReadCsv(base, 'new'), from, to)),
-          mk('Meter Details', legacySlice(legacyReadCsv(base, 'meter'), from, to)),
-          mk('Customer Publish', legacySlice(legacyReadCsv(base, 'customer'), from, to)),
-        ];
-        if (!sheets.some((s) => s.cols.length)) return json(res, 404, { error: 'مفيش ملفات لليوم ده' });
-        const buf = xlsxBuffer(sheets);
-        const nm = 'legacy-modems-' + from.replace(/-/g, '') + '-' + to.replace(/-/g, '') + '.xlsx';
-        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="' + nm + '"', 'Cache-Control': 'no-store' });
-        return res.end(buf);
+        const days = legacyPeriodDays(from, to, url.searchParams.get('date'));
+        if (!days.length) return json(res, 404, { error: 'مفيش ملفات في الفترة دي' });
+        return legacySendWorkbook(res, days, from, to);
       }
       if (p === '/api/legacy/download' && method === 'GET') {
         const key = String(url.searchParams.get('file') || 'workbook'); const f = LEGACY_FILES[key]; if (!f) return json(res, 400, { error: 'unknown file' });
         const day = legacyDay(url.searchParams.get('date')) || legacyLatest() || '';
         const fp = path.join(legacyDir(day), f); if (!day || !fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
         const rfrom = legacyDay(url.searchParams.get('from')); const rto = legacyDay(url.searchParams.get('to')) || rfrom;
-        if (rfrom && rto && rfrom <= rto && (key === 'modified' || key === 'new')) {
-          const sl = legacySlice(legacyReadCsv(day, key), rfrom, rto); if (!sl.cols.length) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
-          const csv = '\ufeff' + [sl.cols, ...sl.rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+        if (rfrom && rto && rfrom <= rto && key !== 'workbook') {
+          const days = legacyPeriodDays(rfrom, rto, day);
+          const csv = days.length ? legacySheetCsv(days, key, rfrom, rto) : null; if (!csv) return json(res, 404, { error: 'مفيش ملف في الفترة دي' });
           const nm2 = 'legacy-modems-' + key + '-' + rfrom.replace(/-/g, '') + '-' + rto.replace(/-/g, '') + '.csv';
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + nm2 + '"', 'Cache-Control': 'no-store' });
           return res.end(csv);

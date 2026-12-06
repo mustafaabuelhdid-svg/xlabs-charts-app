@@ -852,8 +852,8 @@ function projNav() {
 }
 /* ---------- legacy modem ---------- */
 const LEGACY_SHEETS = [
-  { key: 'modified', name: 'Modified Modems', dated: true },
-  { key: 'new', name: 'New Modems', dated: true },
+  { key: 'modified', name: 'Modified Modems' },
+  { key: 'new', name: 'New Modems' },
   { key: 'meter', name: 'Meter Details' },
   { key: 'customer', name: 'Customer Publish' },
 ];
@@ -875,8 +875,10 @@ async function viewLegacy() {
   if (day) state.ldate = day;
   const both = !!(state.lfrom && state.lto); const per = both ? { from: state.lfrom, to: state.lto } : null;
   const badRange = both && state.lfrom > state.lto;
-  const ri = (per && !badRange && m.available) ? await api('/api/legacy/range-info?from=' + per.from + '&to=' + per.to + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
-  const pq = per && !badRange ? '&from=' + per.from + '&to=' + per.to : '';
+  // every sheet is counted for the chosen day, or for the chosen period when one is set
+  const scope = per || (day ? { from: day, to: day } : null);
+  const ri = (scope && !badRange && m.available) ? await api('/api/legacy/range-info?from=' + scope.from + '&to=' + scope.to + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
+  const pq = scope && !badRange ? '&from=' + scope.from + '&to=' + scope.to : '';
   const bt = built ? new Date(built.replace(' ', 'T')) : null;
   const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
   const admin = !!(state.me && state.me.role === 'admin');
@@ -913,16 +915,18 @@ async function viewLegacy() {
   const wb = per ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف الفترة الكامل'),
     h('span', { class: 'meta' }, lDayNum(per.from) + ' - ' + lDayNum(per.to))),
     h('div', { class: 'cardbody' }, rerr ? h('span', { class: 'btn primary block', 'aria-disabled': 'true' }, 'تنزيل ملف الفترة (Excel)') : h('a', { class: 'btn primary block', href: '/api/legacy/range?from=' + per.from + '&to=' + per.to + dq, download: '' }, 'تنزيل ملف الفترة (Excel)'),
-      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, 'Modified و New مفلترين على الفترة، و Meter Details و Customer Publish كاملين كمرجع.')))
+      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, 'الأربع شيتات مفلترين على نفس الفترة، وأي صف متكرر في أكتر من يوم بيتحسب مرة واحدة.')))
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
       h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
         m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
   const cards = LEGACY_SHEETS.map((s, i) => {
     const sz = files[s.key] || 0;
-    const info = ri && !rerr ? ri[s.key] : null;
-    const n = info ? Number(info.rows) || 0 : (m.sheets || []).find((x) => x.key === s.key) ? Number((m.sheets || []).find((x) => x.key === s.key).rows) || 0 : null;
-    const sub = info && s.dated ? 'من إجمالي ' + fmt(info.total) : (info ? 'كامل' : '');
-    const href = '/api/legacy/download?file=' + s.key + dq + (s.dated ? pq : '');
+    const info = ri && !rerr && ri.sheets ? ri.sheets[s.key] : null;
+    // a sheet with no date column cannot be counted for a day or a period: its file is the whole reference
+    const dated = !!(info && info.dateCol);
+    const n = info && dated ? Number(info.rows) || 0 : null;
+    const sub = info ? (dated ? 'مفلتر على ' + info.dateCol : 'مفيش عمود تاريخ — المرجع الكامل على السيرفر') : '';
+    const href = '/api/legacy/download?file=' + s.key + dq + pq;
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
       h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع'),
