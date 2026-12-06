@@ -57,7 +57,7 @@
     'ملفات المودمات': 'Modem files', 'آخر بناء: ': 'Last build: ', 'لسه مفيش نسخة مرفوعة': 'No build uploaded yet',
     'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.': 'No build uploaded yet. The files will appear here once the pipeline uploads them.',
     'ملف المودمات الكامل': 'Full modems workbook', 'تنزيل الوركبوك (Excel)': 'Download workbook (Excel)',
-    'مش مرفوع': 'Not uploaded', 'البناء اليومي ٥:٤٥ مساءً (توقيت القاهرة)': 'Daily build at 5:45 PM (Cairo time)',
+    'مش مرفوع': 'Not uploaded', 'البناء اليومي ٥:٤٥ مساءً (توقيت القاهرة)': 'Daily build at 5:45 PM (Cairo time)', 'التقرير اليومي': 'Daily Report',
     'اطلب بناء جديد': 'Request a new build', 'بتبعت…': 'Sending…', 'اتبعت طلب البناء': 'Build request sent',
     'فيه طلب بناء في الانتظار بالفعل': 'A build request is already pending', 'طلب بناء في الانتظار': 'Build request pending',
     'آخر طلب بناء اتنفذ': 'Last build request completed', 'آخر طلب بناء فشل': 'Last build request failed',

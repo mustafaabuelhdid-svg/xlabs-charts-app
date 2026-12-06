@@ -841,14 +841,22 @@ function projNav() {
     item('all', 'الإجمالي', 'كل المشاريع'),
     h('div', { class: 'psep' }),
     ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')));
-  // Legacy Modem is its own section below PROJECTS, not one of the projects (owner request 2026-12-06).
-  const leg = h('button', { class: 'pitem' + (legacy ? ' on' : ''), type: 'button', 'aria-current': legacy ? 'page' : null, onclick: () => { state.tab = 'legacy'; state.tabAnim = true; render(); } },
-    h('span', { class: 'pname' }, 'Legacy Modem'), h('span', { class: 'psub' }, 'ملفات المودمات'));
+  // Legacy Modem is its own expandable section below PROJECTS (owner request 2026-12-06): it holds sub-pages,
+  // Daily Report is the first, and more sections will be added under it.
+  const legOpen = () => { try { return localStorage.getItem('xl-leg-open') !== '0'; } catch { return true; } };
+  const lo = legOpen();
+  const legHead = h('button', { class: 'phead', type: 'button', 'aria-expanded': String(lo), 'aria-controls': 'leglist', onclick: (e) => {
+    const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
+    const el = document.getElementById('leglist'); if (el) el.hidden = now;
+    try { localStorage.setItem('xl-leg-open', now ? '0' : '1'); } catch {}
+  } }, h('span', {}, 'Legacy Modem'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  const legList = h('div', { class: 'plist', id: 'leglist', hidden: !lo },
+    h('button', { class: 'pitem' + (legacy ? ' on' : ''), type: 'button', 'aria-current': legacy ? 'page' : null, onclick: () => { state.tab = 'legacy'; state.tabAnim = true; render(); } },
+      h('span', { class: 'pname' }, 'Daily Report'), h('span', { class: 'psub' }, 'التقرير اليومي')));
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     head, list,
     h('div', { class: 'psep' }),
-    h('div', { class: 'ptitle' }, 'Legacy Modem'),
-    leg);
+    legHead, legList);
 }
 /* ---------- legacy modem ---------- */
 const LEGACY_SHEETS = [
@@ -905,7 +913,7 @@ async function viewLegacy() {
     h('span', { class: 'lbl' }, 'إلى'),
     h('input', { type: 'date', 'aria-label': 'إلى تاريخ', value: state.lto, onchange: (e) => setR('lto', e.target.value) }),
     (state.lfrom || state.lto) ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { state.lfrom = ''; state.lto = ''; state.tabAnim = false; render(); } }, 'مسح الفترة') : null);
-  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Legacy Modem'),
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Daily Report'),
     h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'),
     per ? h('div', { class: 'sub' }, 'فترة: ', h('bdi', { dir: 'ltr' }, lDayNum(per.from)), ' - ', h('bdi', { dir: 'ltr' }, lDayNum(per.to)), day ? [' · ', 'من نسخة ', h('bdi', { dir: 'ltr' }, lDayNum(day))] : null) : null);
   if (!m.available) {
