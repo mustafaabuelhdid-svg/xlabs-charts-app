@@ -13,7 +13,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 // Legacy modem workbook: built outside the app (daily pipeline), uploaded here and served as-is.
 // One folder per build day: <DATA_DIR>/legacy/<YYYY-MM-DD>/{five files, meta.json}. Every day is kept.
 const LEGACY_DIR = path.join(DATA_DIR, 'legacy'); fs.mkdirSync(LEGACY_DIR, { recursive: true });
-const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv', meter_all: 'meter-details-all.csv', customer_all: 'customer-publish-all.csv', workbook_all: 'legacy-modems-all.xlsx' };
+const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv', meter_all: 'meter-details-all.csv', customer_all: 'customer-publish-all.csv', workbook_all: 'legacy-modems-all.xlsx', api_pending: 'api-pending.csv' };
 const LEGACY_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const legacyDay = (v) => { const s = String(v || '').trim().slice(0, 10); return LEGACY_DAY_RE.test(s) && !isNaN(new Date(s + 'T12:00:00Z').getTime()) ? s : ''; };
 const legacyDays = () => { try { return fs.readdirSync(LEGACY_DIR).filter((n) => {
@@ -161,7 +161,7 @@ async function zipWrite(out, files) {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
   out.write(cd); out.write(end);
 }
-const LEGACY_SHEETS_META = [['modified', 'Modified Modems'], ['new', 'New Modems'], ['meter', 'Meter Details'], ['customer', 'Customer Publish']];
+const LEGACY_SHEETS_META = [['modified', 'Modified Modems'], ['new', 'New Modems'], ['meter', 'Meter Details'], ['customer', 'Customer Publish'], ['api_pending', 'Create Meter Request']];
 const LEGACY_CACHE = path.join(LEGACY_DIR, '.cache');
 const legacyCacheId = (days, from, to) => {
   const h = crypto.createHash('sha1'); h.update(from + '|' + to);

@@ -856,6 +856,7 @@ const LEGACY_SHEETS = [
   { key: 'new', name: 'New Modems' },
   { key: 'meter', name: 'Meter Details' },
   { key: 'customer', name: 'Customer Publish' },
+  { key: 'api_pending', name: 'Create Meter Request' },
 ];
 const kbTxt = (n) => (!n ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 /* one build day per folder on the server; the page shows one chosen day, default = newest */
