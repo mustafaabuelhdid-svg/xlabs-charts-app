@@ -184,11 +184,13 @@ const legacySheetPlan = (key, scope, day) => {
   if (b && LEGACY_FILES[alt] && fs.existsSync(path.join(legacyDir(b), LEGACY_FILES[alt]))) return { days: [b], key: alt, from: LEGACY_ALL_FROM, to: LEGACY_ALL_TO };
   return { days: scope.days, key, from: LEGACY_ALL_FROM, to: LEGACY_ALL_TO };
 };
-const legacyScopeId = (scope, day) => crypto.createHash('sha1').update((scope.all ? 'all|' + scope.days.join(',') : scope.days.join(',') + '|' + scope.from + '|' + scope.to) + '|' + (day || '')).digest('hex').slice(0, 16);
+// the sheet list is part of the cache key, so adding a sheet never serves an older workbook or count
+const LEGACY_SHEETS_SIG = LEGACY_SHEETS_META.map((x) => x[0]).join('+');
+const legacyScopeId = (scope, day) => crypto.createHash('sha1').update(LEGACY_SHEETS_SIG + '|' + (scope.all ? 'all|' + scope.days.join(',') : scope.days.join(',') + '|' + scope.from + '|' + scope.to) + '|' + (day || '')).digest('hex').slice(0, 16);
 // counts per sheet for a period; kept next to the workbook so a repeat view does not re-read the files
 const legacyScopeCounts = (scope, day) => {
   const id = legacyScopeId(scope, day); const cp = legacyCachePath(id, 'json');
-  try { return JSON.parse(fs.readFileSync(cp, 'utf8')); } catch {}
+  try { const c = JSON.parse(fs.readFileSync(cp, 'utf8')); if (c && c.sheets && Object.keys(c.sheets).length === LEGACY_SHEETS_META.length) return c; } catch {}
   const out = { id, all: !!scope.all, from: scope.from, to: scope.to, days: scope.days, sheets: {} };
   for (const [k] of LEGACY_SHEETS_META) {
     const p = legacySheetPlan(k, scope, day); const head = legacySheetHead(p.days, p.key);
