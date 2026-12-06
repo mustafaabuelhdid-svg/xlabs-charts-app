@@ -64,7 +64,14 @@
     'آخر طلب بناء انتهت مهلته': 'Last build request expired', 'طلب البناء للأدمن بس': 'Only admins can request a build',
     'قديمة': 'Stale', 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'The last build is over 36 hours old. Request a new build if you need the latest one.',
     'تاريخ البناء': 'Build date', 'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.': 'This day was not uploaded. Pick another day from the list.',
+    'الفترة': 'Period', 'من': 'From', 'إلى': 'To', 'مسح الفترة': 'Clear period',
+    'ملف الفترة الكامل': 'Full period workbook', 'تنزيل ملف الفترة (Excel)': 'Download period workbook (Excel)',
+    'فترة: ': 'Period: ', 'من نسخة ': 'from build ', 'كامل': 'full',
+    'الفترة غلط: "من" لازم تبقى قبل "إلى".': 'Bad period: "From" must be before "To".',
+    'Modified و New مفلترين على الفترة، و Meter Details و Customer Publish كاملين كمرجع.': 'Modified and New are filtered to the period; Meter Details and Customer Publish are included in full as reference.',
+    'اختار الفترة صح (من - إلى)': 'Choose a valid period (From - To)',
   });
+  P.push([/^من إجمالي (.+)$/, 'of $1 total']);
   P.push([/^(\d{2}\/\d{2}\/\d{4}) · (.+)$/, (m, a, w) => `${a} · ${({ 'الأحد': 'Sunday', 'الاثنين': 'Monday', 'الثلاثاء': 'Tuesday', 'الأربعاء': 'Wednesday', 'الخميس': 'Thursday', 'الجمعة': 'Friday', 'السبت': 'Saturday' })[w] || w}`]);
   P.push([/^· ([\d,]+) عداد · ([\d,]+) شحنة$/, (m, a, b) => `· ${a} meters · ${b} charges`], [/^مفيش شحنات للمبنى (.+) في آخر سحب$/, (m, a) => `No charges for building ${a} in the latest pull`]);
   Object.assign(D, { 'المكان:': 'Location:', 'المشكلة والحالة:': 'Problem and status:', 'مفيش مشكلة متسجلة': 'No problem recorded', 'مفيش تعديلات متسجلة': 'No changes recorded', 'أسباب المشكلة (لم يُحل)': 'Problem reasons (not solved)', 'أسباب الحل (تم الحل)': 'Solved reasons (solved)', 'حالة العداد المسجلة': 'Recorded meter status', 'مفيش حالة متسجلة للعداد ده.': 'No status recorded for this meter.', 'مفيش سجل للعداد ده.': 'No history for this meter.', 'بحث برقم العداد': 'Search by meter number', 'العداد ده مش في آخر سحب للمشروع': 'This meter is not in the latest pull of the project' });
@@ -212,6 +219,12 @@
     'طلب البناء للأدمن بس': 'طلب البناء للمدير فقط',
     'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'مرّ على آخر بناء أكثر من ٣٦ ساعة. اطلب بناءً جديدًا إذا كنت تحتاج النسخة الأخيرة.',
     'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.': 'هذا اليوم غير مرفوع. اختر يومًا آخر من القائمة.',
+    'الفترة': 'الفترة', 'من': 'من', 'إلى': 'إلى', 'مسح الفترة': 'مسح الفترة',
+    'ملف الفترة الكامل': 'ملف الفترة الكامل', 'تنزيل ملف الفترة (Excel)': 'تنزيل ملف الفترة (Excel)',
+    'فترة: ': 'الفترة: ', 'من نسخة ': 'من نسخة ', 'كامل': 'كامل',
+    'الفترة غلط: "من" لازم تبقى قبل "إلى".': 'الفترة غير صحيحة: يجب أن يكون «من» قبل «إلى».',
+    'Modified و New مفلترين على الفترة، و Meter Details و Customer Publish كاملين كمرجع.': 'Modified و New مفلتران على الفترة، و Meter Details و Customer Publish كاملان كمرجع.',
+    'اختار الفترة صح (من - إلى)': 'اختر فترة صحيحة (من - إلى)',
   });
   const AP = [
     [/^اتحفظت\. العداد لسه في جاري العمل \((\S+) من (\S+) اتحلت\)$/, 'تم الحفظ. لا يزال العداد قيد العمل (تم حل $1 من $2)'],

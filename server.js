@@ -25,6 +25,44 @@ const legacyLatest = () => legacyDays()[0] || '';
 const legacyDir = (day) => path.join(LEGACY_DIR, day || legacyLatest() || '_none');
 const legacyMeta = (day) => { try { return JSON.parse(fs.readFileSync(path.join(legacyDir(day), 'meta.json'), 'utf8')); } catch { return null; } };
 const saveLegacyMeta = (m, day) => { const d = legacyDir(day); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'meta.json'), JSON.stringify(m, null, 2)); };
+const LEGACY_DATE_COLS = ['meterlastupdate', 'lastupdate'];
+const parseCsv = (text) => {
+  const s = String(text || '').replace(/^\ufeff/, ''); const rows = []; let row = []; let cell = ''; let q = false;
+  for (let i = 0; i < s.length; i++) { const c = s[i];
+    if (q) { if (c === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((x) => String(x).trim() !== ''));
+};
+// accepts 2026-11-15, 15/11/2026, 15-11-2026, with or without a time; returns YYYY-MM-DD or ''
+const legacyDate = (v) => {
+  const s = String(v == null ? '' : v).trim(); if (!s) return '';
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
+  m = s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})/);
+  if (m) return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+  const d = new Date(s); return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+};
+const legacyDateIdx = (head) => {
+  const norm = (h) => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  for (const want of LEGACY_DATE_COLS) { const i = head.findIndex((h) => norm(h) === want); if (i >= 0) return i; }
+  return head.findIndex((h) => norm(h).includes('lastupdate'));
+};
+// rows of one CSV inside [from,to] on the Meter Last Update column; without that column every row is kept
+const legacySlice = (text, from, to) => {
+  const rows = parseCsv(text);
+  if (!rows.length) return { cols: [], rows: [], total: 0, dateCol: '' };
+  const cols = rows[0].map((h) => String(h).trim()); const idx = legacyDateIdx(cols); const body = rows.slice(1);
+  const kept = idx < 0 ? body : body.filter((r) => { const d = legacyDate(r[idx]); return !!d && d >= from && d <= to; });
+  return { cols, rows: kept, total: body.length, dateCol: idx < 0 ? '' : cols[idx] };
+};
+const legacyObjs = (sl) => sl.rows.map((r) => { const o = {}; sl.cols.forEach((c, i) => { o[c] = r[i] == null ? '' : r[i]; }); return o; });
+const legacyReadCsv = (base, key) => { try { return fs.readFileSync(path.join(legacyDir(base), LEGACY_FILES[key]), 'utf8'); } catch { return ''; } };
+const legacyRangeBase = (day) => legacyDay(day) || legacyLatest();
 // an older build kept one flat set of files in the legacy folder: move it into its dated folder once
 const migrateLegacyFlat = () => { try {
   if (legacyDays().length) return;
@@ -592,7 +630,7 @@ function xlsxBuffer(sheets) {
   add('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map((s, i) => `<sheet name="${esc(s.name).slice(0, 31)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') + '</sheets></workbook>');
   add('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') + '</Relationships>');
   sheets.forEach((s, i) => { const all = [s.cols, ...s.rows.map((r) => s.cols.map((c) => r[c]))];
-    add(`xl/worksheets/sheet${i + 1}.xml`, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView rightToLeft="1" workbookViewId="0"/></sheetViews><sheetData>' + all.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => v == null || v === '' ? '' : (typeof v === 'number' && Number.isFinite(v) ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('') + '</row>').join('') + '</sheetData></worksheet>'); });
+    add(`xl/worksheets/sheet${i + 1}.xml`, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (s.rtl === false ? '' : ' rightToLeft="1"') + ' workbookViewId="0"/></sheetViews><sheetData>' + all.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => v == null || v === '' ? '' : (typeof v === 'number' && Number.isFinite(v) ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('') + '</row>').join('') + '</sheetData></worksheet>'); });
   // zip (deflate)
   const crcT = (b) => zlib.crc32(b); const parts = [], cen = []; let off = 0;
   for (const f of files) { const nm = Buffer.from(f.name); const def = zlib.deflateRawSync(f.data); const crc = crcT(f.data);
@@ -891,10 +929,44 @@ async function handleCore(req, res) {
         return json(res, 200, { available: !!files.workbook, date: day, days, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
       }
       if (p === '/api/legacy/dates' && method === 'GET') return json(res, 200, { days: legacyDays() });
+      // period mode: one file with Modified + New filtered on "Meter Last Update", the two reference sheets complete
+      if (p === '/api/legacy/range-info' && method === 'GET') {
+        const from = legacyDay(url.searchParams.get('from')); const to = legacyDay(url.searchParams.get('to')) || from;
+        if (!from || !to || from > to) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
+        const base = legacyRangeBase(url.searchParams.get('date'));
+        const mod = legacySlice(legacyReadCsv(base, 'modified'), from, to), nw = legacySlice(legacyReadCsv(base, 'new'), from, to);
+        const meter = legacySlice(legacyReadCsv(base, 'meter'), from, to), cust = legacySlice(legacyReadCsv(base, 'customer'), from, to);
+        return json(res, 200, { from, to, base, modified: { rows: mod.rows.length, total: mod.total, dateCol: mod.dateCol }, new: { rows: nw.rows.length, total: nw.total, dateCol: nw.dateCol }, meter: { rows: meter.rows.length, total: meter.total }, customer: { rows: cust.rows.length, total: cust.total } });
+      }
+      if (p === '/api/legacy/range' && method === 'GET') {
+        const from = legacyDay(url.searchParams.get('from')); const to = legacyDay(url.searchParams.get('to')) || from;
+        if (!from || !to || from > to) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
+        const base = legacyRangeBase(url.searchParams.get('date'));
+        const mk = (name, sl) => ({ name, cols: sl.cols, rows: legacyObjs(sl), rtl: false });
+        const sheets = [
+          mk('Modified Modems', legacySlice(legacyReadCsv(base, 'modified'), from, to)),
+          mk('New Modems', legacySlice(legacyReadCsv(base, 'new'), from, to)),
+          mk('Meter Details', legacySlice(legacyReadCsv(base, 'meter'), from, to)),
+          mk('Customer Publish', legacySlice(legacyReadCsv(base, 'customer'), from, to)),
+        ];
+        if (!sheets.some((s) => s.cols.length)) return json(res, 404, { error: 'مفيش ملفات لليوم ده' });
+        const buf = xlsxBuffer(sheets);
+        const nm = 'legacy-modems-' + from.replace(/-/g, '') + '-' + to.replace(/-/g, '') + '.xlsx';
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="' + nm + '"', 'Cache-Control': 'no-store' });
+        return res.end(buf);
+      }
       if (p === '/api/legacy/download' && method === 'GET') {
         const key = String(url.searchParams.get('file') || 'workbook'); const f = LEGACY_FILES[key]; if (!f) return json(res, 400, { error: 'unknown file' });
         const day = legacyDay(url.searchParams.get('date')) || legacyLatest() || '';
         const fp = path.join(legacyDir(day), f); if (!day || !fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
+        const rfrom = legacyDay(url.searchParams.get('from')); const rto = legacyDay(url.searchParams.get('to')) || rfrom;
+        if (rfrom && rto && rfrom <= rto && (key === 'modified' || key === 'new')) {
+          const sl = legacySlice(legacyReadCsv(day, key), rfrom, rto); if (!sl.cols.length) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
+          const csv = '\ufeff' + [sl.cols, ...sl.rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+          const nm2 = 'legacy-modems-' + key + '-' + rfrom.replace(/-/g, '') + '-' + rto.replace(/-/g, '') + '.csv';
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + nm2 + '"', 'Cache-Control': 'no-store' });
+          return res.end(csv);
+        }
         const stamp = day.replace(/-/g, ''); const ext = path.extname(f);
         const name = 'legacy-modems-' + (key === 'workbook' ? 'all' : key) + '-' + stamp + ext;
         const type = ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8';

@@ -438,7 +438,7 @@ const theme = {
 const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
   return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
-const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '' };
+const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '', lfrom: '', lto: '' };
 /* One chosen day per project ('' = that project's latest pull day). A view only ever reads/writes its own project's day. */
 const pjKey = () => (state.project && state.project !== 'all' ? state.project : 'water');
 const pdate = (k) => (state.dates[k || pjKey()] || '');
@@ -852,8 +852,8 @@ function projNav() {
 }
 /* ---------- legacy modem ---------- */
 const LEGACY_SHEETS = [
-  { key: 'modified', name: 'Modified Modems' },
-  { key: 'new', name: 'New Modems' },
+  { key: 'modified', name: 'Modified Modems', dated: true },
+  { key: 'new', name: 'New Modems', dated: true },
   { key: 'meter', name: 'Meter Details' },
   { key: 'customer', name: 'Customer Publish' },
 ];
@@ -873,9 +873,12 @@ async function viewLegacy() {
   const files = m.files || {}; const built = String(m.built_at || '');
   const days = m.days || []; const day = String(m.date || '');
   if (day) state.ldate = day;
+  const both = !!(state.lfrom && state.lto); const per = both ? { from: state.lfrom, to: state.lto } : null;
+  const badRange = both && state.lfrom > state.lto;
+  const ri = (per && !badRange && m.available) ? await api('/api/legacy/range-info?from=' + per.from + '&to=' + per.to + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
+  const pq = per && !badRange ? '&from=' + per.from + '&to=' + per.to : '';
   const bt = built ? new Date(built.replace(' ', 'T')) : null;
   const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
-  const rowsOf = (k) => { const s = (m.sheets || []).find((x) => x.key === k); return s ? Number(s.rows) || 0 : null; };
   const admin = !!(state.me && state.me.role === 'admin');
   const dq = day ? '&date=' + encodeURIComponent(day) : '';
   const askBtn = h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
@@ -888,28 +891,46 @@ async function viewLegacy() {
     h('span', { class: 'spacer' }),
     m.last_request ? reqTxt(m.last_request) : null,
     admin ? askBtn : h('span', { class: 'muted' }, 'طلب البناء للأدمن بس'));
+  const setR = (k, v) => { state[k] = v || ''; state.tabAnim = false; render(); };
+  const ctl = h('div', { class: 'toolbar daynav legacyday' },
+    days.length ? [h('span', { class: 'lbl' }, 'تاريخ البناء'),
+      h('select', { 'aria-label': 'تاريخ البناء', onchange: (e) => { state.ldate = e.target.value; state.tabAnim = false; render(); } },
+        days.map((d) => h('option', { value: d, selected: d === day }, lDayLabel(d))))] : null,
+    h('span', { class: 'lbl' }, 'الفترة'),
+    h('input', { type: 'date', 'aria-label': 'من تاريخ', value: state.lfrom, onchange: (e) => setR('lfrom', e.target.value) }),
+    h('span', { class: 'lbl' }, 'إلى'),
+    h('input', { type: 'date', 'aria-label': 'إلى تاريخ', value: state.lto, onchange: (e) => setR('lto', e.target.value) }),
+    (state.lfrom || state.lto) ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { state.lfrom = ''; state.lto = ''; state.tabAnim = false; render(); } }, 'مسح الفترة') : null);
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Legacy Modem'),
-    h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'));
-  const picker = days.length ? h('div', { class: 'toolbar daynav legacyday' },
-    h('span', { class: 'lbl' }, 'تاريخ البناء'),
-    h('select', { 'aria-label': 'تاريخ البناء', onchange: (e) => { state.ldate = e.target.value; state.tabAnim = false; render(); } },
-      days.map((d) => h('option', { value: d, selected: d === day }, lDayLabel(d))))): null;
+    h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'),
+    per ? h('div', { class: 'sub' }, 'فترة: ', h('bdi', { dir: 'ltr' }, lDayNum(per.from)), ' - ', h('bdi', { dir: 'ltr' }, lDayNum(per.to)), day ? [' · ', 'من نسخة ', h('bdi', { dir: 'ltr' }, lDayNum(day))] : null) : null);
   if (!m.available) {
     const notice = days.length ? h('p', { class: 'notice' }, 'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.') : h('p', { class: 'notice' }, 'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.');
-    return [hero, picker, notice, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
+    return [hero, ctl, notice, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
   }
   const stale = ageH != null && ageH > 36;
-  const wb = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
-    h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
-      m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
+  const rerr = badRange ? 'الفترة غلط: "من" لازم تبقى قبل "إلى".' : (ri && ri.error ? ri.error : '');
+  const wb = per ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف الفترة الكامل'),
+    h('span', { class: 'meta' }, lDayNum(per.from) + ' - ' + lDayNum(per.to))),
+    h('div', { class: 'cardbody' }, rerr ? h('span', { class: 'btn primary block', 'aria-disabled': 'true' }, 'تنزيل ملف الفترة (Excel)') : h('a', { class: 'btn primary block', href: '/api/legacy/range?from=' + per.from + '&to=' + per.to + dq, download: '' }, 'تنزيل ملف الفترة (Excel)'),
+      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, 'Modified و New مفلترين على الفترة، و Meter Details و Customer Publish كاملين كمرجع.')))
+    : h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
+      h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
+        m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
   const cards = LEGACY_SHEETS.map((s, i) => {
-    const n = rowsOf(s.key); const sz = files[s.key] || 0;
+    const sz = files[s.key] || 0;
+    const info = ri && !rerr ? ri[s.key] : null;
+    const n = info ? Number(info.rows) || 0 : (m.sheets || []).find((x) => x.key === s.key) ? Number((m.sheets || []).find((x) => x.key === s.key).rows) || 0 : null;
+    const sub = info && s.dated ? 'من إجمالي ' + fmt(info.total) : (info ? 'كامل' : '');
+    const href = '/api/legacy/download?file=' + s.key + dq + (s.dated ? pq : '');
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
-      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href: '/api/legacy/download?file=' + s.key + dq, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع')));
+      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع'),
+        sub ? h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny)' }, sub) : null));
   });
-  return [hero, picker,
-    stale ? h('p', { class: 'notice' }, h('span', { class: 'badge warn' }, 'قديمة'), 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.') : null,
+  return [hero, ctl,
+    stale && !per ? h('p', { class: 'notice' }, h('span', { class: 'badge warn' }, 'قديمة'), 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.') : null,
+    rerr ? h('p', { class: 'notice' }, rerr) : null,
     wb, h('div', { class: 'grid' }, ...cards),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
 }
