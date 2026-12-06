@@ -510,7 +510,7 @@ async function render() {
   if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
   const elec = state.project && state.project !== 'water' && state.project !== 'all';
   const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
-  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy }[state.tab] || viewDash;
+  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacyDash }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -827,7 +827,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const legacy = state.tab === 'legacy';
+  const legacy = state.tab === 'legacy' || state.tab === 'legacy-dash';
   const cur = legacy ? '' : (state.project || 'water');
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
@@ -850,9 +850,11 @@ function projNav() {
     const el = document.getElementById('leglist'); if (el) el.hidden = now;
     try { localStorage.setItem('xl-leg-open', now ? '0' : '1'); } catch {}
   } }, h('span', {}, 'Legacy Modem'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  const legItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
+    h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const legList = h('div', { class: 'plist', id: 'leglist', hidden: !lo },
-    h('button', { class: 'pitem' + (legacy ? ' on' : ''), type: 'button', 'aria-current': legacy ? 'page' : null, onclick: () => { state.tab = 'legacy'; state.tabAnim = true; render(); } },
-      h('span', { class: 'pname' }, 'Daily Report'), h('span', { class: 'psub' }, 'التقرير اليومي')));
+    legItem('legacy-dash', 'Dashboard'),
+    legItem('legacy', 'Daily Report'));
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     head, list,
     h('div', { class: 'psep' }),
@@ -877,6 +879,62 @@ const reqTxt = (r) => {
   const when = String(r.done_at || r.at || '').slice(0, 16);
   return h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, s, when ? ' · ' : '', when ? h('bdi', { dir: 'ltr' }, when) : null, r.status === 'failed' && r.note ? ' · ' + r.note : null);
 };
+/* dashboard under Legacy Modem: totals are real, the online/offline split waits for its source (clear placeholder, no made-up numbers) */
+const dashPh = (what) => h('span', { class: 'muted' }, '—');
+async function viewLegacyDash() {
+  // every label goes through L(ar, en): English mode is fully English, Arabic mode keeps the plain Arabic wording
+  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
+  const d = await api('/api/legacy/dash?all=1').catch((e) => ({ error: e.message }));
+  const err = d.error || (!d.available ? L('مفيش ملفات مرفوعة بعد', 'No files uploaded yet') : '');
+  const M = d.modems || {}; const T = d.meters || {}; const S = d.survey || null;
+  const open = state.ldashOpen === 'modems' ? 'modems' : state.ldashOpen === 'meters' ? 'meters' : '';
+  const kpi = (label, value, note) => h('div', { class: 'card w-quarter' }, h('div', { class: 'cardhead' }, h('h3', {}, label)), h('div', { class: 'cardbody' }, h('div', { class: 'num', style: 'font-size:1.5rem;font-weight:700;line-height:1.2' }, value), note ? h('p', { class: 'muted', style: 'margin:6px 0 0;font-size:var(--fs-tiny)' }, note) : null));
+  const na = h('span', { class: 'muted' }, '—');
+  const at = S && S.at ? (() => { const [dd, tt] = String(S.at).split('T'); const [y, m, da] = dd.split('-'); return `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`; })() : '';
+  const svMeta = S ? L('مسح ', 'survey ') + at : L('مفيش مسح لسه', 'no survey yet');
+  const pieCard = (title, rows, meta) => {
+    if (!S || !rows.every((r) => r.value != null)) return h('div', { class: 'card', style: 'width:100%;max-width:620px;margin:0 auto' }, h('div', { class: 'cardhead' }, h('h3', {}, title), h('span', { class: 'meta' }, meta)),
+      h('div', { class: 'cardbody' }, h('div', { class: 'notice' }, L('المخطط بيتفعّل أول ما المسح يوصل.', 'The chart appears as soon as a survey arrives.'))));
+    const out = chartPie({ rows, config: { type: 'pie', width: 'full' } });
+    return h('div', { class: 'card t-pie', style: 'width:100%;max-width:620px;margin:0 auto' }, h('div', { class: 'cardhead' }, h('h3', {}, title), h('span', { class: 'meta' }, meta)), h('div', { class: 'cardbody' }, out.body.lastChild));
+  };
+  const modemsCard = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'Modems'), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' },
+      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'grid' },
+        kpi(L('عدد المودمات', 'Total modems'), S ? fmt(S.total) : na, S ? L('من المسح', 'from the survey') : L('مفيش مسح لسه', 'no survey yet')),
+        kpi(L('أونلاين', 'Online'), S ? fmt(S.online) : na, S ? L('ردّ على المسح', 'answered the survey') : L('مفيش مسح لسه', 'no survey yet')),
+        kpi(L('أوفلاين', 'Offline'), S ? fmt(S.offline) : na, S ? L('مافيش رد خالص', 'no reply at all') : L('مفيش مسح لسه', 'no survey yet')),
+        kpi(L('عدد المشاكل', 'Problems'), S ? fmt(S.gw_with_errors) : na, L('مودمات فيها عدادات فيها مشكلة', 'modems with meters in error')),
+        kpi(L('عدد العمارات', 'Buildings'), fmt(M.buildings), L('من شيت العدادات', 'from the meter sheet'))),
+      h('div', { style: 'margin-top:var(--s-2)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'modems' ? '' : 'modems'; state.tabAnim = false; render(); } }, open === 'modems' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل المودمات', 'Modem details')))));
+  const metersCard = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' },
+      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'grid' },
+        kpi(L('عدد العدادات', 'Total meters'), S ? fmt(S.meters) : na, L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey')),
+        kpi(L('عدادات فيها مشكلة', 'Meters in error'), S ? fmt(S.meters_in_error) : na, S ? L('على مودمات المسح', 'across the surveyed modems') : L('مفيش مسح لسه', 'no survey yet')),
+        kpi(L('عدادات شيت الميتر', 'Meter sheet serials'), fmt(T.total), L('إجمالي الشيت، مش كله مربوط بمودم', 'sheet total, not all linked to a modem'))),
+      h('div', { style: 'margin-top:var(--s-2)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meters' ? '' : 'meters'; state.tabAnim = false; render(); } }, open === 'meters' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات', 'Meter details')))));
+  const off = (S && S.offline_list) || [];
+  const unknown = off.filter((x) => x.meters == null).length;
+  const offCard = !S ? null : h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, L('المودمات الأوفلاين', 'Offline modems')), h('span', { class: 'meta' }, fmt(off.length) + ' ' + L('مودم', 'modems'))),
+    h('div', { class: 'cardbody' },
+      h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-tiny)' }, unknown
+        ? L('ده أول مسح، فعدد العدادات لسه مش معروف على ' + fmt(unknown) + ' مودم. مش صفر، بنعرضه «لسه مش معروف» لحد ما يرد في مسح جاي.', 'First survey run, so the meter count is still unknown on ' + fmt(unknown) + ' modems. Not zero: it shows as "not known yet" until one of them answers in a later survey.')
+        : L('كل مودم أوفلاين وعدد عداداته معروف.', 'Every offline modem has a known meter count.')),
+      h('div', { class: 'tscroll dashoff', style: 'max-height:440px;overflow:auto' }, h('table', { class: 'tbl mini' },
+        h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('عدد العدادات', 'Meters')), h('th', { class: 'colnote' }, L('ملاحظة', 'Note')))),
+        h('tbody', {}, off.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.gwid), h('td', { class: 'num' }, x.meters == null ? h('span', { class: 'muted' }, L('لسه مش معروف', 'not known yet')) : fmt(x.meters)), h('td', { class: 'muted colnote', dir: 'auto' }, x.note || ''))))))));
+  const detM = open === 'modems' && (d.modems_list || []).length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, L('تفاصيل المودمات', 'Modem details')), h('span', { class: 'meta' }, fmt(d.modems_list.length) + ' ' + L('مودم', 'modems'))),
+    h('div', { class: 'cardbody tscroll', style: 'max-height:440px;overflow:auto' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('عدادات', 'Meters')), h('th', {}, L('عمارات', 'Buildings')))),
+      h('tbody', {}, d.modems_list.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.modem), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, fmt(x.buildings)))))))) : null;
+  const detT = open === 'meters' && (d.by_project || []).length ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, L('تفاصيل العدادات', 'Meter details')), h('span', { class: 'meta' }, L('حسب المشروع', 'by project'))),
+    h('div', { class: 'cardbody tscroll', style: 'max-height:440px;overflow:auto' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, h('th', {}, L('المشروع', 'Project')), h('th', {}, L('عدادات', 'Meters')))),
+      h('tbody', {}, d.by_project.map((x) => h('tr', {}, h('td', {}, x.project), h('td', { class: 'num' }, fmt(x.meters)))))))) : null;
+  return [h('div', { class: 'hero' }, h('h1', {}, 'Dashboard'), h('div', { class: 'sub' }, 'Legacy Modem · ' + L('الإجمالي الكامل', 'full total') + (S ? ' · ' + svMeta : ''))),
+    modemsCard, pieCard(L('نسبة المودمات أونلاين/أوفلاين', 'Modems: online / offline'), S ? [{ label: L('أونلاين', 'Online'), value: S.online }, { label: L('أوفلاين', 'Offline'), value: S.offline }] : [], L('أونلاين / أوفلاين', 'online / offline')), detM,
+    metersCard, pieCard(L('نسبة العدادات: سليمة / فيها مشكلة', 'Meters: healthy / in error'), S ? [{ label: L('سليمة', 'Healthy'), value: Math.max(0, S.meters - S.meters_in_error) }, { label: L('فيها مشكلة', 'In error'), value: S.meters_in_error }] : [], L('عدادات المسح', 'survey meters')), detT,
+    offCard];
+}
 async function viewLegacy() {
   const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));
   const files = m.files || {}; const built = String(m.built_at || '');

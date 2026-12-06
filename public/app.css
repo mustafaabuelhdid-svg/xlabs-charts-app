@@ -644,3 +644,7 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 /* phone: comfortable touch targets on the top bar (were 34px) */
 @media (max-width:640px){.topbar .btn{min-height:40px;height:40px}}
 @media (prefers-reduced-motion:reduce){.projnav .pitem{transition:none}}
+
+/* dashboard offline table: the free-text note column is desktop-only so the two numbers never get clipped on a phone */
+@media (max-width:640px){ .tbl .colnote{display:none} }
+@media (max-width:640px){ .dashoff .tbl{min-width:0;width:100%;table-layout:fixed} .dashoff .tbl th,.dashoff .tbl td{white-space:normal;overflow-wrap:anywhere} }

@@ -1093,6 +1093,17 @@ async function handleCore(req, res) {
         saveLegacyMeta(m, day);
         return json(res, 200, { ok: true, file: key, date: day, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
       }
+      // the nightly read-only fleet survey: one latest JSON, kept outside the day folders so it never adds a build day
+      if (p === '/api/legacy-survey' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        if (!buf.length) return json(res, 400, { error: 'empty body' });
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        if (!j || typeof j !== 'object') return json(res, 400, { error: 'not an object' });
+        const dest = path.join(LEGACY_DIR, 'night-survey.json');
+        fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
+        return json(res, 200, { ok: true, bytes: buf.length, generated_at: String(j.generated_at || ''), gateways_total: Number(j.gateways_total) || 0 });
+      }
       if (p === '/api/legacy-meta' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
         const b = await readBody(req, 300_000);
@@ -1142,6 +1153,46 @@ async function handleCore(req, res) {
         const c = legacyScopeCounts(scope, day);
         legacyWarmWorkbook(scope, day);
         return json(res, 200, { all: !!scope.all, from: scope.from, to: scope.to, days: scope.days, sheets: c.sheets });
+      }
+      // dashboard under Legacy Modem: real totals from the meter sheet, the online/offline split waits for its source
+      if (p === '/api/legacy/dash' && method === 'GET') {
+        const day = legacyDay(url.searchParams.get('date'));
+        const scope = legacyScope(url.searchParams, day);
+        if (!scope) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
+        const plan = legacySheetPlan('meter', scope, day);
+        const head = legacySheetHead(plan.days, plan.key);
+        if (!head.cols.length) return json(res, 200, { available: false, all: !!scope.all, modems: null, meters: null });
+        const ix = (name) => head.cols.findIndex((x) => String(x).toLowerCase() === name.toLowerCase());
+        const iModem = ix('Gateway Name (Modem)'); const iBuild = ix('Building Number'); const iProj = ix('Project');
+        const modems = new Map(); const buildings = new Set(); const byProj = new Map(); let rows = 0;
+        for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
+          rows++;
+          const m = iModem >= 0 ? String(r[iModem] || '').trim() : '';
+          const b = iBuild >= 0 ? String(r[iBuild] || '').trim() : '';
+          const pj = iProj >= 0 ? String(r[iProj] || '').trim() : '';
+          if (m) { const e = modems.get(m) || { modem: m, meters: 0, buildings: new Set() }; e.meters++; if (b) e.buildings.add(b); modems.set(m, e); }
+          if (b) buildings.add(b);
+          if (pj) byProj.set(pj, (byProj.get(pj) || 0) + 1);
+        }
+        const list = [...modems.values()].map((x) => ({ modem: x.modem, meters: x.meters, buildings: x.buildings.size })).sort((a, b) => b.meters - a.meters);
+        let survey = null;
+        try { survey = JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'night-survey.json'), 'utf8')); } catch {}
+        const sv = survey ? {
+          at: String(survey.generated_at || ''), minutes: Number(survey.duration_minutes) || 0,
+          total: Number(survey.gateways_total) || 0, online: Number(survey.gateways_online) || 0,
+          offline: Number(survey.gateways_offline) || 0, meters: Number(survey.meters_total) || 0,
+          meters_in_error: Number(survey.meters_in_error) || 0, gw_with_errors: Number(survey.gateways_with_meter_errors) || 0,
+          offline_list: Array.isArray(survey.offline) ? survey.offline.slice(0, 300).map((x) => ({ gwid: String(x.gwid || ''), meters: x.meters_known ? (Number(x.meters) || 0) : null, note: String(x.note || '') })) : [],
+        } : null;
+        return json(res, 200, {
+          available: true, all: !!scope.all, days: plan.days.length, survey: sv,
+          modems: { total: modems.size, buildings: buildings.size, meters: rows,
+            online: sv ? sv.online : null, offline: sv ? sv.offline : null, problems: sv ? sv.gw_with_errors : null,
+            surveyed: sv ? sv.total : null },
+          meters: { total: rows, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null, online: null, offline: null },
+          by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
+          modems_list: list.slice(0, 500),
+        });
       }
       if (p === '/api/legacy/range' && method === 'GET') {
         const day = legacyDay(url.searchParams.get('date'));
