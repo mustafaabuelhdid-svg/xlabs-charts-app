@@ -10,6 +10,11 @@ const zlib = require('node:zlib');
 const BUILD = String(Math.max(...['server.js', 'public/app.js', 'public/app.css', 'public/theme.css', 'public/index.html'].map((f) => { try { return Math.floor(fs.statSync(path.join(__dirname, f)).mtimeMs / 1000); } catch { return 0; } })));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
+// Legacy modem workbook: built outside the app (daily pipeline), uploaded here and served as-is.
+const LEGACY_DIR = path.join(DATA_DIR, 'legacy'); fs.mkdirSync(LEGACY_DIR, { recursive: true });
+const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv' };
+const legacyMeta = () => { try { return JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'meta.json'), 'utf8')); } catch { return null; } };
+const saveLegacyMeta = (m) => fs.writeFileSync(path.join(LEGACY_DIR, 'meta.json'), JSON.stringify(m, null, 2));
 const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
 // Adds a column; only the harmless "already exists" error is ignored, anything else is logged.
 function addCol(sql) { try { db.exec(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) console.error('schema change failed:', sql, e.message); } }
@@ -42,6 +47,7 @@ addCol('ALTER TABLE users ADD COLUMN pw_set INTEGER NOT NULL DEFAULT 0');
 db.exec('CREATE TABLE IF NOT EXISTS proj_ship_status(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, id))');
 db.exec('CREATE TABLE IF NOT EXISTS proj_auto(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, prev_state TEXT, prev_reason TEXT, prev_by TEXT, at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, id))');
 db.exec("CREATE TABLE IF NOT EXISTS pull_requests(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, status TEXT NOT NULL DEFAULT 'pending', done_at TEXT, note TEXT)");
+db.exec("CREATE TABLE IF NOT EXISTS legacy_requests(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, status TEXT NOT NULL DEFAULT 'pending', done_at TEXT, note TEXT)");
 db.exec('CREATE TABLE IF NOT EXISTS pulls(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, date TEXT, rows INTEGER, meters INTEGER, added INTEGER, removed INTEGER, source TEXT, status TEXT, note TEXT)');
 db.exec('CREATE TABLE IF NOT EXISTS water_problems(serial TEXT PRIMARY KEY, problem TEXT NOT NULL, status TEXT NOT NULL DEFAULT \'open\', updated TEXT, source TEXT, imported_at TEXT DEFAULT CURRENT_TIMESTAMP)');
 db.exec('CREATE TABLE IF NOT EXISTS problem_map(serial TEXT PRIMARY KEY, problem TEXT NOT NULL)');
@@ -205,6 +211,8 @@ const json = (res, code, body, headers = {}) => { const b = JSON.stringify(body)
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers }); res.end(b); };
 const readBody0 = (req, max = 2_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new Error('bad json')); } }); });
 const readBody = (req, max) => (req._bp ||= readBody0(req, max));
+// raw (non-JSON) body, for file uploads: resolves a Buffer
+const readRawBody = (req, max = 120_000_000) => new Promise((resolve, reject) => { let n = 0; const chunks = []; req.on('data', (c) => { n += c.length; if (n > max) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); }); req.on('end', () => resolve(Buffer.concat(chunks))); req.on('error', reject); });
 const parseCookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((p) => p.trim().split('=')).filter((p) => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 const isHttps = (req) => (req.headers['x-forwarded-proto'] || '').includes('https');
 
@@ -810,6 +818,36 @@ async function handleCore(req, res) {
         const prog = latestShipDate();
         return json(res, 200, { day: all ? 'all' : day, report_date: prog || '', count: rows.length, solved: rows.filter((x) => x.state === 'solved').length, not_solved: rows.filter((x) => x.state === 'not_solved').length, rows });
       }
+      // ---- legacy modem workbook: the pipeline uploads the files with the ingest key (raw body, one file per call) ----
+      if (p === '/api/legacy-upload' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        const key = String(url.searchParams.get('file') || ''); if (!LEGACY_FILES[key]) return json(res, 400, { error: 'unknown file (use ' + Object.keys(LEGACY_FILES).join('/') + ')' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        if (!buf.length) return json(res, 400, { error: 'empty body' });
+        const dest = path.join(LEGACY_DIR, LEGACY_FILES[key]); fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
+        const m = legacyMeta() || {}; m.files = Object.assign({}, m.files || {}, { [key]: { bytes: buf.length, at: new Date().toISOString() } });
+        saveLegacyMeta(m);
+        return json(res, 200, { ok: true, file: key, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
+      }
+      if (p === '/api/legacy-meta' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        const b = await readBody(req, 300_000);
+        const meta = { built_at: String(b.built_at || new Date().toISOString()).slice(0, 19), sheets: Array.isArray(b.sheets) ? b.sheets.slice(0, 8).map((x) => ({ key: String(x.key || '').slice(0, 24), name: String(x.name || '').slice(0, 60), rows: Number(x.rows) || 0 })) : [], note: String(b.note || '').slice(0, 200) };
+        saveLegacyMeta(Object.assign({}, legacyMeta() || {}, meta));
+        return json(res, 200, { ok: true, meta });
+      }
+      // the pipeline polls this with the ingest key and confirms with .../done
+      if (p === '/api/legacy-rebuild' && method === 'GET') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        db.exec("UPDATE legacy_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-2 hours')");
+        const r = db.prepare("SELECT id, at FROM legacy_requests WHERE status='pending' ORDER BY id LIMIT 1").get();
+        return json(res, 200, { pending: !!r, id: r ? r.id : null, requested_at: r ? r.at : null });
+      }
+      if (p === '/api/legacy-rebuild/done' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        const b = await readBody(req); const id = Number(b.id); const r = db.prepare('SELECT id, status FROM legacy_requests WHERE id=?').get(id); if (!r) return json(res, 404, { error: 'unknown request' });
+        db.prepare("UPDATE legacy_requests SET status=?, done_at=CURRENT_TIMESTAMP, note=? WHERE id=?").run(b.ok === false ? 'failed' : 'done', String(b.note || '').slice(0, 200), id); return json(res, 200, { ok: true });
+      }
       if (p === '/api/login' && method === 'POST') {
         const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'محاولات كتير، جرب بعد شوية' });
         const { email, password } = await readBody(req);
@@ -821,6 +859,28 @@ async function handleCore(req, res) {
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
+      // ---- legacy modem page (session) ----
+      if (p === '/api/legacy/meta' && method === 'GET') {
+        const m = legacyMeta(); const files = {}; for (const [k, f] of Object.entries(LEGACY_FILES)) { const fp = path.join(LEGACY_DIR, f); files[k] = fs.existsSync(fp) ? fs.statSync(fp).size : 0; }
+        const last = db.prepare('SELECT id, at, by_user, status, done_at, note FROM legacy_requests ORDER BY id DESC LIMIT 1').get() || null;
+        if (!m && !files.workbook) return json(res, 200, { available: false, files, last_request: last });
+        return json(res, 200, { available: !!files.workbook, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
+      }
+      if (p === '/api/legacy/download' && method === 'GET') {
+        const key = String(url.searchParams.get('file') || 'workbook'); const f = LEGACY_FILES[key]; if (!f) return json(res, 400, { error: 'unknown file' });
+        const fp = path.join(LEGACY_DIR, f); if (!fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف مرفوع' });
+        const m = legacyMeta() || {}; const stamp = String(m.built_at || '').slice(0, 10).replace(/-/g, '') || cairoDay(); const ext = path.extname(f);
+        const name = 'legacy-modems-' + (key === 'workbook' ? 'all' : key) + '-' + stamp + ext;
+        const type = ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8';
+        res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': 'attachment; filename="' + name + '"', 'Cache-Control': 'no-store' });
+        return res.end(fs.readFileSync(fp));
+      }
+      if (p === '/api/legacy-rebuild' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const ex = db.prepare("SELECT id FROM legacy_requests WHERE status='pending' LIMIT 1").get(); if (ex) return json(res, 200, { ok: true, id: ex.id, already: true });
+        const id = Number(db.prepare('INSERT INTO legacy_requests(by_user) VALUES(?)').run(user.email).lastInsertRowid);
+        audit(user.email, 'legacy-rebuild', 'legacy', String(id), null, null); return json(res, 200, { ok: true, id });
+      }
       if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', perms: String(user.perms || '').split(',').filter(Boolean), email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
       if (p === '/api/me/photo' && method === 'POST') {
         const b = await readBody(req, 400_000); const d = String(b.data || '');

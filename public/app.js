@@ -510,7 +510,7 @@ async function render() {
   if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
   const elec = state.project && state.project !== 'water' && state.project !== 'all';
   const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
-  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb }[state.tab] || viewDash;
+  const view = (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -825,15 +825,80 @@ const PROJECTS = [
   { key: 'taj', name: 'Taj City', erp: 'Taj City FM', kind: 'electric' },
 ];
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
+const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const cur = state.project || 'water';
+  const legacy = state.tab === 'legacy';
+  const cur = legacy ? '' : (state.project || 'water');
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
-  return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
-    h('div', { class: 'ptitle' }, 'المشاريع'),
+  const open = projOpen();
+  const head = h('button', { class: 'phead', type: 'button', 'aria-expanded': String(open), 'aria-controls': 'plist', onclick: (e) => {
+    const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
+    const list = document.getElementById('plist'); if (list) list.hidden = now;
+    try { localStorage.setItem('xl-proj-open', now ? '0' : '1'); } catch {}
+  } }, h('span', {}, 'المشاريع'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  const list = h('div', { class: 'plist', id: 'plist', hidden: !open },
     item('all', 'الإجمالي', 'كل المشاريع'),
     h('div', { class: 'psep' }),
     ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')));
+  // Legacy Modem is its own section below PROJECTS, not one of the projects (owner request 2026-12-06).
+  const leg = h('button', { class: 'pitem' + (legacy ? ' on' : ''), type: 'button', 'aria-current': legacy ? 'page' : null, onclick: () => { state.tab = 'legacy'; state.tabAnim = true; render(); } },
+    h('span', { class: 'pname' }, 'Legacy Modem'), h('span', { class: 'psub' }, 'ملفات المودمات'));
+  return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
+    head, list,
+    h('div', { class: 'psep' }),
+    h('div', { class: 'ptitle' }, 'Legacy Modem'),
+    leg);
+}
+/* ---------- legacy modem ---------- */
+const LEGACY_SHEETS = [
+  { key: 'modified', name: 'Modified Modems' },
+  { key: 'new', name: 'New Modems' },
+  { key: 'meter', name: 'Meter Details' },
+  { key: 'customer', name: 'Customer Publish' },
+];
+const kbTxt = (n) => (!n ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+const reqTxt = (r) => {
+  if (!r) return '';
+  const s = { pending: 'طلب بناء في الانتظار', done: 'آخر طلب بناء اتنفذ', failed: 'آخر طلب بناء فشل' }[r.status] || 'آخر طلب بناء انتهت مهلته';
+  const when = String(r.done_at || r.at || '').slice(0, 16);
+  return h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, s, when ? ' · ' : '', when ? h('bdi', { dir: 'ltr' }, when) : null, r.status === 'failed' && r.note ? ' · ' + r.note : null);
+};
+async function viewLegacy() {
+  const m = await api('/api/legacy/meta');
+  const files = m.files || {}; const built = String(m.built_at || '');
+  const bt = built ? new Date(built.replace(' ', 'T')) : null;
+  const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
+  const rowsOf = (k) => { const s = (m.sheets || []).find((x) => x.key === k); return s ? Number(s.rows) || 0 : null; };
+  const admin = !!(state.me && state.me.role === 'admin');
+  const askBtn = h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
+    const b = e.currentTarget; const t0 = b.textContent; b.disabled = true; b.textContent = 'بتبعت…';
+    try { const r = await api('/api/legacy-rebuild', { method: 'POST' }); toast(r.already ? 'فيه طلب بناء في الانتظار بالفعل' : 'اتبعت طلب البناء'); await render(); }
+    catch (x) { b.disabled = false; b.textContent = t0; toast(x.message || 'حصل خطأ'); }
+  } }, 'اطلب بناء جديد');
+  const askRow = h('div', { class: 'toolbar', style: 'margin:0' },
+    h('span', { class: 'lbl' }, 'البناء اليومي ٤ العصر (توقيت القاهرة)'),
+    h('span', { class: 'spacer' }),
+    m.last_request ? reqTxt(m.last_request) : null,
+    admin ? askBtn : h('span', { class: 'muted' }, 'طلب البناء للأدمن بس'));
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Legacy Modem'),
+    h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'));
+  if (!m.available) return [hero, h('p', { class: 'notice' }, 'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.'),
+    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
+  const stale = ageH != null && ageH > 36;
+  const wb = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
+    h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook', download: '' }, 'تنزيل الوركبوك (Excel)'),
+      m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
+  const cards = LEGACY_SHEETS.map((s, i) => {
+    const n = rowsOf(s.key); const sz = files[s.key] || 0;
+    return h('div', { class: 'card w-quarter', style: `--i:${i}` },
+      h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
+      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href: '/api/legacy/download?file=' + s.key, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع')));
+  });
+  return [hero,
+    stale ? h('p', { class: 'notice' }, h('span', { class: 'badge warn' }, 'قديمة'), 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.') : null,
+    wb, h('div', { class: 'grid' }, ...cards),
+    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
 }
 async function viewElecDash(pk, p) {
   const d = await api('/api/proj-dashboard?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : ''));

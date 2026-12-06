@@ -52,6 +52,18 @@
   Object.assign(D, { 'مياه': 'Water', 'كهرباء': 'Electricity', 'إجمالي المشاريع الخمسة': 'Total of the five projects', 'توزيع الشحنات حسب المشروع': 'Charges by project', 'العدادات اللي بها مشاكل حسب المشروع': 'Meters with problems by project', 'حسب المشروع': 'By project', '· تقرير': '· report', 'تراكمي (مش يومي): كل عداد نزل له فني، مشكلته، شحناته، وهل اتحلت': 'Cumulative (not daily): every meter a technician visited, its problem, its charges and whether it was solved', '% مشاكل': '% problems', 'دايمًا': 'Always', '8 حروف على الأقل': 'At least 8 characters', 'اسحب دلوقتي': 'Pull now', '(توقيت القاهرة)': '(Cairo time)', 'شحنات': 'Charges', 'عدادات': 'Meters', 'جديد': 'New', 'اختفى': 'Disappeared', 'تم': 'Done', 'تنزيل Excel (كل الجداول)': 'Download Excel (all tables)', 'نسخة SQLite': 'SQLite copy', 'تاريخ عداد': 'Meter history', 'عرض': 'View' });
   P.push([/^([\d,]+) صف$/, (m, a) => `${a} rows`], [/^(\w+): ([\d,]+) صف$/, (m, a, b) => `${a}: ${b} rows`], [/^من (\d+) دقيقة$/, (m, a) => `${a} min ago`], [/^كل تعديل \(مين\/إمتى\/قبل\/بعد\) وكل ردود الشحن بتتخزن هنا\. حجم القاعدة: (.+)$/, (m, a) => `Every change (who / when / before / after) and every charge reply is stored here. Database size: ${a}`]);
   Object.assign(D, { 'اكتب رقم المبنى': 'Enter the building number', 'مفيش بيانات للمشروع ده': 'No data for this project' });
+  /* ---- Legacy Modem section (2026-12-06) ---- */
+  Object.assign(D, {
+    'ملفات المودمات': 'Modem files', 'آخر بناء: ': 'Last build: ', 'لسه مفيش نسخة مرفوعة': 'No build uploaded yet',
+    'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.': 'No build uploaded yet. The files will appear here once the pipeline uploads them.',
+    'ملف المودمات الكامل': 'Full modems workbook', 'تنزيل الوركبوك (Excel)': 'Download workbook (Excel)',
+    'مش مرفوع': 'Not uploaded', 'البناء اليومي ٤ العصر (توقيت القاهرة)': 'Daily build at 4 PM (Cairo time)',
+    'اطلب بناء جديد': 'Request a new build', 'بتبعت…': 'Sending…', 'اتبعت طلب البناء': 'Build request sent',
+    'فيه طلب بناء في الانتظار بالفعل': 'A build request is already pending', 'طلب بناء في الانتظار': 'Build request pending',
+    'آخر طلب بناء اتنفذ': 'Last build request completed', 'آخر طلب بناء فشل': 'Last build request failed',
+    'آخر طلب بناء انتهت مهلته': 'Last build request expired', 'طلب البناء للأدمن بس': 'Only admins can request a build',
+    'قديمة': 'Stale', 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'The last build is over 36 hours old. Request a new build if you need the latest one.',
+  });
   P.push([/^· ([\d,]+) عداد · ([\d,]+) شحنة$/, (m, a, b) => `· ${a} meters · ${b} charges`], [/^مفيش شحنات للمبنى (.+) في آخر سحب$/, (m, a) => `No charges for building ${a} in the latest pull`]);
   Object.assign(D, { 'المكان:': 'Location:', 'المشكلة والحالة:': 'Problem and status:', 'مفيش مشكلة متسجلة': 'No problem recorded', 'مفيش تعديلات متسجلة': 'No changes recorded', 'أسباب المشكلة (لم يُحل)': 'Problem reasons (not solved)', 'أسباب الحل (تم الحل)': 'Solved reasons (solved)', 'حالة العداد المسجلة': 'Recorded meter status', 'مفيش حالة متسجلة للعداد ده.': 'No status recorded for this meter.', 'مفيش سجل للعداد ده.': 'No history for this meter.', 'بحث برقم العداد': 'Search by meter number', 'العداد ده مش في آخر سحب للمشروع': 'This meter is not in the latest pull of the project' });
   P.push([/^عدد الشحنات: (\d+) · حالة العداد: (.+)$/, (m, a, b) => `Charges: ${a} · Meter status: ${({ 'تم الحل': 'Solved', 'لم يُحل': 'Not solved', 'جاري العمل': 'In progress' })[b] || b}`]);
@@ -184,6 +196,20 @@
     'مينفعش تشيل الأدمن من نفسك': 'لا يمكنك إزالة صلاحية المدير من نفسك', 'مينفعش تمسح نفسك': 'لا يمكنك حذف حسابك الحالي', 'الإيميل': 'البريد الإلكتروني',
     'ابحث برقم العداد': 'ابحث برقم العداد', 'دوّر على عداد أو مبنى': 'البحث عن عداد أو مبنى', 'عن': 'مقارنة بـ', 'شيل الصورة': 'إزالة الصورة', 'اشتغلنا على كام كل يوم': 'عدد العدادات المعالَجة يوميًا', 'أكتر العمارات': 'أكثر المباني', 'عدادات المفروض نشتغل عليها (لم تُحل)': 'العدادات المطلوب العمل عليها (لم تُحل)', 'شحنات اختفت من السحب (اتحلت)': 'شحنات اختفت من السحب (تم حلها)', 'رد الشحن': 'حالة شحن العداد', 'ردود الشحن': 'سجلات شحن العداد',
   };
+  /* ---- Legacy Modem section (2026-12-06): formal Arabic ---- */
+  Object.assign(AX, {
+    'لسه مفيش نسخة مرفوعة': 'لم تُرفع نسخة بعد',
+    'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.': 'لم تُرفع نسخة بعد. ستظهر هنا فور رفع الملفات.',
+    'مش مرفوع': 'غير مرفوع', 'ملف المودمات الكامل': 'ملف المودمات الكامل',
+    'تنزيل الوركبوك (Excel)': 'تنزيل ملف العمل (Excel)',
+    'البناء اليومي ٤ العصر (توقيت القاهرة)': 'البناء اليومي الساعة ٤ عصرًا (توقيت القاهرة)',
+    'اطلب بناء جديد': 'اطلب بناءً جديدًا', 'بتبعت…': 'جارٍ الإرسال…',
+    'اتبعت طلب البناء': 'تم إرسال طلب البناء', 'فيه طلب بناء في الانتظار بالفعل': 'يوجد طلب بناء قيد الانتظار بالفعل',
+    'طلب بناء في الانتظار': 'طلب بناء قيد الانتظار', 'آخر طلب بناء اتنفذ': 'تم تنفيذ آخر طلب بناء',
+    'آخر طلب بناء فشل': 'فشل آخر طلب بناء', 'آخر طلب بناء انتهت مهلته': 'انتهت مهلة آخر طلب بناء',
+    'طلب البناء للأدمن بس': 'طلب البناء للمدير فقط',
+    'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'مرّ على آخر بناء أكثر من ٣٦ ساعة. اطلب بناءً جديدًا إذا كنت تحتاج النسخة الأخيرة.',
+  });
   const AP = [
     [/^اتحفظت\. العداد لسه في جاري العمل \((\S+) من (\S+) اتحلت\)$/, 'تم الحفظ. لا يزال العداد قيد العمل (تم حل $1 من $2)'],
     [/^(\S+) شحنة · دلوقتي في (.+)$/, '$1 شحنة · الحالة الحالية: $2'],
