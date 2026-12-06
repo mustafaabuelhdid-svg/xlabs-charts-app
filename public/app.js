@@ -872,13 +872,14 @@ async function viewLegacy() {
   const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));
   const files = m.files || {}; const built = String(m.built_at || '');
   const days = m.days || []; const day = String(m.date || '');
-  if (day) state.ldate = day;
+  // "الكل" = the full totals, no date filter; otherwise the chosen day, or the chosen period
+  const allMode = state.ldate === 'all';
+  if (day && !allMode) state.ldate = day;
   const both = !!(state.lfrom && state.lto); const per = both ? { from: state.lfrom, to: state.lto } : null;
   const badRange = both && state.lfrom > state.lto;
-  // every sheet is counted for the chosen day, or for the chosen period when one is set
-  const scope = per || (day ? { from: day, to: day } : null);
-  const ri = (scope && !badRange && m.available) ? await api('/api/legacy/range-info?from=' + scope.from + '&to=' + scope.to + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
-  const pq = scope && !badRange ? '&from=' + scope.from + '&to=' + scope.to : '';
+  const scope = allMode ? { all: true } : (per || (day ? { from: day, to: day } : null));
+  const pq = allMode ? '&all=1' : (scope && !badRange ? '&from=' + scope.from + '&to=' + scope.to : '');
+  const ri = (scope && !badRange && m.available) ? await api('/api/legacy/range-info?' + (allMode ? 'all=1' : 'from=' + scope.from + '&to=' + scope.to) + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
   const bt = built ? new Date(built.replace(' ', 'T')) : null;
   const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
   const admin = !!(state.me && state.me.role === 'admin');
@@ -897,7 +898,7 @@ async function viewLegacy() {
   const ctl = h('div', { class: 'toolbar daynav legacyday' },
     days.length ? [h('span', { class: 'lbl' }, 'تاريخ البناء'),
       h('select', { 'aria-label': 'تاريخ البناء', onchange: (e) => { state.ldate = e.target.value; state.tabAnim = false; render(); } },
-        days.map((d) => h('option', { value: d, selected: d === day }, lDayLabel(d))))] : null,
+        [h('option', { value: 'all', selected: allMode }, 'الكل (الإجمالي)')].concat(days.map((d) => h('option', { value: d, selected: !allMode && d === day }, lDayLabel(d)))))] : null,
     h('span', { class: 'lbl' }, 'الفترة'),
     h('input', { type: 'date', 'aria-label': 'من تاريخ', value: state.lfrom, onchange: (e) => setR('lfrom', e.target.value) }),
     h('span', { class: 'lbl' }, 'إلى'),
@@ -912,10 +913,10 @@ async function viewLegacy() {
   }
   const stale = ageH != null && ageH > 36;
   const rerr = badRange ? 'الفترة غلط: "من" لازم تبقى قبل "إلى".' : (ri && ri.error ? ri.error : '');
-  const wb = per ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف الفترة الكامل'),
-    h('span', { class: 'meta' }, lDayNum(per.from) + ' - ' + lDayNum(per.to))),
-    h('div', { class: 'cardbody' }, rerr ? h('span', { class: 'btn primary block', 'aria-disabled': 'true' }, 'تنزيل ملف الفترة (Excel)') : h('a', { class: 'btn primary block', href: '/api/legacy/range?from=' + per.from + '&to=' + per.to + dq, download: '' }, 'تنزيل ملف الفترة (Excel)'),
-      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, 'الأربع شيتات مفلترين على نفس الفترة، وأي صف متكرر في أكتر من يوم بيتحسب مرة واحدة.')))
+  const wb = (allMode || per) ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, allMode ? 'ملف كل الأيام الكامل' : 'ملف الفترة الكامل'),
+    h('span', { class: 'meta' }, allMode ? 'الإجمالي' : lDayNum(per.from) + ' - ' + lDayNum(per.to))),
+    h('div', { class: 'cardbody' }, rerr ? h('span', { class: 'btn primary block', 'aria-disabled': 'true' }, 'تنزيل ملف الفترة (Excel)') : h('a', { class: 'btn primary block', href: allMode ? ((files.workbook_all ? '/api/legacy/download?file=workbook_all' + dq : '/api/legacy/range?all=1' + dq)) : '/api/legacy/range?from=' + per.from + '&to=' + per.to + dq, download: '' }, allMode ? 'تنزيل ملف كل الأيام (Excel)' : 'تنزيل ملف الفترة (Excel)'),
+      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, allMode ? 'الأربع شيتات بالإجمالي الكامل.' : 'الأربع شيتات مفلترين على نفس الفترة، وأي صف متكرر في أكتر من يوم بيتحسب مرة واحدة.')))
     : h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
       h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
         m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
@@ -925,7 +926,7 @@ async function viewLegacy() {
     // the pipeline uploads one set of files per build day, so the rows of the chosen day or period are the files' own rows;
     // sheets that also carry a date column are filtered on it
     const n = info ? Number(info.rows) || 0 : null;
-    const sub = info ? (info.dateCol ? 'مفلتر على ' + info.dateCol : 'صفوف ملفات اليوم/الفترة') : '';
+    const sub = info ? (allMode ? (info.full ? 'النسخة الكاملة' : 'كل الأيام') : (info.dateCol ? 'مفلتر على ' + info.dateCol : 'صفوف ملفات اليوم/الفترة')) : '';
     const href = '/api/legacy/download?file=' + s.key + dq + pq;
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
