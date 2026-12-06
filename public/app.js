@@ -438,7 +438,7 @@ const theme = {
 const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
   return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
-const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all' };
+const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '' };
 /* One chosen day per project ('' = that project's latest pull day). A view only ever reads/writes its own project's day. */
 const pjKey = () => (state.project && state.project !== 'all' ? state.project : 'water');
 const pdate = (k) => (state.dates[k || pjKey()] || '');
@@ -858,6 +858,10 @@ const LEGACY_SHEETS = [
   { key: 'customer', name: 'Customer Publish' },
 ];
 const kbTxt = (n) => (!n ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+/* one build day per folder on the server; the page shows one chosen day, default = newest */
+const DAY_WD = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const lDayNum = (d) => { const p = String(d || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(d || ''); };
+const lDayLabel = (d) => { const x = new Date(String(d) + 'T12:00:00'); return lDayNum(d) + (isNaN(x.getTime()) ? '' : ' · ' + DAY_WD[x.getDay()]); };
 const reqTxt = (r) => {
   if (!r) return '';
   const s = { pending: 'طلب بناء في الانتظار', done: 'آخر طلب بناء اتنفذ', failed: 'آخر طلب بناء فشل' }[r.status] || 'آخر طلب بناء انتهت مهلته';
@@ -865,12 +869,15 @@ const reqTxt = (r) => {
   return h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, s, when ? ' · ' : '', when ? h('bdi', { dir: 'ltr' }, when) : null, r.status === 'failed' && r.note ? ' · ' + r.note : null);
 };
 async function viewLegacy() {
-  const m = await api('/api/legacy/meta');
+  const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));
   const files = m.files || {}; const built = String(m.built_at || '');
+  const days = m.days || []; const day = String(m.date || '');
+  if (day) state.ldate = day;
   const bt = built ? new Date(built.replace(' ', 'T')) : null;
   const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
   const rowsOf = (k) => { const s = (m.sheets || []).find((x) => x.key === k); return s ? Number(s.rows) || 0 : null; };
   const admin = !!(state.me && state.me.role === 'admin');
+  const dq = day ? '&date=' + encodeURIComponent(day) : '';
   const askBtn = h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
     const b = e.currentTarget; const t0 = b.textContent; b.disabled = true; b.textContent = 'بتبعت…';
     try { const r = await api('/api/legacy-rebuild', { method: 'POST' }); toast(r.already ? 'فيه طلب بناء في الانتظار بالفعل' : 'اتبعت طلب البناء'); await render(); }
@@ -883,19 +890,25 @@ async function viewLegacy() {
     admin ? askBtn : h('span', { class: 'muted' }, 'طلب البناء للأدمن بس'));
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Legacy Modem'),
     h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'));
-  if (!m.available) return [hero, h('p', { class: 'notice' }, 'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.'),
-    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
+  const picker = days.length ? h('div', { class: 'toolbar daynav legacyday' },
+    h('span', { class: 'lbl' }, 'تاريخ البناء'),
+    h('select', { 'aria-label': 'تاريخ البناء', onchange: (e) => { state.ldate = e.target.value; state.tabAnim = false; render(); } },
+      days.map((d) => h('option', { value: d, selected: d === day }, lDayLabel(d))))): null;
+  if (!m.available) {
+    const notice = days.length ? h('p', { class: 'notice' }, 'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.') : h('p', { class: 'notice' }, 'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.');
+    return [hero, picker, notice, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
+  }
   const stale = ageH != null && ageH > 36;
   const wb = h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
-    h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook', download: '' }, 'تنزيل الوركبوك (Excel)'),
+    h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
       m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
   const cards = LEGACY_SHEETS.map((s, i) => {
     const n = rowsOf(s.key); const sz = files[s.key] || 0;
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
-      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href: '/api/legacy/download?file=' + s.key, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع')));
+      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href: '/api/legacy/download?file=' + s.key + dq, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع')));
   });
-  return [hero,
+  return [hero, picker,
     stale ? h('p', { class: 'notice' }, h('span', { class: 'badge warn' }, 'قديمة'), 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.') : null,
     wb, h('div', { class: 'grid' }, ...cards),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];

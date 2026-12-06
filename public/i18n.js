@@ -63,7 +63,9 @@
     'آخر طلب بناء اتنفذ': 'Last build request completed', 'آخر طلب بناء فشل': 'Last build request failed',
     'آخر طلب بناء انتهت مهلته': 'Last build request expired', 'طلب البناء للأدمن بس': 'Only admins can request a build',
     'قديمة': 'Stale', 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'The last build is over 36 hours old. Request a new build if you need the latest one.',
+    'تاريخ البناء': 'Build date', 'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.': 'This day was not uploaded. Pick another day from the list.',
   });
+  P.push([/^(\d{2}\/\d{2}\/\d{4}) · (.+)$/, (m, a, w) => `${a} · ${({ 'الأحد': 'Sunday', 'الاثنين': 'Monday', 'الثلاثاء': 'Tuesday', 'الأربعاء': 'Wednesday', 'الخميس': 'Thursday', 'الجمعة': 'Friday', 'السبت': 'Saturday' })[w] || w}`]);
   P.push([/^· ([\d,]+) عداد · ([\d,]+) شحنة$/, (m, a, b) => `· ${a} meters · ${b} charges`], [/^مفيش شحنات للمبنى (.+) في آخر سحب$/, (m, a) => `No charges for building ${a} in the latest pull`]);
   Object.assign(D, { 'المكان:': 'Location:', 'المشكلة والحالة:': 'Problem and status:', 'مفيش مشكلة متسجلة': 'No problem recorded', 'مفيش تعديلات متسجلة': 'No changes recorded', 'أسباب المشكلة (لم يُحل)': 'Problem reasons (not solved)', 'أسباب الحل (تم الحل)': 'Solved reasons (solved)', 'حالة العداد المسجلة': 'Recorded meter status', 'مفيش حالة متسجلة للعداد ده.': 'No status recorded for this meter.', 'مفيش سجل للعداد ده.': 'No history for this meter.', 'بحث برقم العداد': 'Search by meter number', 'العداد ده مش في آخر سحب للمشروع': 'This meter is not in the latest pull of the project' });
   P.push([/^عدد الشحنات: (\d+) · حالة العداد: (.+)$/, (m, a, b) => `Charges: ${a} · Meter status: ${({ 'تم الحل': 'Solved', 'لم يُحل': 'Not solved', 'جاري العمل': 'In progress' })[b] || b}`]);
@@ -209,6 +211,7 @@
     'آخر طلب بناء فشل': 'فشل آخر طلب بناء', 'آخر طلب بناء انتهت مهلته': 'انتهت مهلة آخر طلب بناء',
     'طلب البناء للأدمن بس': 'طلب البناء للمدير فقط',
     'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.': 'مرّ على آخر بناء أكثر من ٣٦ ساعة. اطلب بناءً جديدًا إذا كنت تحتاج النسخة الأخيرة.',
+    'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.': 'هذا اليوم غير مرفوع. اختر يومًا آخر من القائمة.',
   });
   const AP = [
     [/^اتحفظت\. العداد لسه في جاري العمل \((\S+) من (\S+) اتحلت\)$/, 'تم الحفظ. لا يزال العداد قيد العمل (تم حل $1 من $2)'],

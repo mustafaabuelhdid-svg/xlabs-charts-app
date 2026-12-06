@@ -11,10 +11,29 @@ const BUILD = String(Math.max(...['server.js', 'public/app.js', 'public/app.css'
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 // Legacy modem workbook: built outside the app (daily pipeline), uploaded here and served as-is.
+// One folder per build day: <DATA_DIR>/legacy/<YYYY-MM-DD>/{five files, meta.json}. Every day is kept.
 const LEGACY_DIR = path.join(DATA_DIR, 'legacy'); fs.mkdirSync(LEGACY_DIR, { recursive: true });
 const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv' };
-const legacyMeta = () => { try { return JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'meta.json'), 'utf8')); } catch { return null; } };
-const saveLegacyMeta = (m) => fs.writeFileSync(path.join(LEGACY_DIR, 'meta.json'), JSON.stringify(m, null, 2));
+const LEGACY_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const legacyDay = (v) => { const s = String(v || '').trim().slice(0, 10); return LEGACY_DAY_RE.test(s) && !isNaN(new Date(s + 'T12:00:00Z').getTime()) ? s : ''; };
+const legacyDays = () => { try { return fs.readdirSync(LEGACY_DIR).filter((n) => {
+  if (!LEGACY_DAY_RE.test(n)) return false;
+  const d = path.join(LEGACY_DIR, n); try { if (!fs.statSync(d).isDirectory()) return false; } catch { return false; }
+  return fs.existsSync(path.join(d, 'meta.json')) || fs.existsSync(path.join(d, LEGACY_FILES.workbook));
+}).sort().reverse(); } catch { return []; } };
+const legacyLatest = () => legacyDays()[0] || '';
+const legacyDir = (day) => path.join(LEGACY_DIR, day || legacyLatest() || '_none');
+const legacyMeta = (day) => { try { return JSON.parse(fs.readFileSync(path.join(legacyDir(day), 'meta.json'), 'utf8')); } catch { return null; } };
+const saveLegacyMeta = (m, day) => { const d = legacyDir(day); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'meta.json'), JSON.stringify(m, null, 2)); };
+// an older build kept one flat set of files in the legacy folder: move it into its dated folder once
+const migrateLegacyFlat = () => { try {
+  if (legacyDays().length) return;
+  if (!Object.values(LEGACY_FILES).some((f) => fs.existsSync(path.join(LEGACY_DIR, f)))) return;
+  let old = null; try { old = JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'meta.json'), 'utf8')); } catch {}
+  const day = legacyDay(old && old.built_at) || cairoDay(); const d = path.join(LEGACY_DIR, day); fs.mkdirSync(d, { recursive: true });
+  for (const f of [...Object.values(LEGACY_FILES), 'meta.json']) { const src = path.join(LEGACY_DIR, f); if (fs.existsSync(src)) fs.renameSync(src, path.join(d, f)); }
+  console.log('legacy: moved the flat upload into ' + day);
+} catch (e) { console.error('legacy migrate failed:', e.message); } };
 const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
 // Adds a column; only the harmless "already exists" error is ignored, anything else is logged.
 function addCol(sql) { try { db.exec(sql); } catch (e) { if (!/duplicate column/i.test(String(e.message))) console.error('schema change failed:', sql, e.message); } }
@@ -508,6 +527,7 @@ function adjustRep(rep) {
   return r;
 }
 const cairoDay = (t) => { const x = t ? new Date(String(t).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(String(t)) ? '' : 'Z')) : new Date(); return isNaN(x) ? '' : x.toLocaleDateString('en-CA', { timeZone: 'Africa/Cairo' }); };
+migrateLegacyFlat();
 // old rows solved before the date was stored: best available date is the last time the row was saved
 try { for (const r of db.prepare("SELECT date, id, updated FROM shipment_status WHERE state='success' AND resolved_at IS NULL").all()) db.prepare('UPDATE shipment_status SET resolved_at=? WHERE date=? AND id=?').run(cairoDay(r.updated), r.date, r.id); } catch (e) { console.error('resolved_at backfill failed', e.message); }
 function setManual(serial, resolved, reason, who, note) {
@@ -822,19 +842,22 @@ async function handleCore(req, res) {
       if (p === '/api/legacy-upload' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
         const key = String(url.searchParams.get('file') || ''); if (!LEGACY_FILES[key]) return json(res, 400, { error: 'unknown file (use ' + Object.keys(LEGACY_FILES).join('/') + ')' });
+        const qd = url.searchParams.get('date'); const day = legacyDay(qd) || (qd ? '' : cairoDay()); if (!day) return json(res, 400, { error: 'bad date (use YYYY-MM-DD)' });
         let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
         if (!buf.length) return json(res, 400, { error: 'empty body' });
-        const dest = path.join(LEGACY_DIR, LEGACY_FILES[key]); fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
-        const m = legacyMeta() || {}; m.files = Object.assign({}, m.files || {}, { [key]: { bytes: buf.length, at: new Date().toISOString() } });
-        saveLegacyMeta(m);
-        return json(res, 200, { ok: true, file: key, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
+        const dir = legacyDir(day); fs.mkdirSync(dir, { recursive: true });
+        const dest = path.join(dir, LEGACY_FILES[key]); fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
+        const m = legacyMeta(day) || {}; m.date = day; m.files = Object.assign({}, m.files || {}, { [key]: { bytes: buf.length, at: new Date().toISOString() } });
+        saveLegacyMeta(m, day);
+        return json(res, 200, { ok: true, file: key, date: day, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
       }
       if (p === '/api/legacy-meta' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
         const b = await readBody(req, 300_000);
-        const meta = { built_at: String(b.built_at || new Date().toISOString()).slice(0, 19), sheets: Array.isArray(b.sheets) ? b.sheets.slice(0, 8).map((x) => ({ key: String(x.key || '').slice(0, 24), name: String(x.name || '').slice(0, 60), rows: Number(x.rows) || 0 })) : [], note: String(b.note || '').slice(0, 200) };
-        saveLegacyMeta(Object.assign({}, legacyMeta() || {}, meta));
-        return json(res, 200, { ok: true, meta });
+        const day = legacyDay(b.date) || legacyDay(b.built_at) || cairoDay();
+        const meta = { date: day, built_at: String(b.built_at || new Date().toISOString()).slice(0, 19), sheets: Array.isArray(b.sheets) ? b.sheets.slice(0, 8).map((x) => ({ key: String(x.key || '').slice(0, 24), name: String(x.name || '').slice(0, 60), rows: Number(x.rows) || 0 })) : [], note: String(b.note || '').slice(0, 200) };
+        saveLegacyMeta(Object.assign({}, legacyMeta(day) || {}, meta), day);
+        return json(res, 200, { ok: true, date: day, meta });
       }
       // the pipeline polls this with the ingest key and confirms with .../done
       if (p === '/api/legacy-rebuild' && method === 'GET') {
@@ -861,15 +884,18 @@ async function handleCore(req, res) {
       if (!user) return json(res, 401, { error: 'login required' });
       // ---- legacy modem page (session) ----
       if (p === '/api/legacy/meta' && method === 'GET') {
-        const m = legacyMeta(); const files = {}; for (const [k, f] of Object.entries(LEGACY_FILES)) { const fp = path.join(LEGACY_DIR, f); files[k] = fs.existsSync(fp) ? fs.statSync(fp).size : 0; }
+        const days = legacyDays(); const day = legacyDay(url.searchParams.get('date')) || days[0] || '';
+        const m = day ? legacyMeta(day) : null; const files = {}; for (const [k, f] of Object.entries(LEGACY_FILES)) { const fp = path.join(legacyDir(day), f); files[k] = day && fs.existsSync(fp) ? fs.statSync(fp).size : 0; }
         const last = db.prepare('SELECT id, at, by_user, status, done_at, note FROM legacy_requests ORDER BY id DESC LIMIT 1').get() || null;
-        if (!m && !files.workbook) return json(res, 200, { available: false, files, last_request: last });
-        return json(res, 200, { available: !!files.workbook, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
+        if (!day || (!m && !files.workbook)) return json(res, 200, { available: false, date: day, days, files, last_request: last });
+        return json(res, 200, { available: !!files.workbook, date: day, days, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
       }
+      if (p === '/api/legacy/dates' && method === 'GET') return json(res, 200, { days: legacyDays() });
       if (p === '/api/legacy/download' && method === 'GET') {
         const key = String(url.searchParams.get('file') || 'workbook'); const f = LEGACY_FILES[key]; if (!f) return json(res, 400, { error: 'unknown file' });
-        const fp = path.join(LEGACY_DIR, f); if (!fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف مرفوع' });
-        const m = legacyMeta() || {}; const stamp = String(m.built_at || '').slice(0, 10).replace(/-/g, '') || cairoDay(); const ext = path.extname(f);
+        const day = legacyDay(url.searchParams.get('date')) || legacyLatest() || '';
+        const fp = path.join(legacyDir(day), f); if (!day || !fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
+        const stamp = day.replace(/-/g, ''); const ext = path.extname(f);
         const name = 'legacy-modems-' + (key === 'workbook' ? 'all' : key) + '-' + stamp + ext;
         const type = ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8';
         res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': 'attachment; filename="' + name + '"', 'Cache-Control': 'no-store' });
