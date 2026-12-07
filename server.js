@@ -2297,6 +2297,26 @@ async function handleCore(req, res) {
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
       }
+      if (p === '/api/night/run-report' && method === 'GET') {
+        // read-only: what one run ended as, modems and meters, with the reasons grouped by kind
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const wantId = String(new URL(req.url, 'http://x').searchParams.get('run') || '').replace(/[^0-9]/g, '');
+        let jdb = null;
+        try {
+          jdb = new DatabaseSync(path.join(NIGHT_DIR, 'xlabs_night_job_state.db'));
+          const run = wantId
+            ? jdb.prepare('SELECT id, mode, status, started_ms, ended_ms, exit_code FROM runs WHERE id=?').get(Number(wantId))
+            : jdb.prepare('SELECT id, mode, status, started_ms, ended_ms, exit_code FROM runs ORDER BY id DESC LIMIT 1').get();
+          if (!run) return json(res, 404, { error: 'no such run' });
+          const gateways = jdb.prepare('SELECT result, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC').all(run.id);
+          const greasons = jdb.prepare("SELECT result, substr(coalesce(detail,''),1,80) AS reason, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 12").all(run.id);
+          const meters = jdb.prepare('SELECT result, count(*) c FROM meter_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC').all(run.id);
+          const mreasons = jdb.prepare("SELECT COALESCE(NULLIF(TRIM(mt.last_err),''), mc.result) AS reason, count(*) c FROM meter_checks mc LEFT JOIN meters mt ON mt.gwid=mc.gwid AND mt.serial=mc.serial WHERE mc.run_id=? GROUP BY 1 ORDER BY 2 DESC LIMIT 12").all(run.id);
+          const mtotal = jdb.prepare('SELECT count(*) c, count(DISTINCT gwid) g FROM meter_checks WHERE run_id=?').get(run.id);
+          return json(res, 200, { run, gateways_by_result: gateways, gateway_reasons: greasons, meters_by_result: meters, meter_reasons: mreasons, meters_asked: mtotal.c, meter_gateways: mtotal.g });
+        } catch (e) { return json(res, 500, { error: e.message }); }
+        finally { try { if (jdb) jdb.close(); } catch {} }
+      }
       if (p === '/api/night/new-modems' && method === 'GET') {
         // a report for the modems added today only: who answered, what was read, and what is still a problem
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
