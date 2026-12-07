@@ -2331,6 +2331,24 @@ async function handleCore(req, res) {
             + "FROM meter_checks c LEFT JOIN meters m ON m.gwid=c.gwid AND m.serial=c.serial "
             + "WHERE c.run_id=? AND c.result<>'answered' AND c.gwid IN (" + ph + ") GROUP BY 1 ORDER BY 2 DESC").all(run.id, ...ids);
           out.sample_answered = jdb.prepare("SELECT gwid FROM gateway_checks WHERE run_id=? AND result='online' AND gwid IN (" + ph + ") ORDER BY gwid LIMIT 10").all(run.id, ...ids).map((r) => r.gwid);
+          // why a new modem's meters are not read: what the file asks for next to what the modem itself lists
+          const targetSerials = {};
+          try {
+            const rows = parseCsv(fs.readFileSync(fp, 'utf8'));
+            const head = (rows[0] || []).map((h) => String(h).trim().toLowerCase());
+            const gi = Math.max(0, head.indexOf('gateway name')); const si = head.indexOf('meter id');
+            for (const r of rows.slice(1)) {
+              const g = String(r[gi] || '').trim().toUpperCase(); const se = si >= 0 ? String(r[si] || '').trim() : '';
+              if (g && se) { (targetSerials[g] = targetSerials[g] || []).push(se); }
+            }
+          } catch {}
+          out.diag = out.sample_answered.slice(0, 5).map((g) => ({
+            gwid: g,
+            file_serials: (targetSerials[g] || []).slice(0, 4),
+            device_serials: jdb.prepare("SELECT serial FROM device_meters WHERE gwid=? ORDER BY serial LIMIT 4").all(g).map((r) => r.serial),
+            device_rows: jdb.prepare("SELECT count(*) c FROM device_meters WHERE gwid=?").get(g).c,
+            meter_states: jdb.prepare("SELECT serial, model, state FROM meters WHERE gwid=? LIMIT 4").all(g)
+          }));
         } catch (e) { out.error = e.message; }
         finally { try { if (jdb) jdb.close(); } catch {} }
         return json(res, 200, out);
