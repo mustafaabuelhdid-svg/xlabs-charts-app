@@ -227,6 +227,7 @@ const nightIngest = (jsonText) => {
   return j;
 };
 const NIGHT_PULL_BATCH = 200;
+try { fs.mkdirSync(path.join(NIGHT_DIR, 'fleet'), { recursive: true }); } catch {}
 const NIGHT_LISTEN_SECONDS = 600;
 const NIGHT_SCAN_FROM = 1;
 const NIGHT_SCAN_TO = 2000;
@@ -2333,6 +2334,31 @@ async function handleCore(req, res) {
         } catch (e) { out.error = e.message; }
         finally { try { if (jdb) jdb.close(); } catch {} }
         return json(res, 200, out);
+      }
+      if (p === '/api/night/fleet-sheet' && method === 'GET') {
+        // the file the fleet list is built from, kept apart from anything the daily upload writes
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const fp = path.join(NIGHT_DIR, 'fleet', 'fleet-sheet.xlsx');
+        try {
+          const st = fs.statSync(fp);
+          const sha = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+          return json(res, 200, { exists: true, path: fp, bytes: st.size, mtime: st.mtime.toISOString(), sha256: sha });
+        } catch { return json(res, 200, { exists: false, path: fp }); }
+      }
+      if (p === '/api/night/fleet-sheet' && method === 'POST') {
+        // set the fleet source from a day's stored sheet, once, by hand: the daily upload can never reach this file
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        const day = legacyDay(url.searchParams.get('day')) || legacyLatest();
+        const key = String(url.searchParams.get('file') || 'workbook_all');
+        const name = LEGACY_FILES[key];
+        if (!day || !name) return json(res, 400, { error: 'bad day or file' });
+        const src = path.join(legacyDir(day), name);
+        if (!fs.existsSync(src)) return json(res, 404, { error: 'no ' + name + ' for ' + day });
+        const dir = path.join(NIGHT_DIR, 'fleet'); fs.mkdirSync(dir, { recursive: true });
+        const dest = path.join(dir, 'fleet-sheet.xlsx');
+        const buf = fs.readFileSync(src);
+        fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
+        return json(res, 200, { ok: true, from: src, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
       }
       if (p === '/api/night/fleet' && method === 'GET') {
         // the id list the runs work from, read back as it stands on disk

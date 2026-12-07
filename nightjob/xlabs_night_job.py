@@ -778,7 +778,13 @@ def refresh_fleet_list(cfg, timeout=30, today=None):
     # the fleet has to carry it from the day it appears, or it is never checked at all
     new_path, new_names = '', []
     try:
-        new_path = os.path.join(os.path.dirname(src) or '.', cfg.get('fleet_new_modems_name') or 'new-modems.csv')
+        ndir = (cfg.get('fleet_new_modems_dir') or '').strip()
+        if ndir:
+            import datetime
+            nday = (today or datetime.date.today()).strftime('%Y-%m-%d')
+            new_path = os.path.join(ndir, nday, cfg.get('fleet_new_modems_name') or 'new-modems.csv')
+        else:
+            new_path = os.path.join(os.path.dirname(src) or '.', cfg.get('fleet_new_modems_name') or 'new-modems.csv')
         if os.path.isfile(new_path):
             new_names = sheet_gateway_names(new_path)
     except Exception:
