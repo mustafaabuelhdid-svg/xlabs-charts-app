@@ -191,17 +191,27 @@ const nightReady = () => {
   } catch (e) { console.error('nightjob setup failed:', e.message); return false; }
 };
 let nightTableReady = false;
-const nightTable = () => { if (nightTableReady) return; db.exec("CREATE TABLE IF NOT EXISTS night_runs(id INTEGER PRIMARY KEY, mode TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, exit_code INTEGER, readout TEXT, log TEXT, by_user TEXT, note TEXT)"); nightTableReady = true; };
-const nightState = { running: false, mode: '', startedAt: '', startedMs: 0, child: null, log: '' };
+const nightTable = () => { if (nightTableReady) return; db.exec("CREATE TABLE IF NOT EXISTS night_runs(id INTEGER PRIMARY KEY, mode TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, exit_code INTEGER, readout TEXT, log TEXT, by_user TEXT, note TEXT, heartbeat TEXT)"); nightTableReady = true; try { db.exec('ALTER TABLE night_runs ADD COLUMN heartbeat TEXT'); } catch {} };
+const nightState = { running: false, mode: '', startedAt: '', startedMs: 0, child: null, log: '', runId: null };
 let nightPy = false;
 try { nightPy = require('child_process').spawnSync('python3', ['--version']).status === 0; } catch { nightPy = false; }
 const nightLastRun = (mode) => { try { nightTable(); return db.prepare('SELECT * FROM night_runs WHERE mode=? ORDER BY id DESC LIMIT 1').get(mode) || null; } catch { return null; } };
-// A row still marked 'running' when this server starts is not live: its process died with the old container.
-// Mark it interrupted on startup so no screen can claim a run is going when none is.
+// A run is 'live' while its heartbeat is fresh: the server refreshes it every 45s for as long as the job runs.
+// A row whose heartbeat stopped belongs to a process that died with an old container, so it is not live.
+const NIGHT_LIVE_SECONDS = 180;
+const nightLiveRun = () => {
+  try {
+    nightTable();
+    return db.prepare("SELECT * FROM night_runs WHERE status='running' AND heartbeat IS NOT NULL "
+      + "AND heartbeat >= datetime('now', '-" + NIGHT_LIVE_SECONDS + " seconds') ORDER BY id DESC LIMIT 1").get() || null;
+  } catch { return null; }
+};
+// Mark rows that stopped heartbeating as interrupted, so no screen can claim a run is going when none is.
+// Runs at startup and on every minute tick: a row can only stay 'running' while a live process keeps it warm.
 const nightMarkStale = () => {
   try {
     nightTable();
-    const r = db.prepare("UPDATE night_runs SET status='interrupted', finished_at=COALESCE(finished_at, CURRENT_TIMESTAMP), exit_code=COALESCE(exit_code, -1), note=COALESCE(note, 'interrupted: the server restarted while this run was going, so it recorded no result') WHERE status='running'").run();
+    const r = db.prepare("UPDATE night_runs SET status='interrupted', finished_at=COALESCE(finished_at, CURRENT_TIMESTAMP), exit_code=COALESCE(exit_code, -1), heartbeat=NULL, note=COALESCE(note, 'interrupted: the job stopped without recording a result (the server restarted or the process died)') WHERE status='running' AND (heartbeat IS NULL OR heartbeat < datetime('now', '-" + NIGHT_LIVE_SECONDS + " seconds'))").run();
     if (r.changes) console.log('night: marked ' + r.changes + ' stale running run(s) as interrupted');
   } catch (e) { console.error('night stale mark:', e.message); }
 };
@@ -221,6 +231,9 @@ const nightStatus = () => ({ running: nightState.running, mode: nightState.runni
   python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: NIGHT_SLOTS.join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
+  // lock across restarts: a run whose heartbeat is still fresh is live somewhere, so a second run must not start
+  const live = nightLiveRun();
+  if (live) return { error: 'busy', running: live.mode, started_at: live.started_at, run_id: live.id, lock: 'heartbeat' };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
   if (!nightReady()) return { error: 'setup_failed' };
   const m = mode === 'full' ? 'full' : 'daily';
@@ -230,8 +243,8 @@ const nightStart = (mode, byUser) => {
   const report = path.join(NIGHT_DIR, 'readout-' + m + '-' + stamp);
   nightTable();
   const child = require('child_process').spawn('python3', ['xlabs_night_job.py', m, '--report', report], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
-  const id = db.prepare("INSERT INTO night_runs(mode, status, by_user, log) VALUES(?,?,?,?)").run(m, 'running', String(byUser || ''), logPath).lastInsertRowid;
-  nightState.running = true; nightState.mode = m; nightState.startedAt = new Date().toISOString(); nightState.startedMs = Date.now(); nightState.child = child; nightState.log = logPath;
+  const id = db.prepare("INSERT INTO night_runs(mode, status, by_user, log, heartbeat) VALUES(?,?,?,?,CURRENT_TIMESTAMP)").run(m, 'running', String(byUser || ''), logPath).lastInsertRowid;
+  nightState.running = true; nightState.mode = m; nightState.startedAt = new Date().toISOString(); nightState.startedMs = Date.now(); nightState.child = child; nightState.log = logPath; nightState.runId = id;
   child.stdout.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.on('close', (code) => {
@@ -240,9 +253,9 @@ const nightStart = (mode, byUser) => {
       try { readout = nightIngest(fs.readFileSync(report + '.json', 'utf8')); } catch (e) { note = 'readout not ingested: ' + e.message; }
     } else note = code === 2 ? 'configuration problem (broker or paho-mqtt)' : 'exit ' + code;
     try { fs.closeSync(out); } catch {}
-    try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=? WHERE id=?')
+    try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=?, heartbeat=NULL WHERE id=?')
       .run(code === 0 && readout ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
-    nightState.running = false; nightState.mode = ''; nightState.child = null;
+    nightState.running = false; nightState.mode = ''; nightState.child = null; nightState.runId = null;
   });
   return { ok: true, id, mode: m, log: logPath };
 };
@@ -372,7 +385,9 @@ const NIGHT_SLOTS = ['17:45', '20:00'];
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
 const nightTick = () => {
   try {
+    nightMarkStale();
     if (nightState.running) return;
+    if (nightLiveRun()) return; // another process is running the job: the slot skips itself
     const hm = nightCairoHM();
     if (!NIGHT_SLOTS.includes(hm)) return;
     const slot = nightCairoDay() + ' ' + hm;
@@ -383,7 +398,9 @@ const nightTick = () => {
     if (r.error) console.error('scheduled daily did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
-setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
+setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref();
+  // the lock's heartbeat: while this process runs the job, the row stays live; when it stops, the row goes stale
+  const hb = setInterval(() => { try { if (nightState.running && nightState.runId) db.prepare("UPDATE night_runs SET heartbeat=CURRENT_TIMESTAMP WHERE id=? AND status='running'").run(nightState.runId); } catch {} }, 45_000); if (hb.unref) hb.unref(); }, 4000);
 
 const MODEM_BLD = new Map();
 const legacySheetStamp = (days, key) => days.map((d) => { try { const st = fs.statSync(path.join(legacyDir(d), LEGACY_FILES[key])); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join(',');
