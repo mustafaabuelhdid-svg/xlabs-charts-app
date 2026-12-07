@@ -200,9 +200,9 @@ const legacyMeterRows = (plan) => {
   const bad = new Map(); const badRows = [];
   if (finalList) for (const x of finalList) {
     const bs = [...(bmap.get(String(x.gwid)) || [])];
-    bad.set(String(x.gwid) + '|' + String(x.serial), 'survey_no_reply');
+    bad.set(String(x.gwid) + '|' + String(x.serial), 'meter_no_reply_3');
     badRows.push({ gwid: String(x.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1),
-      serial: String(x.serial || ''), model: String(x.model || ''), problem: 'survey_no_reply', at: '' });
+      serial: String(x.serial || ''), model: String(x.model || ''), problem: 'meter_no_reply_3', kind: 'meter', at: '' });
   } else if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) {
     const w = models.get(String(x.serial)) || {};
     const prob = String(x.detail || w.detail || x.result || '');
@@ -218,18 +218,21 @@ const legacyMeterRows = (plan) => {
     for (const m of (g.meters || [])) {
       const serial = String(m.serial || m.meter || '');
       const bk = String(g.gwid) + '|' + serial;
-      const prob = bad.has(bk) ? bad.get(bk) : '';
-      const st = bad.has(bk) ? 'offline' : (gwOffline || deadGw.has(String(g.gwid))) ? 'offline' : 'online';
+      const dead = gwOffline || deadGw.has(String(g.gwid));
+      const prob = bad.has(bk) ? bad.get(bk) : (dead ? 'gateway_no_reply' : '');
+      const st = (bad.has(bk) || dead) ? 'offline' : 'online';
       rows.push({ gwid: String(g.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), serial,
         model: String(m.model || (models.get(serial) || {}).model || ''), status: st, problem: prob,
-        at: String(m.device_at || m.ts || '') });
+        kind: bad.has(bk) ? 'meter' : (dead ? 'gateway' : ''), at: String(m.device_at || m.ts || '') });
     }
   }
   const badByGw = new Map();
-  for (const x of (dl && Array.isArray(dl.still_bad)) ? dl.still_bad : []) badByGw.set(String(x.gwid), (badByGw.get(String(x.gwid)) || 0) + 1);
+  if (finalList) { for (const x of finalList) badByGw.set(String(x.gwid), (badByGw.get(String(x.gwid)) || 0) + 1);
+    for (const g2 of deadGw) if (!badByGw.has(g2)) badByGw.set(g2, 0); }
+  else for (const x of (dl && Array.isArray(dl.still_bad)) ? dl.still_bad : []) badByGw.set(String(x.gwid), (badByGw.get(String(x.gwid)) || 0) + 1);
   const totals = finalList ? { total: Number(fin.meters_total) || rows.length, online: fin.meters_online == null ? null : Number(fin.meters_online),
     offline: fin.meters_offline == null ? null : Number(fin.meters_offline), problem: finalList.length,
-    gw_problem: dl && dl.gateways_still_bad != null ? Number(dl.gateways_still_bad) : null,
+    gw_problem: new Set([...finalList.map((x) => String(x.gwid)), ...deadGw]).size,
     offline_dead: Number(fin.meters_offline_gateway_side) || 0, dead_gateways: Number(fin.meters_offline_gateway_side_gateways) || 0 }
     : dl ? { total: Number(dl.total) || rows.length, online: dl.final_answered == null ? null : Number(dl.final_answered),
     offline: (Number(dl.total) || 0) - (Number(dl.final_answered) || 0), problem: Array.isArray(dl.still_bad) ? dl.still_bad.length : null,
@@ -1262,6 +1265,7 @@ async function handleCore(req, res) {
             return { gwid: String(g.gwid || ''), status: g.status || null,
               meters: g.meters_known ? (Number(g.meter_count) || 0) : null,
               problems: mr2.badByGw.has(String(g.gwid)) ? mr2.badByGw.get(String(g.gwid)) : (Number(g.meters_in_error) || 0),
+              review: mr2.badByGw.has(String(g.gwid)) || Number(g.meters_in_error) > 0,
               no_meter_list: String(g.status || '') === 'online' && !g.meters_known,
               building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), note: String(g.note || ''),
               serials: (g.meters || []).map((m) => String(m.serial || m.meter || '')).filter(Boolean).join(' ') };
