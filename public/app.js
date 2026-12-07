@@ -981,8 +981,9 @@ async function viewLegacyDash() {
   const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   // one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page
-  const blockPair = (title, rows, withMeters) => {
-    const tot = rows.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
+  const blockPair = (title, rows, withMeters, denom) => {
+    const slices = rows.filter((r) => !r.noslice);
+    const tot = denom || slices.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
     const cols = withMeters ? [L('الحالة', 'State'), L('العدد', 'Count'), L('عدادات', 'Meters'), L('النسبة', 'Share')]
       : [L('الحالة', 'State'), L('العدد', 'Count'), L('النسبة', 'Share')];
     const body = rows.map((r) => h('tr', { class: r.warm ? 'st-bad' : '' },
@@ -990,7 +991,7 @@ async function viewLegacyDash() {
       withMeters ? h('td', { class: 'num' }, r.meters == null ? L('مش معروف', 'unknown') : fmt(r.meters)) : null,
       h('td', { class: 'num' }, ((Number(r.value) / tot) * 100).toFixed(1) + '%')));
     const table = h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))), h('tbody', {}, body)));
-    const pie = pieBox(rows.map((r) => ({ label: r.label, value: r.value })));
+    const pie = pieBox(slices.map((r) => ({ label: r.label, value: r.value })));
     return h('div', { class: 'legpair' }, table, h('div', { class: 'legpieside' }, pie));
   };
   const pieBox = (rows) => {
@@ -1034,10 +1035,10 @@ async function viewLegacyDash() {
     h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
       err ? h('p', { class: 'notice' }, err) : (S ? blockPair('meters', [
-        { label: L('الكل', 'Total meters'), value: S.meters },
+        { label: L('الكل', 'Total meters'), value: S.meters, noslice: true },
         { label: L('أونلاين', 'Online meters'), value: S.meters_online },
-        { label: L('أوفلاين', 'Offline meters'), value: (d.meters && d.meters.offline_modems) || 0 },
-        { label: L('فيها مشكلة', 'Meters with issues'), value: S.meters_problem, warm: true }], false)
+        { label: L('فيها مشكلة', 'Meters with issues'), value: S.meters_problem, warm: true },
+        { label: L('أوفلاين على مودمات مش بترد', 'Offline on modems that answer no meter'), value: S.meters_offline_dead || 0 }], false, S.meters)
         : h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet'))),
       probTable,
       h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
