@@ -1372,13 +1372,15 @@ async function handleCore(req, res) {
         if (!head.cols.length) return json(res, 200, { available: false, all: !!scope.all, modems: null, meters: null });
         const ix = (name) => head.cols.findIndex((x) => String(x).toLowerCase() === name.toLowerCase());
         const iModem = ix('Gateway Name (Modem)'); const iBuild = ix('Building Number'); const iProj = ix('Project');
-        const modems = new Map(); const buildings = new Set(); const byProj = new Map(); let rows = 0;
+        const modems = new Map(); const buildings = new Set(); const byProj = new Map(); let rows = 0; let metersOfflineModems = 0;
+        const gwSurvey = legacyReadSurvey('night-survey-gateways.json');
+        const offlineGw = new Set((gwSurvey && Array.isArray(gwSurvey.gateways) ? gwSurvey.gateways : []).filter((g) => String(g.status || '') === 'offline').map((g) => String(g.gwid)));
         for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
           rows++;
           const m = iModem >= 0 ? String(r[iModem] || '').trim() : '';
           const b = iBuild >= 0 ? String(r[iBuild] || '').trim() : '';
           const pj = iProj >= 0 ? String(r[iProj] || '').trim() : '';
-          if (m) { const e = modems.get(m) || { modem: m, meters: 0, buildings: new Set() }; e.meters++; if (b) e.buildings.add(b); modems.set(m, e); }
+          if (m) { const e = modems.get(m) || { modem: m, meters: 0, buildings: new Set() }; e.meters++; if (b) e.buildings.add(b); modems.set(m, e); if (offlineGw.has(m)) metersOfflineModems++; }
           if (b) buildings.add(b);
           if (pj) byProj.set(pj, (byProj.get(pj) || 0) + 1);
         }
@@ -1411,7 +1413,7 @@ async function handleCore(req, res) {
             problems: (mr.totals && mr.totals.gw_problem != null) ? mr.totals.gw_problem : (sv ? sv.gw_with_errors : null),
             unknown_meters: (() => { const g2 = legacyReadSurvey('night-survey-gateways.json'); return g2 && Array.isArray(g2.gateways) ? g2.gateways.filter((x) => String(x.status || '') === 'online' && !x.meters_known).length : null; })(),
             surveyed: sv ? sv.total : null },
-          meters: { total: rows, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null,
+          meters: { total: rows, offline_modems: metersOfflineModems, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null,
             online: sv ? sv.meters_online : null, offline: sv ? sv.meters_offline : null, problem: sv ? sv.meters_problem : null },
           meter_problems: meterProblems.slice(0, 1000),
           by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
