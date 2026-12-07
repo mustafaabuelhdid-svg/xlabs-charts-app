@@ -1272,6 +1272,38 @@ const bfbIngest = (j) => {
     return { ok: true, id, at, rows: rows.length, meters: mb.size, modems: modems.length, ambiguous_meters: amb.size, skipped_modems: skipped };
   } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
 };
+// ---- unit fallback: the sheet's "unit" column, shown next to the building. Display only; never overrides a stored field.
+const UFB_JUNK = new Set(['', '0', '#n/a', '#ref!', '#value!', '#div/0!', '#name?', '-', 'n/a', 'na', 'null', 'none', 'nan']);
+const ufbClean = (v) => { const t = String(v == null ? '' : v).trim(); return UFB_JUNK.has(t.toLowerCase()) ? '' : t; };
+const ufbReady = () => {
+  db.exec("CREATE TABLE IF NOT EXISTS unit_fallback(serial TEXT PRIMARY KEY, unit TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS unit_runs(id INTEGER PRIMARY KEY, at TEXT, source TEXT, rows INTEGER, meters INTEGER, ambiguous_meters INTEGER, created TEXT DEFAULT CURRENT_TIMESTAMP)");
+};
+const ufbMap = () => { try { ufbReady(); return new Map(db.prepare('SELECT serial, unit FROM unit_fallback').all().map((x) => [String(x.serial), x.unit])); } catch { return new Map(); } };
+// rows: [meter, modem, unit] straight from the sheet; empty, 0 and #N/A mean no unit; a meter with two different units is left alone
+const ufbIngest = (j) => {
+  ufbReady();
+  const rows = Array.isArray(j.rows) ? j.rows : [];
+  const mu = new Map(); const amb = new Set();
+  for (const r of rows) {
+    const serial = String((r && r[0]) == null ? '' : r[0]).trim();
+    const u = ufbClean(r && r[2]);
+    if (!serial || !u) continue;
+    const had = mu.get(serial); if (had && had !== u) amb.add(serial); else mu.set(serial, u);
+  }
+  for (const k of amb) mu.delete(k);
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM unit_fallback'); db.exec('DELETE FROM unit_runs');
+    const ins = db.prepare('INSERT OR REPLACE INTO unit_fallback(serial, unit) VALUES(?,?)');
+    for (const [k, v] of mu) ins.run(k, v);
+    const at = String(j.at || new Date().toISOString()).slice(0, 19);
+    const id = db.prepare('INSERT INTO unit_runs(at, source, rows, meters, ambiguous_meters) VALUES(?,?,?,?,?)')
+      .run(at, String(j.source || ''), rows.length, mu.size, amb.size).lastInsertRowid;
+    db.exec('COMMIT');
+    return { ok: true, id, at, rows: rows.length, meters: mu.size, ambiguous_meters: amb.size };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+};
 const csvOf = (cols, rows) => '\ufeff' + [cols, ...rows.map((r) => cols.map((c) => r[c]))].map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 function xlsxBuffer(sheets) {
   const esc = (v) => String(v ?? '').replace(/[&<>\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || ''));
@@ -1558,6 +1590,14 @@ async function handleCore(req, res) {
         if (!j || !Array.isArray(j.rows)) return json(res, 400, { error: 'rows missing' });
         return json(res, 200, bfbIngest(j));
       }
+      // the same sheet's unit column, shown beside the building
+      if (p === '/api/unit-fallback' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        if (!j || !Array.isArray(j.rows)) return json(res, 400, { error: 'rows missing' });
+        return json(res, 200, ufbIngest(j));
+      }
       // the owner's canonical state file, uploaded with the ingest key: loaded as-is, never merged or recomputed
       if (p === '/api/night/seed' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
@@ -1665,6 +1705,13 @@ async function handleCore(req, res) {
           // needs review = the modem has at least one meter reporting a problem, the same rule the sheet path used
           const probBy = new Map(db.prepare("SELECT gwid, count(*) c FROM fleet_meters WHERE run_id=? AND state='problem' GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.c]));
           const serBy = new Map(db.prepare("SELECT gwid, group_concat(serial, ' ') s FROM fleet_meters WHERE run_id=? GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.s]));
+          // a modem's unit is the one unit all of its meters agree on; a modem whose meters disagree shows no unit
+          const uf = ufbMap(); const unitBy = new Map();
+          for (const m of db.prepare('SELECT gwid, serial FROM fleet_meters WHERE run_id=?').all(fl.id)) {
+            const u = uf.get(String(m.serial)) || ''; if (!u) continue;
+            const set = unitBy.get(m.gwid) || new Set(); set.add(u); unitBy.set(m.gwid, set);
+          }
+          const unitOf = (gwid) => { const set = unitBy.get(gwid); return set && set.size === 1 ? [...set][0] : ''; };
           const bstat = { total: 0, joined: 0, name_only: 0, number_only: 0, none: 0, from_fallback: 0 };
           rows = db.prepare('SELECT gwid, status, meters FROM fleet_modems WHERE run_id=? ORDER BY gwid').all(fl.id).map((r) => ({
             gwid: r.gwid, status: r.status || null, meters: r.meters,
@@ -1673,6 +1720,7 @@ async function handleCore(req, res) {
             building: bldJoin((bldBy.get(String(r.gwid)) || {}).building || '', bfbModems.get(String(r.gwid)) || ''),
             building_number: (bldBy.get(String(r.gwid)) || {}).building || '', building_name: bfbModems.get(String(r.gwid)) || '',
             more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
+            unit: unitOf(r.gwid),
             note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' })).map((r) => {
             if (!r.building_number && r.building_name) bstat.from_fallback++;
             bstat.total++; bstat[bldKind(r.building)]++; return r; });
@@ -1689,7 +1737,7 @@ async function handleCore(req, res) {
         const fl = fleetState();
         if (fl) {
           const bldByS = legacyMeterBuildings(plan);
-          const bfb = bfbMaps();
+          const bfb = bfbMaps(); const ufM = ufbMap();
           const bstat = { total: 0, joined: 0, name_only: 0, number_only: 0, none: 0, from_fallback: 0 };
           const rowsF = db.prepare('SELECT gwid, serial, model, state, err FROM fleet_meters WHERE run_id=? ORDER BY gwid, serial').all(fl.id).map((r) => {
             const sheet = bldByS.get(String(r.serial)) || {};
@@ -1698,7 +1746,7 @@ async function handleCore(req, res) {
             const b = bldJoin(stored, name);
             if (!stored && name) bstat.from_fallback++;
             bstat.total++; bstat[bldKind(b)]++;
-            return { gwid: r.gwid, serial: r.serial, model: r.model || '', building: b, building_number: stored, building_name: name,
+            return { gwid: r.gwid, serial: r.serial, model: r.model || '', building: b, building_number: stored, building_name: name, unit: ufM.get(String(r.serial)) || '',
               more_buildings: sheet.more_buildings || 0,
               status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
               problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at };
@@ -1799,22 +1847,24 @@ async function handleCore(req, res) {
           out.modems = Object.assign({}, out.modems, { total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
             meters_online: fl.meters_online, meters_offline: fl.meters_problem + fl.meters_never_read, problems: fl.meters_problem });
           out.meters = Object.assign({}, out.meters, { offline_modems: Number(fl.buckets && fl.buckets.modem_offline) || 0, total: fl.meters_total, online: fl.meters_online,
-            problem: fl.meters_problem, never_read: fl.meters_never_read, known: fl.meters_total,
-            offline: fl.meters_problem + fl.meters_never_read, in_error: fl.meters_problem });
-          const bldD = legacyMeterBuildings(plan); const bfbD = bfbMaps().meters;
+            problem: fl.meters_problem, never_read: neverN, known: fl.meters_total,
+            offline: fl.meters_problem + neverN, in_error: fl.meters_problem });
+          const bldD = legacyMeterBuildings(plan); const bfbD = bfbMaps().meters; const ufD = ufbMap();
           out.meter_problems = probs.map((x) => {
             const sb = bldD.get(String(x.serial)) || {};
             return { gwid: x.gwid, serial: x.serial, model: x.model, building: bldJoin(sb.building || '', bfbD.get(String(x.serial)) || ''),
-              more_buildings: sb.more_buildings || 0, err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' };
+              more_buildings: sb.more_buildings || 0, unit: ufD.get(String(x.serial)) || '', err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' };
           });
           out.meter_problem_total = probs.length;
           // every dashboard block reads the survey block, so the survey numbers come from the fleet records too
           const nm = db.prepare("SELECT count(*) c FROM fleet_modems WHERE run_id=? AND status='online' AND meters=0").get(fl.id).c;
           const reviewN = db.prepare("SELECT count(DISTINCT gwid) c FROM fleet_meters WHERE run_id=? AND state='problem'").get(fl.id).c;
+          // never-read is its own state everywhere: counted from the records, never folded into "has a problem"
+          const neverN = db.prepare("SELECT count(*) c FROM fleet_meters WHERE run_id=? AND state='never_read'").get(fl.id).c;
           out.modems.problems = reviewN; out.modems.review = reviewN;
           out.survey = Object.assign({}, out.survey || {}, { at: fl.at, total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
             meters: fl.meters_total, meters_online: fl.meters_online, meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read,
-            meters_offline: fl.meters_problem + fl.meters_never_read, meters_core: fl.meters_total, meters_in_error: fl.meters_problem,
+            meters_offline: fl.meters_problem + neverN, meters_core: fl.meters_total, meters_in_error: fl.meters_problem, meters_never_read: neverN,
             gateways_with_meter_errors: null, fleet: true });
           out.modems.unknown_meters = nm;
         }

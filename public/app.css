@@ -722,3 +722,14 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 /* dashboard: modems and meters totals side by side */
 .fleetpairs{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-4)}
 @media (max-width:900px){.fleetpairs{grid-template-columns:1fr}}
+
+/* search sits in the tab header, beside the survey time */
+.lsearchbar{display:flex;gap:var(--s-2);align-items:center;justify-content:center;flex-wrap:wrap;margin-top:var(--s-3);max-width:680px;margin-inline:auto}
+.lsearchbar .lsearch{flex:1 1 220px;min-width:0}
+@media (max-width:560px){.lsearchbar{flex-wrap:nowrap}.lsearchbar .lsearch{flex:1 1 auto}}
+/* the unit that rides with a building */
+.lunit{color:var(--c-ink-muted);font-size:var(--fs-tiny);white-space:nowrap}
+.lkv{display:grid;grid-template-columns:auto 1fr;gap:6px var(--s-3);font-size:var(--fs-small)}
+.lkvrow{display:contents}
+.lkvrow .k{color:var(--c-ink-muted)}
+.lkvrow .v{color:var(--c-ink);word-break:break-word}
