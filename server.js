@@ -226,9 +226,10 @@ const nightIngest = (jsonText) => {
   SURVEY_MEM.clear(); MODEM_BLD.clear(); MODEM_CNT.clear();
   return j;
 };
+const NIGHT_PULL_BATCH = 200;
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), pull: nightLastRun('pull'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   // lock across restarts: a run whose heartbeat is still fresh is live somewhere, so a second run must not start
@@ -236,7 +237,7 @@ const nightStart = (mode, byUser) => {
   if (live) return { error: 'busy', running: live.mode, started_at: live.started_at, run_id: live.id, lock: 'heartbeat' };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
   if (!nightReady()) return { error: 'setup_failed' };
-  const m = mode === 'full' ? 'full' : (mode === 'field' ? 'field' : 'daily');
+  const m = mode === 'full' ? 'full' : mode === 'field' ? 'field' : mode === 'pull' ? 'pull' : 'daily';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const logPath = path.join(NIGHT_DIR, 'logs', m + '-' + stamp + '.log');
   const out = fs.openSync(logPath, 'a');
@@ -246,7 +247,10 @@ const nightStart = (mode, byUser) => {
   const id = db.prepare("INSERT INTO night_runs(mode, status, by_user, log, heartbeat) VALUES(?,?,?,?,CURRENT_TIMESTAMP)").run(m, 'running', String(byUser || ''), logPath).lastInsertRowid;
   let child;
   try {
-    child = require('child_process').spawn('python3', ['xlabs_night_job.py', m, '--report', report], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
+    const jobArgs = ['xlabs_night_job.py', m, '--report', report];
+    // a device pull runs in batches inside the day: a gateway read today is skipped, and nothing new starts at the window edge
+    if (m === 'pull') jobArgs.push('--batch', String(NIGHT_PULL_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(cairoWallMs(nightCairoDay(), NIGHT_FIELD_END)));
+    child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
   } catch (e) {
     try { fs.closeSync(out); } catch {}
     try { db.prepare("UPDATE night_runs SET status='failed', finished_at=CURRENT_TIMESTAMP, exit_code=-1, note=? WHERE id=?").run('could not start the job: ' + e.message, id); } catch {}
@@ -257,7 +261,10 @@ const nightStart = (mode, byUser) => {
   child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.on('close', (code) => {
     let readout = null; let note = '';
-    if (code === 0 && m === 'field') {
+    if (code === 0 && m === 'pull') {
+      try { const r = JSON.parse(fs.readFileSync(report + '.json', 'utf8'));
+        note = 'device pull: ' + r.gateways_read + '/' + r.batch + ' gateways read, ' + r.gateways_answered + ' answered, ' + r.meters_found + ' meters, ' + r.meters_with_model + ' with a model'; } catch { note = 'device pull finished'; }
+    } else if (code === 0 && m === 'field') {
       // a field sweep reports what it touched; it is not the daily readout and never moves the daily numbers
       try { note = 'field run: ' + (JSON.parse(fs.readFileSync(report + '.json', 'utf8')).stopped || 'finished'); } catch { note = 'field run finished'; }
     } else if (code === 0) {
@@ -266,7 +273,7 @@ const nightStart = (mode, byUser) => {
     try { fs.closeSync(out); } catch {}
     // a field run has no daily readout to ingest, so its success is its exit code, not the presence of a readout
     try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=?, heartbeat=NULL WHERE id=?')
-      .run(code === 0 && (m === 'field' || readout) ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
+      .run(code === 0 && (m === 'field' || m === 'pull' || readout) ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
     nightState.running = false; nightState.mode = ''; nightState.child = null; nightState.runId = null;
   });
   return { ok: true, id, mode: m, log: logPath };
@@ -433,12 +440,40 @@ const nightFieldTargets = () => {
     if (fl) for (const r of db.prepare("SELECT gwid, serial, model FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(fl.id)) addM([{ gwid: r.gwid, serial: r.serial, model: r.model }]);
   }
   const day = nightCairoDay();
+  // only a meter the modem itself lists with a model is swept: one it does not list can never be read, so asking
+  // it is a wasted attempt every hour. The rest is kept as three lists for whoever can act on them.
+  const sweep = mtrs.filter((m) => String(m.model || '').trim());
+  const noModel = mtrs.filter((m) => !String(m.model || '').trim());
+  let excluded = [];
+  try {
+    const scope = legacyScope(new URLSearchParams('from=' + day + '&to=' + day), day) || { all: false, days: [day], from: day, to: day };
+    excluded = nightFieldExcluded(noModel, legacySheetPlan('meter', scope, day));
+  } catch { excluded = noModel.map((m) => ({ category: FIELD_EXCLUDED.none, gwid: String(m.gwid), serial: String(m.serial), building: '', unit: '', port: '', sheet_gateways: '' })); }
+  const counts = { add_to_modem_config: 0, sheet_mapping: 0, not_in_sheet: 0, total: excluded.length };
+  for (const x of excluded) {
+    if (x.category === FIELD_EXCLUDED.add) counts.add_to_modem_config++;
+    else if (x.category === FIELD_EXCLUDED.map) counts.sheet_mapping++;
+    else counts.not_in_sheet++;
+  }
   const payload = { generated_at: new Date().toISOString(), day,
     window_start_ms: cairoWallMs(day, NIGHT_FIELD_SLOT), deadline_ms: cairoWallMs(day, NIGHT_FIELD_END),
-    gateways: [...gws].sort(), meters: mtrs };
+    gateways: [...gws].sort(), meters: sweep,
+    excluded: Object.assign({ generated_at: new Date().toISOString(), day }, counts) };
   const dest = path.join(NIGHT_DIR, 'field-targets.json');
   fs.writeFileSync(dest + '.part', JSON.stringify(payload)); fs.renameSync(dest + '.part', dest);
-  return { gateways: payload.gateways.length, meters: mtrs.length, day, file: dest };
+  // the excluded list, refreshed with every build so it can never describe an older day
+  try {
+    const ex = { generated_at: payload.generated_at, day, counts, rows: excluded };
+    const ej = path.join(NIGHT_DIR, 'field-excluded.json');
+    fs.writeFileSync(ej + '.part', JSON.stringify(ex)); fs.renameSync(ej + '.part', ej);
+    const head = ['Category', 'Gateway', 'Building (name - number)', 'Meter serial', 'Meter unit', 'Sheet port', 'What the sheet says its gateway is'];
+    const rows = [head].concat(excluded.map((x) => [x.category, x.gwid, x.building || 'not listed', x.serial, x.unit || 'not listed', x.port || 'not listed', x.sheet_gateways || 'not in the sheet']));
+    const sums = [['Category', 'Meters'], [FIELD_EXCLUDED.add, counts.add_to_modem_config], [FIELD_EXCLUDED.map, counts.sheet_mapping], [FIELD_EXCLUDED.none, counts.not_in_sheet], ['Total', counts.total]];
+    const buf = xlsxBuffer([{ name: 'Excluded meters', rtl: false, rows }, { name: 'Counts', rtl: false, rows: sums }]);
+    const ef = path.join(NIGHT_DIR, 'field-excluded.xlsx');
+    fs.writeFileSync(ef + '.part', buf); fs.renameSync(ef + '.part', ef);
+  } catch (e) { console.error('excluded list:', e.message); }
+  return { gateways: payload.gateways.length, meters: sweep.length, excluded: counts, day, file: dest };
 };
 const NIGHT_SLOTS = ['17:45', '20:00'];
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
@@ -1292,6 +1327,7 @@ const nightMapPairs = () => {
 };
 // the (modem, meter) pairs the day's own sheet holds: the only meters the dashboard may count
 const SHEET_PAIRS = new Map();
+const SHEET_METER_IDX = new Map();
 const legacySheetPairs = (plan) => {
   const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
   if (SHEET_PAIRS.has(ck)) return SHEET_PAIRS.get(ck);
@@ -1308,6 +1344,51 @@ const legacySheetPairs = (plan) => {
   if (SHEET_PAIRS.size > 4) SHEET_PAIRS.clear();
   SHEET_PAIRS.set(ck, set);
   return set;
+};
+// every row the day's meter sheet holds for one serial: the gateway it names, the port, the building and the unit.
+// This is what the excluded lists are built from, so "the sheet says" always means the sheet, never a guess.
+const legacySheetMeterIndex = (plan) => {
+  const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
+  if (SHEET_METER_IDX.has(ck)) return SHEET_METER_IDX.get(ck);
+  const map = new Map();
+  try {
+    const head = legacySheetHead(plan.days, plan.key);
+    const low = head.cols.map((x) => String(x).toLowerCase().trim());
+    const iG = low.indexOf('gateway name (modem)'); const iS = low.indexOf('meter id');
+    const iP = low.indexOf('modem number'); const iB = low.indexOf('building number');
+    const iN = low.indexOf('legacy building'); const iU = low.indexOf('legacy unit');
+    const at = (r, i) => (i >= 0 && r[i] != null ? String(r[i]).trim() : '');
+    if (iG >= 0 && iS >= 0) for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
+      const g = at(r, iG); const se = at(r, iS);
+      if (!g || !se) continue;
+      const list = map.get(se) || [];
+      list.push({ gw: g, port: at(r, iP), building: at(r, iB), building_name: at(r, iN), unit: at(r, iU) });
+      map.set(se, list);
+    }
+  } catch {}
+  if (SHEET_METER_IDX.size > 4) SHEET_METER_IDX.clear();
+  SHEET_METER_IDX.set(ck, map);
+  return map;
+};
+const FIELD_EXCLUDED = {
+  add: 'needs adding to the modem config',
+  map: 'sheet mapping wrong or duplicated',
+  none: 'not in the sheet at all',
+};
+const nightFieldExcluded = (rows, plan) => {
+  const idx = legacySheetMeterIndex(plan);
+  return rows.map((m) => {
+    const hit = idx.get(String(m.serial)) || [];
+    const gws = [...new Set(hit.map((x) => x.gw))];
+    const here = hit.find((x) => x.gw === String(m.gwid)) || null;
+    const cat = !hit.length ? FIELD_EXCLUDED.none
+      : (!here || gws.length > 1) ? FIELD_EXCLUDED.map
+      : FIELD_EXCLUDED.add;
+    return { category: cat, gwid: String(m.gwid), serial: String(m.serial),
+      building: here ? bldJoin(here.building, here.building_name) : '',
+      unit: here ? here.unit : '', port: here ? here.port : '',
+      sheet_gateways: gws.join(', ') };
+  }).sort((a, b) => (a.category === b.category ? (a.gwid === b.gwid ? String(a.serial).localeCompare(String(b.serial)) : a.gwid.localeCompare(b.gwid)) : a.category.localeCompare(b.category)));
 };
 const nightMeterScope = (fl, sheet) => {
   const keys = new Set();
@@ -2135,6 +2216,25 @@ async function handleCore(req, res) {
         try { text = fs.readFileSync(path.join(NIGHT_DIR, 'readout-' + base + '.json'), 'utf8'); } catch {}
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
+      }
+      if (p === '/api/night/pull' && method === 'GET') {
+        // what the device pull has read so far: the live progress file plus the last pull run
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        let progress = null;
+        try { progress = JSON.parse(fs.readFileSync(path.join(NIGHT_DIR, 'pull-progress.json'), 'utf8')); } catch {}
+        return json(res, 200, { run: nightLastRun('pull'), progress });
+      }
+      if (p === '/api/night/excluded.xlsx' && method === 'GET') {
+        // the meters the modems do not list, by what has to happen to them: admin only, read straight off the volume
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const f = path.join(NIGHT_DIR, 'field-excluded.xlsx');
+        if (!fs.existsSync(f)) return json(res, 404, { error: 'no excluded list yet' });
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="meters-excluded.xlsx"' });
+        return fs.createReadStream(f).pipe(res);
+      }
+      if (p === '/api/night/excluded' && method === 'GET') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        try { return json(res, 200, JSON.parse(fs.readFileSync(path.join(NIGHT_DIR, 'field-excluded.json'), 'utf8'))); } catch { return json(res, 404, { error: 'no excluded list yet' }); }
       }
       if (p === '/api/night/log' && method === 'GET') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });

@@ -434,6 +434,22 @@ CREATE TABLE IF NOT EXISTS runs (
     ended_ms INTEGER,
     status TEXT NOT NULL DEFAULT 'open'
 );
+CREATE TABLE IF NOT EXISTS device_meters (
+    gwid TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    model TEXT,
+    read_ms INTEGER,
+    run_id INTEGER,
+    PRIMARY KEY (gwid, serial)
+);
+CREATE TABLE IF NOT EXISTS device_pull (
+    gwid TEXT PRIMARY KEY,
+    last_ms INTEGER,
+    last_run INTEGER,
+    result TEXT,
+    detail TEXT,
+    meters INTEGER
+);
 CREATE TABLE IF NOT EXISTS gateway_checks (
     run_id INTEGER NOT NULL,
     gwid TEXT NOT NULL,
@@ -821,6 +837,11 @@ class Job:
         self.meters_done = 0
         self.list_refresh = None
         self.strict_no_model = False
+        self.pulled = 0
+        self.pulled_ok = 0
+        self.meters_found = 0
+        self.meters_with_model = 0
+        self.pull_progress = {}
         # a field run has to stop inside its window: past this ms nothing new is started
         self.deadline_ms = None
 
@@ -1005,6 +1026,12 @@ class Job:
                 self.store.many('INSERT INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms) '
                                 'VALUES (?,?,?,?,?) ON CONFLICT(gwid, serial) DO UPDATE SET '
                                 'model=COALESCE(excluded.model, meters.model)', rows)
+                # the device's own list, kept as it was reported: this is the source for meters and models
+                self.store.many('INSERT INTO device_meters (gwid, serial, model, read_ms, run_id) '
+                                'VALUES (?,?,?,?,?) ON CONFLICT(gwid, serial) DO UPDATE SET '
+                                'model=COALESCE(excluded.model, device_meters.model), '
+                                'read_ms=excluded.read_ms, run_id=excluded.run_id',
+                                [(g, se, mo, ts, self.run_id) for g, se, mo, _a, _b in rows])
             self.store.ex('INSERT INTO events (ts_ms, gwid, kind, detail) VALUES (?,?,?,?)',
                           (ts, gwid, 'meter_list', '%d meters' % len(rows)))
             return len(rows)
@@ -1278,6 +1305,121 @@ def read_field_targets(path):
             'window_start_ms': data.get('window_start_ms')}
 
 
+def run_pull(cfg, store, args):
+    """Read every modem's own meter list and keep what the device reports: serial, model, the gateway and the time.
+    Batched and resumable: a gateway already read today is skipped, so the whole fleet can be covered in batches
+    and no batch repeats another's work. Nothing here comes from a sheet."""
+    fleet = read_fleet(cfg.get('gateways_file'))
+    if not fleet:
+        print('no fleet list: nothing to pull', file=sys.stderr)
+        return 2
+    store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)', [(g, 'unknown') for g in fleet])
+    day_start = int(args.day_start_ms or 0)
+    done_today = {g for (g,) in store.all('SELECT gwid FROM device_pull WHERE last_ms>=?', (day_start,))}
+    todo = [g for g in fleet if g not in done_today]
+    batch = todo[:int(args.batch or 0) or len(todo)]
+    print('device pull: fleet %d, already read today %d, left %d, this batch %d'
+          % (len(fleet), len(done_today), len(todo), len(batch)), flush=True)
+    if not batch:
+        print('device pull: every gateway has been read today, nothing left', flush=True)
+        return 0
+    run_id = open_run(store, 'pull', resume=False)
+    job = Job(cfg, store, run_id)
+    job.deadline_ms = int(args.deadline_ms) if args.deadline_ms else None
+    started = time.time()
+    progress_path = cfg.get('pull_progress_file') or 'pull-progress.json'
+
+    def write_progress(state):
+        job.pull_progress = {'at': stamp(), 'run_id': run_id, 'state': state,
+                             'fleet': len(fleet), 'already_read_today': len(done_today),
+                             'left_before_batch': len(todo), 'batch': len(batch),
+                             'gateways_read': job.pulled, 'gateways_answered': job.pulled_ok,
+                             'meters_found': job.meters_found, 'meters_with_model': job.meters_with_model,
+                             'deadline_ms': job.deadline_ms,
+                             'minutes': round((time.time() - started) / 60.0, 1)}
+        try:
+            with open(progress_path + '.part', 'w', encoding='utf-8') as f:
+                json.dump(job.pull_progress, f, ensure_ascii=False, indent=1)
+            os.replace(progress_path + '.part', progress_path)
+        except Exception:
+            pass
+
+    write_progress('running')
+    try:
+        try:
+            job.connect()
+        except Exception as e:
+            print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', run_id))
+            write_progress('failed')
+            return 2
+        print('connected to %s' % cfg['broker'], flush=True)
+
+        def pull_one(gwid):
+            if job.abort_reason or job.past_deadline():
+                return
+            n = job.read_meter_list(gwid, 1, force=True)
+            ts = now_ms()
+            found, with_model = 0, 0
+            if n is not None:
+                row = store.one("SELECT count(*), count(NULLIF(TRIM(model), '')) FROM device_meters "
+                                "WHERE gwid=?", (gwid,))
+                found, with_model = int(row[0] or 0), int(row[1] or 0)
+            store.ex('INSERT INTO device_pull (gwid, last_ms, last_run, result, detail, meters) '
+                     'VALUES (?,?,?,?,?,?) ON CONFLICT(gwid) DO UPDATE SET last_ms=excluded.last_ms, '
+                     'last_run=excluded.last_run, result=excluded.result, detail=excluded.detail, '
+                     'meters=excluded.meters',
+                     (gwid, ts, run_id, 'answered' if n is not None else 'no_reply',
+                      '' if n is not None else 'no reply to one attempt', found))
+            with job.lock:
+                job.pulled += 1
+                if n is not None:
+                    job.pulled_ok += 1
+                    job.meters_found += found
+                    job.meters_with_model += with_model
+                if job.pulled % 20 == 0:
+                    write_progress('running')
+
+        queue, qlock = list(batch), threading.Lock()
+
+        def worker():
+            while not job.abort_reason and not job.past_deadline():
+                with qlock:
+                    if not queue:
+                        return
+                    gwid = queue.pop(0)
+                pull_one(gwid)
+
+        n_workers = min(int(cfg['concurrency']), len(batch))
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(lambda _: worker(), range(n_workers)))
+        store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                 (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+    rep = {'mode': 'pull', 'generated_at': stamp(), 'run_id': run_id,
+           'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None),
+           'fleet': len(fleet), 'already_read_today': len(done_today), 'left_before_batch': len(todo),
+           'batch': len(batch), 'gateways_read': job.pulled, 'gateways_answered': job.pulled_ok,
+           'gateways_no_reply': job.pulled - job.pulled_ok,
+           'meters_found': job.meters_found, 'meters_with_model': job.meters_with_model,
+           'stopped': job.abort_reason or 'finished the batch',
+           'minutes': round((time.time() - started) / 60.0, 1)}
+    if args.report:
+        with open(args.report + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+    write_progress('done')
+    print('device pull done (run %d): %d/%d gateways read, %d answered, %d meters found, %d with a model, '
+          'stopped: %s (%.1f minutes)'
+          % (run_id, job.pulled, len(batch), job.pulled_ok, job.meters_found, job.meters_with_model,
+             rep['stopped'], rep['minutes']), flush=True)
+    return 0
+
+
 def meters_missing_model(store, mtrs):
     """How many of the targeted meters have no model, from the store first and the target list second."""
     n = 0
@@ -1529,12 +1671,18 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
     ap.add_argument('--plan', action='store_true',
                     help='print exactly what this run would touch, then stop. No connection, no publish.')
+    ap.add_argument('--batch', type=int, default=0,
+                    help='pull: how many gateways this batch reads (0 = every gateway not yet read today)')
+    ap.add_argument('--day-start-ms', type=int, default=0,
+                    help='pull: a gateway read at or after this time today is skipped')
+    ap.add_argument('--deadline-ms', type=int, default=0,
+                    help='pull: nothing new starts after this time')
     args = ap.parse_args(argv)
 
     if args.mode == 'selftest':
@@ -1558,6 +1706,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if args.mode == 'pull':
+        return run_pull(cfg, store, args)
     if args.mode == 'field':
         return run_field(cfg, store, args)
 
