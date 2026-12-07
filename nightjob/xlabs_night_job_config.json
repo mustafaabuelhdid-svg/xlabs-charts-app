@@ -4,7 +4,7 @@
   "username": "",
   "password": "",
   "topic_prefix": "xlabs/gw",
-  "gateways_file": "gateways.txt",
+  "gateways_file": "fleet-ids.txt",
   "state_db": "xlabs_night_job_state.db",
   "seed_file": "xlabs_night_job_seed.json",
   "attempts": 3,
@@ -13,15 +13,22 @@
     12,
     20
   ],
-  "concurrency": 20,
+  "concurrency": 500,
   "max_publish_fail_rate": 0.1,
   "max_disconnects": 3,
   "client_id_prefix": "xlabs-night-job",
   "meter_timeouts_seconds": [
-    12,
-    12,
-    12
+    30,
+    30,
+    30
   ],
-  "meter_map_file": "meter_map.csv",
-  "new_items_file": "new_items.txt"
+  "meter_map_file": "",
+  "new_items_file": "new_items.txt",
+  "fleet_source_csv": "daily-report-fleet.csv",
+  "fleet_range_max": 1450,
+  "fleet_source_url": "",
+  "fleet_source_file": "fleet-sheet-latest.csv",
+  "fleet_sheet_dir": "/data/legacy",
+  "fleet_sheet_name": "legacy-modems.xlsx",
+  "fleet_sheet_lookback_days": 30
 }

@@ -10,13 +10,41 @@ your own server; nothing here depends on anyone's laptop.
 | `xlabs_night_job.py` | the whole job, one file, standard library plus paho-mqtt |
 | `xlabs_night_job_config.json` | broker address, topic prefix, timings. Credentials go here or in the environment |
 | `xlabs_night_job_requirements.txt` | one dependency: `paho-mqtt` |
-| `gateways.txt` | the fleet list, one gateway id per line (1,446 ids) |
+| `gateways.txt` | the fleet list the job walks. Rebuilt at the start of every run from the Daily Report sheet (see below), so do not edit it by hand |
 | `xlabs_night_job_seed.json` | what we know today: every gateway's state and every meter's last result (1,446 gateways, 7,849 meters), so the first daily run is useful instead of blind |
 | `xlabs_night_job_state.db` | created on first run. All state lives here |
 | `meter_map.csv` | meter lists we hold from the sheet, `gwid,serial,model` one per line (7,602 rows, 1,257 gateways). Fills in meters for modems we have never seen online. Optional |
 | `new_items.txt` | the day's new meters and modems, dropped in by hand. Optional, see below |
 
 Put all of them in one directory. The script reads and writes only that directory.
+
+## The fleet list comes from the sheet
+
+At the start of every run, before anything is probed, the job rebuilds `gateways.txt` from the
+current Daily Report sheet: every number 1..1450, plus whatever ids the sheet lists above 1450.
+It reads the sheet as a `.csv` or as the `.xlsx` workbook the app exports, with no extra package.
+
+Three config keys control it:
+
+| key | meaning |
+| --- | --- |
+| `fleet_sheet_dir` | the app's legacy folder, `<DATA_DIR>/legacy`. Today's date folder is used; if today has no sheet, it walks back to the newest one that does |
+| `fleet_sheet_name` | the workbook name inside the date folder. `legacy-modems.xlsx` |
+| `fleet_sheet_lookback_days` | how far back to walk. 30 |
+| `fleet_source_url` | optional. If set, the sheet is fetched from this URL instead (http or https, csv or xlsx) |
+| `fleet_source_csv` | optional. Read from this path when neither of the above is set |
+| `fleet_source_file` | where a fetched sheet is saved, so the last one fetched can be inspected |
+| `fleet_range_max` | the number range that is filled in full. 1450 today |
+
+The sheet is the app's own Daily Report workbook, so the job reads its `Gateway Name (Modem)`
+column as-is, and says which sheet it used in the run log, with the age when it had to walk back
+(`read from today's sheet ...` or `read from sheet ... (3 days old)`).
+
+If the sheet cannot be read, or comes back with implausibly few gateway names, the job does not
+rebuild: it keeps the existing `gateways.txt` and prints a line starting with `FLEET LIST NOT
+REBUILT` that says why and how many ids it is keeping. A stale list is never silent, and a bad
+sheet can never leave a half-written list behind (the rebuild writes a temp file and moves it
+into place).
 
 ## Install
 

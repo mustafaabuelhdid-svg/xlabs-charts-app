@@ -45,6 +45,7 @@ Requires Python 3.8+ and paho-mqtt.
 import argparse
 import json
 import os
+import re
 import random
 import sqlite3
 import sys
@@ -153,7 +154,7 @@ def selftest_selection():
     full = sorted(r[1] for r in problem_meters(store, include_handshake=True, include_never_read=True))
     out.append(('full run includes the handshake meter, not the offline modem one',
                 full == ['222', '333']))
-    out.append(('handshake dropped unless asked',
+    out.append(('handshake meter is in the retry set',
                 [r[1] for r in problem_meters(store, include_handshake=True)] == ['222']))
     out.append(('handshake detection', is_handshake('Handshake request timeout')
                 and not is_handshake('Readout request timeout') and not is_handshake(None)))
@@ -164,6 +165,95 @@ def selftest_selection():
                 items == [('XL00003_4GR4', '555', None), ('XL00004_4GR4', None, None),
                           ('XL00005_4GR4', '666', 'LUN-LSM40')]))
     out.append(('missing new items file is skipped', read_new_items('/nonexistent/new_items.txt') == []))
+
+    csvp = tempfile.mktemp(suffix='.csv')
+    open(csvp, 'w').write('id_number,gateway_name\n1,XL00001_4GR4\n1451,XL01451_4GR4\n1600,XL01600_4GR4\n')
+    outpath = tempfile.mktemp(suffix='.txt')
+    n = build_fleet_ids(csvp, outpath, 1450)
+    built = [x.strip() for x in open(outpath) if x.strip() and not x.startswith('#')]
+    out.append(('fleet rebuilt: every number 1..1450 plus the sheet ids above',
+                n == 1452 and len(built) == 1452 and 'XL00002_4GR4' in built
+                and 'XL01451_4GR4' in built and 'XL01600_4GR4' in built
+                and 'XL01450_4GR4' in built and 'XL01601_4GR4' not in built))
+    # the sheet the app exports is a workbook, not a csv: read it without any extra package
+    xp = tempfile.mktemp(suffix='.xlsx')
+    import zipfile
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    with zipfile.ZipFile(xp, 'w') as z:
+        z.writestr('xl/workbook.xml', '<workbook %s><sheets><sheet name="Daily Report"/></sheets></workbook>' % ns)
+        rows = ''.join('<row><c><v>%d</v></c><c t="inlineStr"><is><t>XL%05d_4GR4</t></is></c></row>'
+                       % (i, i) for i in list(range(1, 1461)) + [1600])
+        z.writestr('xl/worksheets/sheet1.xml', '<worksheet %s><sheetData>%s</sheetData></worksheet>'
+                   % (ns, rows))
+    outpath2 = tempfile.mktemp(suffix='.txt')
+    n2 = build_fleet_ids(xp, outpath2, 1450)
+    built2 = [x.strip() for x in open(outpath2) if x.strip() and not x.startswith('#')]
+    out.append(('fleet rebuilt from an xlsx sheet: workbook read, ids above the range kept',
+                n2 == 1461 and 'XL01451_4GR4' in built2 and 'XL01600_4GR4' in built2
+                and 'XL00001_4GR4' in built2 and 'XL01601_4GR4' not in built2))
+    # a sheet that cannot be read must leave the standing list alone and say so
+    keep = outpath2 + '.keep'
+    open(keep, 'w').write('XL00001_4GR4\nXL01451_4GR4\n')
+    base_cfg = {'gateways_file': keep, 'fleet_range_max': 1450, 'fleet_source_url': '',
+                'fleet_source_file': tempfile.mktemp(suffix='.csv')}
+    got, how, detail = refresh_fleet_list(dict(base_cfg, fleet_source_csv='/nonexistent.csv'))
+    out.append(('missing sheet: no rebuild, standing list kept, reason given',
+                got is None and how == 'fallback' and 'missing' in detail
+                and open(keep).read() == 'XL00001_4GR4\nXL01451_4GR4\n'))
+    thin = tempfile.mktemp(suffix='.csv')
+    open(thin, 'w').write('id_number,gateway_name\n1,XL00001_4GR4\n')
+    got, how, detail = refresh_fleet_list(dict(base_cfg, fleet_source_csv=thin))
+    out.append(('thin or empty sheet rejected: no rebuild, standing list untouched',
+                got is None and how == 'fallback' and 'gateway names' in detail
+                and open(keep).read() == 'XL00001_4GR4\nXL01451_4GR4\n'))
+    got, how, detail = refresh_fleet_list(dict(base_cfg, fleet_source_csv=xp))
+    out.append(('readable sheet: rebuilt and reported as built',
+                how == 'built' and got == 1461 and 'XL01600_4GR4' in open(keep).read()))
+    # the app's own sheet layout: <dir>/<YYYY-MM-DD>/legacy-modems.xlsx, newest folder wins
+    import datetime
+    import shutil
+    root = tempfile.mkdtemp()
+    today = datetime.date(2026, 12, 7)
+    def make_sheet(day, ids):
+        d = os.path.join(root, day.strftime('%Y-%m-%d'))
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, 'legacy-modems.xlsx')
+        rows = ''.join('<row><c t="inlineStr"><is><t>XL%05d_4GR4</t></is></c></row>' % i
+                       for i in list(range(1, 1461)) + ids)
+        with zipfile.ZipFile(path, 'w') as z:
+            z.writestr('xl/worksheets/sheet1.xml',
+                       '<worksheet %s><sheetData>%s</sheetData></worksheet>' % (ns, rows))
+        return path
+    make_sheet(today - datetime.timedelta(days=3), [1600])
+    make_sheet(today, [1700])
+    dir_cfg = dict(base_cfg, fleet_sheet_dir=root, fleet_sheet_name='legacy-modems.xlsx',
+                   fleet_sheet_lookback_days=30)
+    got, how, detail = refresh_fleet_list(dir_cfg, today=today)
+    out.append(("app sheet: today's date folder used when it exists",
+                how == 'built' and "today's sheet" in detail and 'XL01700_4GR4' in open(keep).read()))
+    shutil.rmtree(os.path.join(root, today.strftime('%Y-%m-%d')))
+    got, how, detail = refresh_fleet_list(dir_cfg, today=today)
+    out.append(('app sheet: walks back to the newest folder when today has none',
+                how == 'built' and '3 days old' in detail and 'XL01600_4GR4' in open(keep).read()
+                and 'XL01700_4GR4' not in open(keep).read()))
+    got, how, detail = refresh_fleet_list(dict(dir_cfg, fleet_sheet_lookback_days=1), today=today)
+    out.append(('app sheet: past the lookback it falls back and says so',
+                got is None and how == 'fallback' and 'no legacy-modems.xlsx' in detail
+                and 'XL01600_4GR4' in open(keep).read()))
+    hdr = tempfile.mktemp(suffix='.csv')
+    open(hdr, 'w').write('Gateway Name (Modem),status\nXL00001_4GR4,up\nXL01600_4GR4,up\n')
+    out.append(('csv with the app column name "Gateway Name (Modem)" is read',
+                sheet_gateway_names(hdr) == ['XL00001_4GR4', 'XL01600_4GR4']))
+    shutil.rmtree(root, ignore_errors=True)
+    got, how, detail = refresh_fleet_list(dict(base_cfg, fleet_source_url='http://127.0.0.1:1/none.csv'))
+    out.append(('fetch failure falls back and says why',
+                got is None and how == 'fallback' and 'fetch of' in detail
+                and 'XL01600_4GR4' in open(keep).read()))
+    for q in (xp, outpath2, keep, thin, hdr, base_cfg['fleet_source_file']):
+        try:
+            os.remove(q)
+        except OSError:
+            pass
     rep = readout(store, cfg)
     out.append(('readout: offline modem list has the modem meter with its reason',
                 rep['meters_offline_modem_list_count'] == 1
@@ -235,6 +325,13 @@ def selftest():
     results.append(('topic outside the prefix refused',
                     not allowed(build_info(gw), 'cmd', topic='xlabs/gw2/%s/cmd' % gw)))
 
+    import tempfile as _tf
+    _c = _tf.mktemp(suffix='.json')
+    open(_c, 'w').write('{"concurrency": 900}')
+    results.append(('concurrency is clamped to 500', load_config(_c)['concurrency'] == 500))
+    open(_c, 'w').write('{"concurrency": 500}')
+    results.append(('concurrency 500 is kept', load_config(_c)['concurrency'] == 500))
+    os.remove(_c)
     results.extend(selftest_selection())
 
     for name, good in results:
@@ -365,6 +462,8 @@ class Store:
 # config, fleet list, seed
 # ---------------------------------------------------------------------------
 
+MAX_CONCURRENCY = 500
+
 DEFAULTS = {
     'broker': '',
     'port': 1883,
@@ -373,7 +472,14 @@ DEFAULTS = {
     'topic_prefix': 'xlabs/gw',
     'gateways_file': 'gateways.txt',
     'new_items_file': 'new_items.txt',
-    'meter_map_file': 'meter_map.csv',
+    'meter_map_file': '',
+    'fleet_source_url': '',
+    'fleet_sheet_dir': '',
+    'fleet_sheet_name': 'legacy-modems.xlsx',
+    'fleet_sheet_lookback_days': 30,
+    'fleet_source_csv': 'daily-report-fleet.csv',
+    'fleet_source_file': 'fleet-sheet-latest.csv',
+    'fleet_range_max': 1450,
     'state_db': 'xlabs_night_job_state.db',
     'seed_file': 'xlabs_night_job_seed.json',
     'attempts': 3,
@@ -391,12 +497,191 @@ def load_config(path):
     if path and os.path.exists(path):
         with open(path, encoding='utf-8') as f:
             cfg.update(json.load(f))
+    # measured on this broker: 600 concurrent conversations clean, 700 the first
+    # publish failures. 500 is the chosen width; nothing above it is allowed.
+    try:
+        cfg['concurrency'] = min(int(cfg.get('concurrency') or 20), MAX_CONCURRENCY)
+    except (TypeError, ValueError):
+        cfg['concurrency'] = 20
     cfg['username'] = os.environ.get('MQTT_USER') or cfg.get('username') or ''
     cfg['password'] = os.environ.get('MQTT_PASS') or cfg.get('password') or ''
-    for key in ('gateways_file', 'state_db', 'seed_file', 'meter_map_file', 'new_items_file'):
+    for key in ('gateways_file', 'state_db', 'seed_file', 'meter_map_file', 'new_items_file',
+                'fleet_source_csv', 'fleet_source_file', 'fleet_sheet_dir'):
         if cfg.get(key) and not os.path.isabs(cfg[key]):
             cfg[key] = os.path.join(SCRIPT_DIR, cfg[key])
     return cfg
+
+
+GATEWAY_NAME_RE = re.compile(r'^XL\d{5}_[A-Z0-9]+$')
+
+
+def _local(tag):
+    return tag.rsplit('}', 1)[-1]
+
+
+def sheet_gateway_names(path):
+    """Gateway names from a Daily Report sheet. Reads .csv and .xlsx (the workbook
+    the app exports); no third-party packages, so it runs wherever the job runs."""
+    names = []
+    low = path.lower()
+    if low.endswith('.xlsx') or low.endswith('.xlsm'):
+        import zipfile
+        import xml.etree.ElementTree as ET
+        with zipfile.ZipFile(path) as z:
+            shared = []
+            if 'xl/sharedStrings.xml' in z.namelist():
+                root = ET.fromstring(z.read('xl/sharedStrings.xml'))
+                for si in root:
+                    shared.append(''.join(t.text or '' for t in si.iter()
+                                          if _local(t.tag) == 't'))
+            sheets = sorted(n for n in z.namelist() if n.startswith('xl/worksheets/sheet'))
+            for sheet in sheets:
+                root = ET.fromstring(z.read(sheet))
+                for c in root.iter():
+                    if _local(c.tag) != 'c':
+                        continue
+                    t = c.get('t')
+                    v = None
+                    for kid in c:
+                        if _local(kid.tag) == 'v':
+                            v = kid.text
+                        elif _local(kid.tag) == 'is':
+                            v = ''.join(x.text or '' for x in kid.iter()
+                                        if _local(x.tag) == 't')
+                    if v is None:
+                        continue
+                    if t == 's':
+                        try:
+                            v = shared[int(v)]
+                        except (ValueError, IndexError):
+                            continue
+                    v = (v or '').strip().upper()
+                    if GATEWAY_NAME_RE.match(v):
+                        names.append(v)
+    else:
+        import csv
+        with open(path, encoding='utf-8-sig') as f:
+            rdr = csv.reader(f)
+            head = next(rdr, [])
+            cols = [i for i, h in enumerate(head)
+                    if (h or '').strip().lower() in ('gateway_name', 'gateway', 'name',
+                                                     'gateway name (modem)', 'gateway name')]
+            for row in rdr:
+                vals = [row[i] for i in cols if i < len(row)] if cols else row
+                for v in vals:
+                    v = (v or '').strip().upper()
+                    if GATEWAY_NAME_RE.match(v):
+                        names.append(v)
+    return names
+
+
+def _num(gwid):
+    d = ''.join(c for c in gwid.split('_')[0] if c.isdigit())
+    return int(d) if d else 0
+
+
+def build_fleet_ids_from_names(names, out_path, range_max=1450, source_label='sheet'):
+    """Write the id list: every number 1..range_max, plus the sheet ids above
+    range_max. Written to a temp file and moved into place, so a bad sheet can
+    never leave a half-written list behind."""
+    ids = {'XL%05d_4GR4' % n for n in range(1, range_max + 1)}
+    # sheet ids above the range, and any sheet id inside the range whose model
+    # suffix is not the default: the list follows the sheet
+    ids |= {g for g in names if _num(g) > range_max or not g.endswith('_4GR4')}
+    ordered = sorted(ids, key=lambda i: (_num(i), i))
+    tmp = out_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('# xLabs fleet ids: every number 1..%d, plus the sheet ids above %d.\n'
+                % (range_max, range_max))
+        f.write('# rebuilt from %s at the start of this run.\n' % source_label)
+        for i in ordered:
+            f.write(i + '\n')
+    os.replace(tmp, out_path)
+    return len(ordered)
+
+
+def build_fleet_ids(src_csv, out_path, range_max=1450):
+    """Rebuild the id list from a Daily Report sheet file (.csv or .xlsx)."""
+    return build_fleet_ids_from_names(sheet_gateway_names(src_csv), out_path, range_max,
+                                      source_label=src_csv)
+
+
+def resolve_fleet_sheet(cfg, today=None):
+    """The newest Daily Report workbook the app has stored: today's date folder
+    first, then back through the earlier ones. Returns (path, detail) or
+    (None, reason)."""
+    import datetime
+    root = (cfg.get('fleet_sheet_dir') or '').strip()
+    if not root:
+        return None, 'no fleet_sheet_dir configured'
+    name = (cfg.get('fleet_sheet_name') or 'legacy-modems.xlsx').strip()
+    days = int(cfg.get('fleet_sheet_lookback_days') or 30)
+    base = datetime.date.today() if today is None else today
+    for back in range(0, max(1, days) + 1):
+        day = base - datetime.timedelta(days=back)
+        cand = os.path.join(root, day.strftime('%Y-%m-%d'), name)
+        if os.path.isfile(cand):
+            if back == 0:
+                return cand, "today's sheet %s" % cand
+            return cand, 'sheet %s (%d day%s old)' % (cand, back, '' if back == 1 else 's')
+    return None, 'no %s under %s for the last %d day%s' % (name, root, days,
+                                                           '' if days == 1 else 's')
+
+
+def refresh_fleet_list(cfg, timeout=30, today=None):
+    """Rebuild the id list from the current Daily Report sheet at the start of a run.
+
+    The sheet comes from fleet_source_url when that is set (fetched now), otherwise
+    from fleet_source_csv on disk. Returns (built, how, detail): built is the id
+    count when the list was rebuilt, or None when it was not, in which case the
+    existing list is kept and the reason is returned so the caller can say so out
+    loud. A stale list is never silent."""
+    out_path = cfg['gateways_file']
+    range_max = int(cfg.get('fleet_range_max') or 1450)
+    url = (cfg.get('fleet_source_url') or '').strip()
+    src = None
+    how = ''
+    if url:
+        import urllib.request
+        dest = cfg['fleet_source_file']
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'xlabs-night-job'})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                body = r.read()
+                ctype = (r.headers.get('Content-Type') or '').lower()
+            if not body:
+                raise ValueError('empty response')
+            path_part = url.lower().split('?')[0]
+            if 'xlsx' in ctype or path_part.endswith(('.xlsx', '.xlsm')):
+                dest = os.path.splitext(dest)[0] + '.xlsx'
+            elif path_part.endswith('.csv') or 'csv' in ctype:
+                dest = os.path.splitext(dest)[0] + '.csv'
+            with open(dest, 'wb') as f:
+                f.write(body)
+            src, how = dest, 'fetched from %s' % url
+        except Exception as exc:
+            return None, 'fallback', 'fetch of %s failed (%s)' % (url, exc)
+    elif cfg.get('fleet_sheet_dir'):
+        src, detail = resolve_fleet_sheet(cfg, today=today)
+        if src is None:
+            return None, 'fallback', detail
+        how = 'read from %s' % detail
+    elif cfg.get('fleet_source_csv'):
+        if not os.path.exists(cfg['fleet_source_csv']):
+            return None, 'fallback', 'fleet sheet %s is missing' % cfg['fleet_source_csv']
+        src, how = cfg['fleet_source_csv'], 'read from %s' % cfg['fleet_source_csv']
+    else:
+        return None, 'fallback', 'no fleet_source_url or fleet_source_csv configured'
+    try:
+        names = sheet_gateway_names(src)
+    except Exception as exc:
+        return None, 'fallback', 'sheet %s could not be read (%s)' % (src, exc)
+    floor = max(1, range_max // 2)
+    if len(names) < floor:
+        return None, 'fallback', ('sheet %s gave only %d gateway names, under the %d a real '
+                                  'Daily Report has' % (src, len(names), floor))
+    n = build_fleet_ids_from_names(names, out_path, range_max, source_label=src)
+    return n, 'built', '%s: %d gateway names, %d ids' % (how, len(names), n)
 
 
 def read_fleet(path):
@@ -445,11 +730,11 @@ def seed_state(store, cfg):
     store.many('INSERT OR REPLACE INTO gateways (gwid, status, checked_ms, note) VALUES (?,?,?,?)',
                [(g['gwid'], g.get('status', 'unknown'), ts, 'from seed') for g in data.get('gateways', [])])
     store.many('INSERT OR REPLACE INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms, '
-               'last_result, last_result_ms, last_detail, state, state_reason) '
-               'VALUES (?,?,?,?,?,?,?,?,?,?)',
+               'last_result, last_result_ms, last_detail, last_err) VALUES (?,?,?,?,?,?,?,?,?)',
                [(m['gwid'], str(m['serial']), m.get('model'), ts, ts,
-                 m.get('last_result'), ts, m.get('last_detail'), m.get('state'),
-                 m.get('state_reason')) for m in data.get('meters', [])])
+                 m.get('last_result'), ts, m.get('last_detail'),
+                 m.get('last_detail') if m.get('last_result') == 'error' else None)
+                for m in data.get('meters', [])])
     return len(data.get('gateways', [])), len(data.get('meters', []))
 
 
@@ -958,9 +1243,35 @@ def open_run(store, mode):
     return cur.lastrowid
 
 
+def fleet_check(cfg):
+    """Rebuild the fleet list from the sheet and report what it came out as.
+    Touches no network and no broker: this is the check to run on the server."""
+    range_max = int(cfg.get('fleet_range_max') or 1450)
+    n, how, detail = refresh_fleet_list(cfg)
+    if how != 'built':
+        print('FLEET LIST NOT REBUILT (%s). Keeping the existing %s, %d ids. That list may be '
+              'stale until the sheet can be read again.'
+              % (detail, cfg['gateways_file'], len(read_fleet(cfg['gateways_file']))), flush=True)
+        return 1
+    print('fleet list rebuilt: %s -> %s' % (detail, cfg['gateways_file']), flush=True)
+    ids = read_fleet(cfg['gateways_file'])
+    above = [i for i in ids if _num(i) > range_max]
+    odd = [i for i in ids if not i.endswith('_4GR4')]
+    print('  ids in the list: %d' % len(ids), flush=True)
+    print('  from the 1..%d range: %d' % (range_max, len(ids) - len(above)), flush=True)
+    print('  above the range, taken from the sheet: %d%s'
+          % (len(above), (' (' + ', '.join(above[:40]) + ('...' if len(above) > 40 else '')) if above else ''),
+          flush=True)
+    if odd:
+        print('  with a model suffix other than _4GR4: %d (%s)'
+              % (len(odd), ', '.join(odd[:20])), flush=True)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
-    ap.add_argument('mode', nargs='?', default='daily', choices=['daily', 'full', 'readout', 'selftest'])
+    ap.add_argument('mode', nargs='?', default='daily',
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
@@ -978,6 +1289,9 @@ def main(argv=None):
         print_readout(readout(store, cfg), args.report)
         return 0
 
+    if args.mode == 'fleet':
+        return fleet_check(cfg)
+
     if not cfg.get('broker'):
         print('no broker set in %s' % args.config, file=sys.stderr)
         return 2
@@ -990,6 +1304,14 @@ def main(argv=None):
     if seeded_gw or seeded_m:
         print('seeded state from %s: %d gateways, %d meters' % (cfg['seed_file'], seeded_gw, seeded_m),
               flush=True)
+
+    n, how, detail = refresh_fleet_list(cfg)
+    if how == 'built':
+        print('fleet list rebuilt: %s -> %s' % (detail, cfg['gateways_file']), flush=True)
+    else:
+        print('FLEET LIST NOT REBUILT (%s). Keeping the existing %s, %d ids. That list may be '
+              'stale until the sheet can be read again.'
+              % (detail, cfg['gateways_file'], len(read_fleet(cfg['gateways_file']))), flush=True)
 
     mapped = load_meter_map(store, cfg.get('meter_map_file'))
     if mapped:
@@ -1008,9 +1330,10 @@ def main(argv=None):
         offline = [g for g, st in gateway_rows(store, ('offline',))]
         offline = [g for g in offline if not only or g in set(only)]
         full = args.mode == 'full'
-        prob = problem_meters(store, only, include_handshake=full, include_never_read=full)
-        allp = problem_meters(store, only, include_handshake=True, include_never_read=full)
-        hs = [r for r in allp if r not in prob]
+        prob = problem_meters(store, only, include_handshake=True, include_never_read=full)
+        hs = [r for r in prob
+              if is_handshake((store.one('SELECT COALESCE(last_err, last_detail) FROM meters '
+                                        'WHERE gwid=? AND serial=?', (r[0], str(r[1])))[0]))]
         new = read_new_items(cfg.get('new_items_file'))
         if only:
             new = [x for x in new if x[0] in set(only)]
@@ -1030,7 +1353,7 @@ def main(argv=None):
                   'state "No reason", no read sent' % off_meters, flush=True)
             print('  3. %d new meters/modems from %s' % (len(new), cfg.get('new_items_file')), flush=True)
             print('  4. three retries on %d problem meters' % len(prob), flush=True)
-            print('  set aside, not touched tonight: %d handshake failures' % len(hs), flush=True)
+            print('  of those, handshake failures retried instead of set aside: %d' % len(hs), flush=True)
             print('  not touched at all: every meter of every online modem '
                   '(that is the Run now button)', flush=True)
         for gwid, serial, model in prob[:10]:
@@ -1084,9 +1407,10 @@ def main(argv=None):
                       % cfg.get('new_items_file'), flush=True)
 
         full = args.mode == 'full'
+        # every meter in problem state is retried, handshake failures included.
         label = 'phase 4, problem meters, handshake included' if full \
             else 'phase 3, problem meters, three retries'
-        job.run_meter_phase(problem_meters(store, only, include_handshake=full,
+        job.run_meter_phase(problem_meters(store, only, include_handshake=True,
                                            include_never_read=full), attempts, label)
 
         if job.abort_reason:
