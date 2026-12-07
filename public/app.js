@@ -948,8 +948,10 @@ const lfMetersCard = (d, open, onPage, L) => {
   const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
   const probs = (d && d.meter_problems) || [];
   const probShown = probs.slice(0, 25);
+  // the header counts what the block counts (a meter answers, or it is a problem); the rows follow as the lists land
+  const probTotal = S && S.meters != null && S.meters_online != null ? Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0)) : probs.length;
   const probTable = h('div', { style: 'margin-top:var(--s-4)' },
-    h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probs.length)),
+    h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probTotal)),
     probs.length ? h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
       h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('تاريخ آخر قراءة', 'Last reading')))),
       h('tbody', {}, probShown.map((r) => h('tr', {},
@@ -998,14 +1000,20 @@ async function viewLegacyModems() {
       h('td', { dir: 'ltr' }, r.gwid), h('td', {}, bld(r)), h('td', {}, r.no_meter_list ? h('span', { class: 'lpill unk' }, L('أونلاين ومالوش عدادات', 'Online, no meter list')) : lfPill(r.status, L)),
       h('td', { class: 'num' }, r.meters == null ? h('span', { class: 'muted' }, L('لسه مش معروف', 'not known yet')) : fmt(r.meters)),
       h('td', {}, r.review ? h('span', { class: 'lpill rev' }, L('يحتاج مراجعة', 'Needs review')) : h('span', { class: 'lpill ok' }, L('سليم', 'OK'))))))));
-  const counts = { online: rows.filter((r) => r.status === 'online' && !r.no_meter_list).length, offline: rows.filter((r) => r.status === 'offline').length,
-    noml: rows.filter((r) => !!r.no_meter_list).length, meters: rows.filter((r) => (r.meters || 0) > 0).length, review: rows.filter((r) => !!r.review).length };
+  // the chips count what the survey counted, so they agree with the block above them; the rows they filter are the list itself
+  const sv2 = dd && dd.survey ? dd.survey : null;
+  const nomlN = dd && dd.modems && dd.modems.unknown_meters != null ? dd.modems.unknown_meters : rows.filter((r) => !!r.no_meter_list).length;
+  const counts = sv2 && sv2.total != null
+    ? { all: sv2.total, online: Math.max(0, (Number(sv2.online) || 0) - nomlN), offline: Number(sv2.offline) || 0, noml: nomlN,
+        meters: Math.max(0, (Number(sv2.online) || 0) - nomlN), review: dd.modems && dd.modems.problems != null ? dd.modems.problems : rows.filter((r) => !!r.review).length }
+    : { all: rows.length, online: rows.filter((r) => r.status === 'online' && !r.no_meter_list).length, offline: rows.filter((r) => r.status === 'offline').length,
+        noml: rows.filter((r) => !!r.no_meter_list).length, meters: rows.filter((r) => (r.meters || 0) > 0).length, review: rows.filter((r) => !!r.review).length };
   const totModems = dd && dd.survey && dd.survey.total != null ? dd.survey.total : list.length;
   return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems') + ' · ' + fmt(totModems)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
     lfModemsCard(dd, L),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
       lfSearch(state.lmSearch, (v) => { state.lmSearch = v; state.lmTake = 50; state.tabAnim = false; render(); }, L('ابحث برقم المودم أو العداد أو العمارة أو المشكلة', 'Search by modem, meter, building or problem')),
-      lfChips([['all', L('الكل', 'All'), rows.length], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['noml', L('أونلاين ومالوش عدادات', 'Online, no meter list'), counts.noml], ['meters', L('فيها عدادات', 'Has meters'), counts.meters], ['review', L('تحتاج مراجعة', 'Needs review'), counts.review]],
+      lfChips([['all', L('الكل', 'All'), counts.all], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['noml', L('أونلاين ومالوش عدادات', 'Online, no meter list'), counts.noml], ['meters', L('فيها عدادات', 'Has meters'), counts.meters], ['review', L('تحتاج مراجعة', 'Needs review'), counts.review]],
         f, (k) => { state.lmFilter = k; state.lmTake = 50; state.tabAnim = false; render(); }),
       tbl,
       h('div', { class: 'ltools' },
