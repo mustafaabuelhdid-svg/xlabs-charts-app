@@ -1138,6 +1138,49 @@ const EXPORTS = {
   solved_shipments: "SELECT project AS 'المشروع', id, serial, unit, amount, tx AS 'وقت العملية', solved_at AS 'اتحلت (UTC)', reopened_at AS 'رجعت (UTC)' FROM solved_shipments ORDER BY solved_at DESC",
   shipment_status: "SELECT date, id, state, note, closed, resolved_at, by_user, updated FROM shipment_status ORDER BY updated DESC",
 };
+// ---- fleet state: the modem and meter records ingested from a survey file. One current run; a newer one replaces it.
+const fleetReady = () => {
+  // an older layout keyed meters by serial alone; the survey lists a serial under two modems, so key on modem+serial
+  try {
+    const t = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='fleet_meters'").get();
+    if (t && t.sql && t.sql.indexOf('PRIMARY KEY(run_id,gwid,serial)') < 0) {
+      db.exec('DROP TABLE IF EXISTS fleet_meters'); db.exec('DROP TABLE IF EXISTS fleet_modems'); db.exec('DROP TABLE IF EXISTS fleet_runs');
+    }
+  } catch {}
+  db.exec("CREATE TABLE IF NOT EXISTS fleet_runs(id INTEGER PRIMARY KEY, at TEXT NOT NULL, source TEXT, modems_total INTEGER, modems_online INTEGER, modems_offline INTEGER, meters_total INTEGER, meters_online INTEGER, meters_problem INTEGER, meters_never_read INTEGER, buckets TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP)");
+  db.exec("CREATE TABLE IF NOT EXISTS fleet_modems(run_id INTEGER NOT NULL, gwid TEXT NOT NULL, status TEXT, grp TEXT, meters INTEGER, PRIMARY KEY(run_id,gwid))");
+  db.exec("CREATE TABLE IF NOT EXISTS fleet_meters(run_id INTEGER NOT NULL, gwid TEXT NOT NULL, serial TEXT NOT NULL, model TEXT, state TEXT, err TEXT, PRIMARY KEY(run_id,gwid,serial))");
+};
+const fleetState = () => { try { fleetReady(); const r = db.prepare('SELECT * FROM fleet_runs ORDER BY id DESC LIMIT 1').get(); if (!r) return null; let b = {}; try { b = JSON.parse(r.buckets || '{}'); } catch {} return Object.assign({}, r, { buckets: b }); } catch { return null; } };
+const fleetIngest = (j) => {
+  fleetReady();
+  const gws = Array.isArray(j.gateways) ? j.gateways : [];
+  const at = String(j.generated_at || new Date().toISOString()).slice(0, 19);
+  const b = j.buckets || {};
+  const num = (v) => Number(v) || 0;
+  let online = 0, offline = 0, meters = 0;
+  const gm = []; const mm = [];
+  for (const g of gws) {
+    const gw = String(g.gwid || '').trim(); if (!gw) continue;
+    const st = String(g.status || '').toLowerCase();
+    if (st === 'online') online++; else offline++;
+    const list = Array.isArray(g.meters) ? g.meters : [];
+    gm.push([gw, st || null, String(g.group || ''), list.length]);
+    for (const m of list) { const se = String(m.serial == null ? '' : m.serial).trim(); if (!se) continue; mm.push([gw, se, m.model || null, String(m.state || ''), String(m.error || '')]); meters++; }
+  }
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM fleet_meters'); db.exec('DELETE FROM fleet_modems'); db.exec('DELETE FROM fleet_runs');
+    const id = db.prepare('INSERT INTO fleet_runs(at, source, modems_total, modems_online, modems_offline, meters_total, meters_online, meters_problem, meters_never_read, buckets) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(at, String(j.source || ''), gws.length, online, offline, meters, num(b.online), num(b.meter_problem), num(b.never_read), JSON.stringify(b)).lastInsertRowid;
+    const im = db.prepare('INSERT OR REPLACE INTO fleet_modems(run_id, gwid, status, grp, meters) VALUES(?,?,?,?,?)');
+    for (const r of gm) im.run(id, r[0], r[1], r[2], r[3]);
+    const imm = db.prepare('INSERT OR REPLACE INTO fleet_meters(run_id, gwid, serial, model, state, err) VALUES(?,?,?,?,?,?)');
+    for (const r of mm) imm.run(id, r[0], r[1], r[2], r[3], r[4]);
+    db.exec('COMMIT');
+    return { ok: true, id, at, modems: gws.length, modems_online: online, modems_offline: offline, meters, buckets: b };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+};
 const csvOf = (cols, rows) => '\ufeff' + [cols, ...rows.map((r) => cols.map((c) => r[c]))].map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 function xlsxBuffer(sheets) {
   const esc = (v) => String(v ?? '').replace(/[&<>\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || ''));
@@ -1408,6 +1451,14 @@ async function handleCore(req, res) {
         return json(res, 200, { ok: true, file: key, date: day, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
       }
       // the nightly read-only fleet survey: one latest JSON, kept outside the day folders so it never adds a build day
+      // the fleet records the site shows: modems and meters from one survey run. A newer run replaces the older one.
+      if (p === '/api/fleet-state' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        if (!j || !Array.isArray(j.gateways)) return json(res, 400, { error: 'gateways missing' });
+        return json(res, 200, fleetIngest(j));
+      }
       // the owner's canonical state file, uploaded with the ingest key: loaded as-is, never merged or recomputed
       if (p === '/api/night/seed' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
@@ -1507,6 +1558,21 @@ async function handleCore(req, res) {
           rows = [...sheetCount.entries()].map(([gwid, n]) => { const bs = [...(bmap.get(gwid) || [])];
             return { gwid, status: null, meters: n, problems: 0, building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), note: '' }; });
         }
+        const fl = fleetState();
+        if (fl) {
+          // the survey file carries no building, so the label the sheet already knows stays with each modem
+          const bldBy = new Map(rows.map((r) => [String(r.gwid), r]));
+          // needs review = the modem has at least one meter reporting a problem, the same rule the sheet path used
+          const probBy = new Map(db.prepare("SELECT gwid, count(*) c FROM fleet_meters WHERE run_id=? AND state='problem' GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.c]));
+          const serBy = new Map(db.prepare("SELECT gwid, group_concat(serial, ' ') s FROM fleet_meters WHERE run_id=? GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.s]));
+          rows = db.prepare('SELECT gwid, status, meters FROM fleet_modems WHERE run_id=? ORDER BY gwid').all(fl.id).map((r) => ({
+            gwid: r.gwid, status: r.status || null, meters: r.meters,
+            problems: probBy.get(r.gwid) || 0, review: probBy.has(r.gwid),
+            no_meter_list: String(r.status || '') === 'online' && !r.meters,
+            building: (bldBy.get(String(r.gwid)) || {}).building || '', more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
+            note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' }));
+          return json(res, 200, { available: rows.length > 0, at: fl.at, count: rows.length, fleet: { at: fl.at }, modems: rows });
+        }
         return json(res, 200, { available: rows.length > 0, at: rep ? String(rep.generated_at || '') : '', count: rows.length, modems: rows });
       }
       if (p === '/api/legacy/meters' && method === 'GET') {
@@ -1515,6 +1581,16 @@ async function handleCore(req, res) {
         if (!scope) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
         const plan = legacySheetPlan('meter', scope, day);
         const mr = legacyMeterRows(plan);
+        const fl = fleetState();
+        if (fl) {
+          const bldByS = new Map(mr.rows.map((r) => [String(r.serial), r]));
+          const rowsF = db.prepare('SELECT gwid, serial, model, state, err FROM fleet_meters WHERE run_id=? ORDER BY gwid, serial').all(fl.id).map((r) => ({
+            gwid: r.gwid, serial: r.serial, model: r.model || '',
+            building: (bldByS.get(String(r.serial)) || {}).building || '', more_buildings: (bldByS.get(String(r.serial)) || {}).more_buildings || 0,
+            status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
+            problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at }));
+          return json(res, 200, { available: rowsF.length > 0, at: fl.at, count: rowsF.length, totals: null, fleet: { at: fl.at }, meters: rowsF });
+        }
         return json(res, 200, { available: mr.rows.length > 0, at: mr.at, count: mr.rows.length, totals: mr.totals, meters: mr.rows });
       }
       // dashboard under Legacy Modem: real totals from the meter sheet, the online/offline split waits for its source
@@ -1583,7 +1659,7 @@ async function handleCore(req, res) {
           meters_in_error: num(survey.meters_in_error) || 0, gw_with_errors: Number(survey.gateways_with_meter_errors) || 0,
           offline_list: Array.isArray(survey.offline) ? survey.offline.slice(0, 300).map((x) => ({ gwid: String(x.gwid || ''), meters: x.meters_known ? (Number(x.meters) || 0) : null, note: String(x.note || '') })) : [],
         } : null;
-        return json(res, 200, {
+        const out = {
           available: true, all: !!scope.all, days: plan.days.length, survey: sv,
           modems: { total: modems.size, buildings: buildings.size, meters: rows,
             meters_online: sv && sv.meters_core != null ? Math.max(0, Number(sv.meters_core) - metersOfflineModems) : null,
@@ -1597,7 +1673,32 @@ async function handleCore(req, res) {
           meter_problems: meterProblems.slice(0, 2000), meter_problem_total: meterProblems.length,
           by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
           modems_list: list.slice(0, 500),
-        });
+        };
+        // when the fleet records were ingested, the dashboard numbers come from them, not from the sheet or the survey
+        const fl = fleetState();
+        if (fl) {
+          const probs = db.prepare("SELECT gwid, serial, model, err FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(fl.id);
+          out.fleet = { id: fl.id, at: fl.at, source: fl.source, modems_total: fl.modems_total, modems_online: fl.modems_online,
+            modems_offline: fl.modems_offline, meters_total: fl.meters_total, meters_online: fl.meters_online,
+            meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read, buckets: fl.buckets };
+          out.modems = Object.assign({}, out.modems, { total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
+            meters_online: fl.meters_online, meters_offline: fl.meters_problem + fl.meters_never_read, problems: fl.meters_problem });
+          out.meters = Object.assign({}, out.meters, { offline_modems: Number(fl.buckets && fl.buckets.modem_offline) || 0, total: fl.meters_total, online: fl.meters_online,
+            problem: fl.meters_problem, never_read: fl.meters_never_read, known: fl.meters_total,
+            offline: fl.meters_problem + fl.meters_never_read, in_error: fl.meters_problem });
+          out.meter_problems = probs.map((x) => ({ gwid: x.gwid, serial: x.serial, model: x.model, err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' }));
+          out.meter_problem_total = probs.length;
+          // every dashboard block reads the survey block, so the survey numbers come from the fleet records too
+          const nm = db.prepare("SELECT count(*) c FROM fleet_modems WHERE run_id=? AND status='online' AND meters=0").get(fl.id).c;
+          const reviewN = db.prepare("SELECT count(DISTINCT gwid) c FROM fleet_meters WHERE run_id=? AND state='problem'").get(fl.id).c;
+          out.modems.problems = reviewN; out.modems.review = reviewN;
+          out.survey = Object.assign({}, out.survey || {}, { at: fl.at, total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
+            meters: fl.meters_total, meters_online: fl.meters_online, meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read,
+            meters_offline: fl.meters_problem + fl.meters_never_read, meters_core: fl.meters_total, meters_in_error: fl.meters_problem,
+            gateways_with_meter_errors: null, fleet: true });
+          out.modems.unknown_meters = nm;
+        }
+        return json(res, 200, out);
       }
       if (p === '/api/night/status' && method === 'GET') return json(res, 200, nightStatus());
       if (p === '/api/night/check' && method === 'POST') {

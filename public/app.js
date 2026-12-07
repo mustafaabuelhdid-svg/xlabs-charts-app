@@ -987,9 +987,12 @@ const lfMetersCard = (d, open, onPage, L) => {
     h('div', { class: 'cardhead' }, h('h3', {}, L('العدادات', 'Meters')), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
       // two states only, as the owner asked: a meter answers, or it is a problem. No online/offline split for meters.
-      !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
-        { label: L('أونلاين', 'Online meters'), value: S.meters_online },
-        { label: L('فيها مشكلة', 'Meters with a problem'), value: Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0)), warm: true }], false, S.meters, null, L),
+      !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : (S.meters_problem != null && S.meters_never_read != null
+        ? lfBlockPair([{ label: L('أونلاين', 'Online meters'), value: S.meters_online },
+          { label: L('فيها مشكلة', 'Meters with a problem'), value: S.meters_problem, warm: true },
+          { label: L('لسه ماتقروش', 'Never read'), value: S.meters_never_read, warm: true }], false, S.meters, null, L)
+        : lfBlockPair([{ label: L('أونلاين', 'Online meters'), value: S.meters_online },
+          { label: L('فيها مشكلة', 'Meters with a problem'), value: Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0)), warm: true }], false, S.meters, null, L)),
       probTable,
       h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
   const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
@@ -1091,9 +1094,20 @@ async function viewLegacyDash() {
   const svMeta = S ? L('مسح ', 'survey ') + at : L('مفيش مسح لسه', 'no survey yet');
   const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
+  const F = d.fleet || null;
+  const fAt = F && F.at ? (() => { const [dd, tt] = String(F.at).split('T'); const [y, m, da] = dd.split('-'); return `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`; })() : '';
+  const topMeta = F ? L('آخر رصد ', 'last survey ') + fAt : svMeta;
   const top = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('الإجمالي', 'Totals')), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardhead' }, h('h3', {}, L('الإجمالي', 'Totals')), h('span', { class: 'meta' }, topMeta)),
     h('div', { class: 'cardbody' }, err ? h('p', { class: 'notice' }, err)
+      : F ? h('div', { class: 'fleetpairs' },
+        lfBlockPair([{ label: L('إجمالي المودمات', 'Total modems'), value: F.modems_total, noslice: true },
+          { label: L('أونلاين', 'Online'), value: F.modems_online },
+          { label: L('أوفلاين', 'Offline'), value: F.modems_offline, warm: true }], false, null, null, L),
+        lfBlockPair([{ label: L('إجمالي العدادات', 'Total meters'), value: F.meters_total, noslice: true },
+          { label: L('أونلاين', 'Online'), value: F.meters_online },
+          { label: L('مشكلة', 'Problem'), value: F.meters_problem, warm: true },
+          { label: L('لسه ماتقروش', 'Never read'), value: F.meters_never_read, warm: true }], false, null, null, L))
       : lfBlockPair([{ label: L('إجمالي المودمات', 'Total modems'), value: S ? S.total : 0 },
         { label: L('إجمالي العدادات', 'Total meters'), value: S ? (S.meters || 0) : 0 }], false, null, null, L)));
   const nightCard = (() => {

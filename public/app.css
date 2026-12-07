@@ -718,3 +718,7 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 
 .legpair .tscroll .tbl{min-width:0;table-layout:fixed}
 .legpair .tscroll .tbl th,.legpair .tscroll .tbl td{white-space:normal;word-break:break-word}
+
+/* dashboard: modems and meters totals side by side */
+.fleetpairs{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-4)}
+@media (max-width:900px){.fleetpairs{grid-template-columns:1fr}}
