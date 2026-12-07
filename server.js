@@ -1199,6 +1199,17 @@ const bfbReady = () => {
   db.exec("CREATE TABLE IF NOT EXISTS building_fallback_modem(gwid TEXT PRIMARY KEY, building TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS building_runs(id INTEGER PRIMARY KEY, at TEXT, source TEXT, meters INTEGER, modems INTEGER, ambiguous_meters INTEGER, skipped_modems INTEGER, created TEXT DEFAULT CURRENT_TIMESTAMP)");
 };
+// how a building is shown: the sheet's name first, then the building number. A stored name is left alone.
+const bldJoin = (stored, name) => {
+  const b = String(stored == null ? '' : stored).trim();
+  const n = String(name == null ? '' : name).trim();
+  if (!n) return b;
+  if (!b) return n;
+  if (b.toLowerCase() === n.toLowerCase()) return b;
+  if (!/^\d+$/.test(b)) return b;
+  return n + ' - ' + b;
+};
+const bldKind = (v) => { const t = String(v || '').trim(); if (!t) return 'none'; if (t.indexOf(' - ') > 0) return 'joined'; return /^\d+$/.test(t) ? 'number_only' : 'name_only'; };
 const bfbRun = () => { try { bfbReady(); return db.prepare('SELECT * FROM building_runs ORDER BY id DESC LIMIT 1').get() || null; } catch { return null; } };
 const bfbMaps = () => {
   const empty = { meters: new Map(), modems: new Map() };
@@ -1631,17 +1642,18 @@ async function handleCore(req, res) {
           // needs review = the modem has at least one meter reporting a problem, the same rule the sheet path used
           const probBy = new Map(db.prepare("SELECT gwid, count(*) c FROM fleet_meters WHERE run_id=? AND state='problem' GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.c]));
           const serBy = new Map(db.prepare("SELECT gwid, group_concat(serial, ' ') s FROM fleet_meters WHERE run_id=? GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.s]));
-          let bFilled = 0, bNone = 0;
+          const bstat = { total: 0, joined: 0, name_only: 0, number_only: 0, none: 0, from_fallback: 0 };
           rows = db.prepare('SELECT gwid, status, meters FROM fleet_modems WHERE run_id=? ORDER BY gwid').all(fl.id).map((r) => ({
             gwid: r.gwid, status: r.status || null, meters: r.meters,
             problems: probBy.get(r.gwid) || 0, review: probBy.has(r.gwid),
             no_meter_list: String(r.status || '') === 'online' && !r.meters,
-            building: (bldBy.get(String(r.gwid)) || {}).building || bfbModems.get(String(r.gwid)) || '',
+            building: bldJoin((bldBy.get(String(r.gwid)) || {}).building || '', bfbModems.get(String(r.gwid)) || ''),
+            building_number: (bldBy.get(String(r.gwid)) || {}).building || '', building_name: bfbModems.get(String(r.gwid)) || '',
             more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
             note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' })).map((r) => {
-            if (!r.building) bNone++; else if (!(bldBy.get(String(r.gwid)) || {}).building) bFilled++; return r; });
-          const modemB = { total: rows.length, from_fallback: bFilled, none: bNone };
-          return json(res, 200, { available: rows.length > 0, at: fl.at, count: rows.length, fleet: { at: fl.at }, buildings: modemB, modems: rows });
+            if (!r.building_number && r.building_name) bstat.from_fallback++;
+            bstat.total++; bstat[bldKind(r.building)]++; return r; });
+          return json(res, 200, { available: rows.length > 0, at: fl.at, count: rows.length, fleet: { at: fl.at }, buildings: bstat, modems: rows });
         }
         return json(res, 200, { available: rows.length > 0, at: rep ? String(rep.generated_at || '') : '', count: rows.length, modems: rows });
       }
@@ -1655,18 +1667,21 @@ async function handleCore(req, res) {
         if (fl) {
           const bldByS = legacyMeterBuildings(plan);
           const bfb = bfbMaps();
-          let filled = 0, none = 0;
+          const bstat = { total: 0, joined: 0, name_only: 0, number_only: 0, none: 0, from_fallback: 0 };
           const rowsF = db.prepare('SELECT gwid, serial, model, state, err FROM fleet_meters WHERE run_id=? ORDER BY gwid, serial').all(fl.id).map((r) => {
             const sheet = bldByS.get(String(r.serial)) || {};
-            let b = sheet.building || ''; let more = sheet.more_buildings || 0;
-            if (!b) { const f = bfb.meters.get(String(r.serial)); if (f) { b = f; more = 0; filled++; } }
-            if (!b) none++;
-            return { gwid: r.gwid, serial: r.serial, model: r.model || '', building: b, more_buildings: more,
+            const stored = sheet.building || '';
+            const name = bfb.meters.get(String(r.serial)) || '';
+            const b = bldJoin(stored, name);
+            if (!stored && name) bstat.from_fallback++;
+            bstat.total++; bstat[bldKind(b)]++;
+            return { gwid: r.gwid, serial: r.serial, model: r.model || '', building: b, building_number: stored, building_name: name,
+              more_buildings: sheet.more_buildings || 0,
               status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
               problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at };
           });
           return json(res, 200, { available: rowsF.length > 0, at: fl.at, count: rowsF.length, totals: null, fleet: { at: fl.at },
-            buildings: { total: rowsF.length, from_fallback: filled, none }, meters: rowsF });
+            buildings: bstat, meters: rowsF });
         }
         return json(res, 200, { available: mr.rows.length > 0, at: mr.at, count: mr.rows.length, totals: mr.totals, meters: mr.rows });
       }
@@ -1766,7 +1781,7 @@ async function handleCore(req, res) {
           const bldD = legacyMeterBuildings(plan); const bfbD = bfbMaps().meters;
           out.meter_problems = probs.map((x) => {
             const sb = bldD.get(String(x.serial)) || {};
-            return { gwid: x.gwid, serial: x.serial, model: x.model, building: sb.building || bfbD.get(String(x.serial)) || '',
+            return { gwid: x.gwid, serial: x.serial, model: x.model, building: bldJoin(sb.building || '', bfbD.get(String(x.serial)) || ''),
               more_buildings: sb.more_buildings || 0, err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' };
           });
           out.meter_problem_total = probs.length;
@@ -2171,6 +2186,23 @@ async function handleCore(req, res) {
         if (!row) return json(res, 404, { error: 'مفيش تقرير بالتاريخ ده' });
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="report-${d.replace(/[^0-9-]/g, '')}.csv"`, 'Cache-Control': 'no-store' });
         return res.end(reportCsv(mergeTypes(JSON.parse(row.json))));
+      }
+      // the same daily report as a workbook, next to the CSV: one sheet per block
+      if (p === '/api/report.xlsx' && method === 'GET') {
+        const d = url.searchParams.get('date') || ''; const row = db.prepare('SELECT json FROM reports WHERE date=?').get(d);
+        if (!row) return json(res, 404, { error: 'مفيش تقرير بالتاريخ ده' });
+        const r = mergeTypes(JSON.parse(row.json));
+        const LBL = { shipments: 'عدد الشحنات', meters: 'عدد العدادات', problemShipments: 'شحنات فيها مشكلة', problemMeters: 'عدادات فيها مشكلة', naShipments: 'بدون حالة (شحنات)', naMeters: 'بدون حالة (عدادات)', amount: 'إجمالي المبلغ', problemAmount: 'مبلغ الشحنات اللي فيها مشكلة' };
+        const sum = Object.entries(r.totals || {}).map(([k, v]) => ({ 'البند': LBL[k] || k, 'القيمة': v }));
+        sum.unshift({ 'البند': 'التاريخ', 'القيمة': r.date });
+        const sheets = [
+          { name: 'الإجمالي', cols: ['البند', 'القيمة'], rows: sum },
+          { name: 'المشاكل', cols: ['المشكلة', 'عدادات', 'شحنات'], rows: (r.types || []).map((t) => ({ 'المشكلة': enProblem(t.raw || t.key), 'عدادات': t.meters, 'شحنات': t.shipments })) },
+          { name: 'العمارات', cols: ['العمارة', 'شحنات', 'عدادات', 'شحنات فيها مشكلة'], rows: (r.buildings || []).map((b) => ({ 'العمارة': b.code, 'شحنات': b.shipments, 'عدادات': b.meters, 'شحنات فيها مشكلة': b.problem })) },
+          { name: 'الساعات', cols: ['الساعة', 'شحنات', 'شحنات فيها مشكلة'], rows: (r.hours || []).map((x) => ({ 'الساعة': x.h, 'شحنات': x.shipments, 'شحنات فيها مشكلة': x.problem })) },
+        ];
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="report-${d.replace(/[^0-9-]/g, '')}.xlsx"`, 'Cache-Control': 'no-store' });
+        return res.end(xlsxBuffer(sheets));
       }
       if (p === '/api/problem-rows' && method === 'GET') {
         const d = url.searchParams.get('date') || ''; const pr = url.searchParams.get('problem') || '';

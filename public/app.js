@@ -676,7 +676,8 @@ async function viewHistory() {
     h('td', { class: 'num hide-sm' }, x.expiring ? h('span', { class: 'badge warn' }, x.daysLeft <= 0 ? 'النهاردة' : `باقي ${x.daysLeft} يوم`) : `${x.daysLeft} يوم`),
     h('td', {}, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
       h('button', { class: 'btn sm primary', onclick: () => { setPdate('water', x.date); state.tab = 'dash'; render(); } }, 'فتح'),
-      h('a', { class: 'btn sm', href: '/api/report.csv?date=' + x.date, download: '' }, 'تنزيل')))));
+      h('a', { class: 'btn sm', href: '/api/report.xlsx?date=' + x.date, download: '' }, 'Excel'),
+      h('a', { class: 'btn sm', href: '/api/report.csv?date=' + x.date, download: '' }, 'CSV')))));
   return [hero, warn, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'التقارير المحفوظة'), h('span', { class: 'meta' }, `${d.list.length} يوم`)),
     h('div', { class: 'cardbody', style: 'padding:0' }, d.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['التاريخ', 'الشحنات', 'العدادات', '% مشاكل', 'يتمسح بعد', ''].map((x, i) => h('th', { class: i === 4 ? 'hide-sm' : '' }, x)))), h('tbody', {}, rows))) : h('p', { style: 'padding:16px' }, 'مفيش تقارير لسه.')))];
 }
