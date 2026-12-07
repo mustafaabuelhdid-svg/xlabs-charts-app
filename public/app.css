@@ -694,3 +694,6 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 .dashkpis.four{grid-template-columns:repeat(4,1fr)}
 @media (max-width:1000px){.dashkpis.four{grid-template-columns:1fr 1fr}}
 @media (max-width:640px){.dashtop{grid-template-columns:1fr}.dashkpis.three{grid-template-columns:1fr 1fr}}
+.dashbtn{font:inherit;color:inherit;text-align:start;cursor:pointer;transition:box-shadow .18s var(--ease),transform .18s var(--ease)}
+.dashbtn:hover{box-shadow:0 6px 22px rgba(10,44,92,.10)}
+.dashbtn:focus-visible{outline:2px solid var(--c-focus);outline-offset:2px}

@@ -1249,6 +1249,7 @@ async function handleCore(req, res) {
             return { gwid: String(g.gwid || ''), status: g.status || null,
               meters: g.meters_known ? (Number(g.meter_count) || 0) : null,
               problems: mr2.badByGw.has(String(g.gwid)) ? mr2.badByGw.get(String(g.gwid)) : (Number(g.meters_in_error) || 0),
+              no_meter_list: String(g.status || '') === 'online' && !g.meters_known,
               building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), note: String(g.note || ''),
               serials: (g.meters || []).map((m) => String(m.serial || m.meter || '')).filter(Boolean).join(' ') };
           });
@@ -1311,6 +1312,7 @@ async function handleCore(req, res) {
           modems: { total: modems.size, buildings: buildings.size, meters: rows,
             online: sv ? sv.online : null, offline: sv ? sv.offline : null,
             problems: (mr.totals && mr.totals.gw_problem != null) ? mr.totals.gw_problem : (sv ? sv.gw_with_errors : null),
+            unknown_meters: (() => { const g2 = legacyReadSurvey('night-survey-gateways.json'); return g2 && Array.isArray(g2.gateways) ? g2.gateways.filter((x) => String(x.status || '') === 'online' && !x.meters_known).length : null; })(),
             surveyed: sv ? sv.total : null },
           meters: { total: rows, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null,
             online: sv ? sv.meters_online : null, offline: sv ? sv.meters_offline : null, problem: sv ? sv.meters_problem : null },
