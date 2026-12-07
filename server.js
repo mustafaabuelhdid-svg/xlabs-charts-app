@@ -302,6 +302,45 @@ const nightRebuildSeed = () => {
     meters_problem: rows.filter((m) => m.last_result !== 'answered').length,
     gateways_with_meter_list: list.filter((g) => Array.isArray(g.meters) && g.meters.length).length };
 };
+// Load the owner's canonical state file as-is: one row per meter, one bucket each. Nothing is merged into it and
+// the total is never recomputed here; the meter sheet is taken out of the job's config so it cannot add rows.
+const nightLoadCanonical = (canon) => {
+  if (!canon || !Array.isArray(canon.gateways)) return { error: 'canonical shape' };
+  fs.mkdirSync(NIGHT_DIR, { recursive: true });
+  const B = { online: ['answered', 'Online', null], meter_problem: ['timeout', 'Meter timeout', null],
+    modem_no_meter: ['timeout', 'No reason', null], modem_offline: ['timeout', 'No reason', 'modem is offline'],
+    never_read: [null, null, null] };
+  const gateways = []; const meters = [];
+  for (const g of canon.gateways) {
+    const gw = String(g.gwid || '').trim(); if (!gw) continue;
+    gateways.push({ gwid: gw, status: String(g.status || 'unknown') });
+    for (const m of (Array.isArray(g.meters) ? g.meters : [])) {
+      const se = String(m.serial == null ? '' : m.serial).trim(); if (!se) continue;
+      const b = B[String(m.bucket || '')] || B.never_read;
+      meters.push({ gwid: gw, serial: se, model: m.model || null, last_result: b[0], last_detail: '', state: b[1], state_reason: b[2] });
+    }
+  }
+  const seed = { generated_from: 'canonical state ' + String(canon.generated_at || '') + ' loaded as-is at ' + new Date().toISOString(),
+    gateways, meters };
+  const put = (file, text) => { const d = path.join(NIGHT_DIR, file); fs.writeFileSync(d + '.part', text); fs.renameSync(d + '.part', d); };
+  put('gateways.txt', gateways.map((g) => g.gwid).join('\n') + '\n');
+  put('xlabs_night_job_seed.json', JSON.stringify(seed));
+  let mapOff = false;
+  try {
+    const cfgPath = path.join(NIGHT_DIR, 'xlabs_night_job_config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (cfg.meter_map_file !== '') { cfg.meter_map_file = ''; put('xlabs_night_job_config.json', JSON.stringify(cfg, null, 2)); mapOff = true; }
+  } catch (e) { /* keep the config as it is when it cannot be read */ }
+  for (const f of ['xlabs_night_job_state.db', 'xlabs_night_job_state.db-wal', 'xlabs_night_job_state.db-shm']) {
+    try { fs.unlinkSync(path.join(NIGHT_DIR, f)); } catch {}
+  }
+  const run = (args) => { const r = require('child_process').spawnSync('python3', args, { cwd: NIGHT_DIR, encoding: 'utf8', timeout: 120_000 });
+    return { code: r.status, out: String((r.stdout || '') + (r.stderr || '')).split('\n').filter(Boolean).slice(-40).join('\n') }; };
+  const plan = run(['xlabs_night_job.py', 'daily', '--plan']);
+  const ro = run(['xlabs_night_job.py', 'readout']);
+  return { gateways: gateways.length, meters: meters.length, buckets_in_file: canon.buckets || null,
+    meter_map_off: mapOff, plan: plan.out, readout: ro.out };
+};
 // Clear the stale state and let the job rebuild it from the rebuilt seed plus the meter map. Admin only.
 const nightReset = () => {
   if (nightState.running) return { error: 'busy' };
@@ -1358,6 +1397,14 @@ async function handleCore(req, res) {
         return json(res, 200, { ok: true, file: key, date: day, bytes: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16) });
       }
       // the nightly read-only fleet survey: one latest JSON, kept outside the day folders so it never adds a build day
+      // the owner's canonical state file, uploaded with the ingest key: loaded as-is, never merged or recomputed
+      if (p === '/api/night/seed' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        if (nightState.running) return json(res, 409, { error: 'busy' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        return json(res, 200, nightLoadCanonical(j));
+      }
       if (p === '/api/legacy-survey' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
         let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
