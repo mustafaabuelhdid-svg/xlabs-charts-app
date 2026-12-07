@@ -163,6 +163,80 @@ async function zipWrite(out, files) {
 }
 const LEGACY_SHEETS_META = [['modified', 'Modified Modems'], ['new', 'New Modems'], ['meter', 'Meter Details'], ['customer', 'Customer Publish'], ['api_pending', 'Create Meter Request']];
 const LEGACY_CACHE = path.join(LEGACY_DIR, '.cache');
+const SURVEY_MEM = new Map();
+const legacyReadSurvey = (name) => {
+  const p = path.join(LEGACY_DIR, name);
+  try { const st = fs.statSync(p); const key = name + ':' + st.size + ':' + st.mtimeMs; if (SURVEY_MEM.has(key)) return SURVEY_MEM.get(key);
+    const v = JSON.parse(fs.readFileSync(p, 'utf8')); SURVEY_MEM.clear(); SURVEY_MEM.set(key, v); return v; } catch { return null; }
+};
+const MODEM_BLD = new Map();
+const legacySheetStamp = (days, key) => days.map((d) => { try { const st = fs.statSync(path.join(legacyDir(d), LEGACY_FILES[key])); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join(',');
+const legacyModemBuildings = (plan) => {
+  const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
+  if (MODEM_BLD.has(ck)) return MODEM_BLD.get(ck);
+  const head = legacySheetHead(plan.days, plan.key);
+  const ix = (n) => head.cols.findIndex((x) => String(x).toLowerCase() === n.toLowerCase());
+  const iModem = ix('Gateway Name (Modem)'); const iBuild = ix('Building Number');
+  const map = new Map();
+  if (iModem >= 0 && iBuild >= 0) for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
+    const m = String(r[iModem] || '').trim(); const b = String(r[iBuild] || '').trim();
+    if (!m || !b) continue; const set = map.get(m) || new Set(); set.add(b); map.set(m, set);
+  }
+  if (MODEM_BLD.size > 4) MODEM_BLD.clear();
+  MODEM_BLD.set(ck, map); return map;
+};
+const legacyMeterRows = (plan) => {
+  const rep = legacyReadSurvey('night-survey.json');
+  const gw = legacyReadSurvey('night-survey-gateways.json');
+  const p1 = legacyReadSurvey('night-survey-meter-pass1.json');
+  const dl = legacyReadSurvey('night-survey-meter-pass2-delta.json');
+  const bmap = plan.days.length ? legacyModemBuildings(plan) : new Map();
+  const models = new Map();
+  for (const w of (p1 && p1.worst_meters) || []) if (w && w.serial) models.set(String(w.serial), w);
+  const bad = new Map(); const badRows = [];
+  if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) {
+    const w = models.get(String(x.serial)) || {};
+    const prob = String(x.detail || w.detail || x.result || '');
+    bad.set(String(x.gwid) + '|' + String(x.serial), prob);
+    const bs = [...(bmap.get(String(x.gwid)) || [])];
+    badRows.push({ gwid: String(x.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1),
+      serial: String(x.serial || ''), model: String(w.model || ''), problem: prob, at: '' });
+  }
+  const rows = [];
+  if (gw && Array.isArray(gw.gateways)) for (const g of gw.gateways) {
+    const bs = [...(bmap.get(String(g.gwid)) || [])];
+    const gwOffline = String(g.status || '') === 'offline';
+    for (const m of (g.meters || [])) {
+      const serial = String(m.serial || m.meter || '');
+      const bk = String(g.gwid) + '|' + serial;
+      const prob = bad.has(bk) ? bad.get(bk) : '';
+      const st = bad.has(bk) ? 'offline' : gwOffline ? 'offline' : 'online';
+      rows.push({ gwid: String(g.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), serial,
+        model: String(m.model || (models.get(serial) || {}).model || ''), status: st, problem: prob,
+        at: String(m.device_at || m.ts || '') });
+    }
+  }
+  const badByGw = new Map();
+  for (const x of (dl && Array.isArray(dl.still_bad)) ? dl.still_bad : []) badByGw.set(String(x.gwid), (badByGw.get(String(x.gwid)) || 0) + 1);
+  const totals = dl ? { total: Number(dl.total) || rows.length, online: dl.final_answered == null ? null : Number(dl.final_answered),
+    offline: (Number(dl.total) || 0) - (Number(dl.final_answered) || 0), problem: Array.isArray(dl.still_bad) ? dl.still_bad.length : null,
+    gw_problem: dl.gateways_still_bad == null ? null : Number(dl.gateways_still_bad) } : null;
+  return { rows, badRows, totals, badByGw, at: rep ? String(rep.generated_at || '') : '' };
+};
+const MODEM_CNT = new Map();
+const legacyModemMeterCounts = (plan) => {
+  const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
+  if (MODEM_CNT.has(ck)) return MODEM_CNT.get(ck);
+  const head = legacySheetHead(plan.days, plan.key);
+  const iModem = head.cols.findIndex((x) => String(x).toLowerCase() === 'gateway name (modem)');
+  const map = new Map();
+  if (iModem >= 0) for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
+    const m = String(r[iModem] || '').trim(); if (!m) continue; map.set(m, (map.get(m) || 0) + 1);
+  }
+  if (MODEM_CNT.size > 4) MODEM_CNT.clear();
+  MODEM_CNT.set(ck, map); return map;
+};
+
 const legacyCacheId = (days, from, to) => {
   const h = crypto.createHash('sha1'); h.update(from + '|' + to);
   for (const d of days) for (const f of Object.values(LEGACY_FILES)) { try { const st = fs.statSync(path.join(legacyDir(d), f)); h.update(d + '|' + f + '|' + st.size + '|' + Math.floor(st.mtimeMs)); } catch { h.update(d + '|' + f + '|-'); } }
@@ -1100,9 +1174,12 @@ async function handleCore(req, res) {
         if (!buf.length) return json(res, 400, { error: 'empty body' });
         let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
         if (!j || typeof j !== 'object') return json(res, 400, { error: 'not an object' });
-        const dest = path.join(LEGACY_DIR, 'night-survey.json');
+        const partRaw = String(url.searchParams.get('part') || 'report');
+        const PART_FILE = { report: 'night-survey.json', gateways: 'night-survey-gateways.json', meters: 'night-survey-meter-pass1.json', 'meters-delta': 'night-survey-meter-pass2-delta.json' };
+        const part = PART_FILE[partRaw] ? partRaw : 'report';
+        const dest = path.join(LEGACY_DIR, PART_FILE[part]);
         fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
-        return json(res, 200, { ok: true, bytes: buf.length, generated_at: String(j.generated_at || ''), gateways_total: Number(j.gateways_total) || 0 });
+        return json(res, 200, { ok: true, part, bytes: buf.length, generated_at: String(j.generated_at || (j.summary && j.summary.generated_at) || ''), gateways_total: Number(j.gateways_total || (j.summary && j.summary.gateways_total)) || 0 });
       }
       if (p === '/api/legacy-meta' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
@@ -1154,6 +1231,41 @@ async function handleCore(req, res) {
         legacyWarmWorkbook(scope, day);
         return json(res, 200, { all: !!scope.all, from: scope.from, to: scope.to, days: scope.days, sheets: c.sheets });
       }
+      // survey files are read with an mtime-keyed cache so a re-upload is never served stale
+      if (p === '/api/legacy/modems' && method === 'GET') {
+        const day = legacyDay(url.searchParams.get('date'));
+        const scope = legacyScope(url.searchParams, day);
+        if (!scope) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
+        const plan = legacySheetPlan('meter', scope, day);
+        const rep = legacyReadSurvey('night-survey.json'); const gw = legacyReadSurvey('night-survey-gateways.json');
+        const bmap = plan.days.length ? legacyModemBuildings(plan) : new Map();
+        const sheetCount = legacyModemMeterCounts(plan);
+        const mr2 = legacyMeterRows(plan);
+        let rows;
+        if (gw && Array.isArray(gw.gateways) && gw.gateways.length) {
+          rows = gw.gateways.map((g) => {
+            const bs = [...(bmap.get(String(g.gwid)) || [])];
+            const sheetN = sheetCount.get(String(g.gwid));
+            return { gwid: String(g.gwid || ''), status: g.status || null,
+              meters: g.meters_known ? (Number(g.meter_count) || 0) : null,
+              problems: mr2.badByGw.has(String(g.gwid)) ? mr2.badByGw.get(String(g.gwid)) : (Number(g.meters_in_error) || 0),
+              building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), note: String(g.note || ''),
+              serials: (g.meters || []).map((m) => String(m.serial || m.meter || '')).filter(Boolean).join(' ') };
+          });
+        } else {
+          rows = [...sheetCount.entries()].map(([gwid, n]) => { const bs = [...(bmap.get(gwid) || [])];
+            return { gwid, status: null, meters: n, problems: 0, building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), note: '' }; });
+        }
+        return json(res, 200, { available: rows.length > 0, at: rep ? String(rep.generated_at || '') : '', count: rows.length, modems: rows });
+      }
+      if (p === '/api/legacy/meters' && method === 'GET') {
+        const day = legacyDay(url.searchParams.get('date'));
+        const scope = legacyScope(url.searchParams, day);
+        if (!scope) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
+        const plan = legacySheetPlan('meter', scope, day);
+        const mr = legacyMeterRows(plan);
+        return json(res, 200, { available: mr.rows.length > 0, at: mr.at, count: mr.rows.length, totals: mr.totals, meters: mr.rows });
+      }
       // dashboard under Legacy Modem: real totals from the meter sheet, the online/offline split waits for its source
       if (p === '/api/legacy/dash' && method === 'GET') {
         const day = legacyDay(url.searchParams.get('date'));
@@ -1175,21 +1287,34 @@ async function handleCore(req, res) {
           if (pj) byProj.set(pj, (byProj.get(pj) || 0) + 1);
         }
         const list = [...modems.values()].map((x) => ({ modem: x.modem, meters: x.meters, buildings: x.buildings.size })).sort((a, b) => b.meters - a.meters);
+        const mr = legacyMeterRows(plan);
+        const meterProblems = mr.badRows;
         let survey = null;
         try { survey = JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'night-survey.json'), 'utf8')); } catch {}
+        const num = (v) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) ? null : Number(v);
         const sv = survey ? {
           at: String(survey.generated_at || ''), minutes: Number(survey.duration_minutes) || 0,
           total: Number(survey.gateways_total) || 0, online: Number(survey.gateways_online) || 0,
-          offline: Number(survey.gateways_offline) || 0, meters: Number(survey.meters_total) || 0,
-          meters_in_error: Number(survey.meters_in_error) || 0, gw_with_errors: Number(survey.gateways_with_meter_errors) || 0,
+          offline: Number(survey.gateways_offline) || 0,
+          // meter-level numbers: the meter pass fills meters_online / meters_offline / meters_problem; until it lands they stay null (not zero)
+          meters: (mr.totals && mr.totals.total) || num(survey.meters_total),
+          meters_online: mr.totals ? mr.totals.online : num(survey.meters_online),
+          meters_offline: mr.totals ? mr.totals.offline : num(survey.meters_offline),
+          meters_problem: mr.totals ? mr.totals.problem : num(survey.meters_problem !== undefined ? survey.meters_problem : survey.meters_in_error),
+          meters_online_list: Array.isArray(survey.meters_online_list) ? survey.meters_online_list.slice(0, 500) : null,
+          meters_offline_list: Array.isArray(survey.meters_offline_list) ? survey.meters_offline_list.slice(0, 500) : null,
+          meters_in_error: num(survey.meters_in_error) || 0, gw_with_errors: Number(survey.gateways_with_meter_errors) || 0,
           offline_list: Array.isArray(survey.offline) ? survey.offline.slice(0, 300).map((x) => ({ gwid: String(x.gwid || ''), meters: x.meters_known ? (Number(x.meters) || 0) : null, note: String(x.note || '') })) : [],
         } : null;
         return json(res, 200, {
           available: true, all: !!scope.all, days: plan.days.length, survey: sv,
           modems: { total: modems.size, buildings: buildings.size, meters: rows,
-            online: sv ? sv.online : null, offline: sv ? sv.offline : null, problems: sv ? sv.gw_with_errors : null,
+            online: sv ? sv.online : null, offline: sv ? sv.offline : null,
+            problems: (mr.totals && mr.totals.gw_problem != null) ? mr.totals.gw_problem : (sv ? sv.gw_with_errors : null),
             surveyed: sv ? sv.total : null },
-          meters: { total: rows, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null, online: null, offline: null },
+          meters: { total: rows, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null,
+            online: sv ? sv.meters_online : null, offline: sv ? sv.meters_offline : null, problem: sv ? sv.meters_problem : null },
+          meter_problems: meterProblems.slice(0, 1000),
           by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
           modems_list: list.slice(0, 500),
         });

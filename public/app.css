@@ -648,3 +648,49 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 /* dashboard offline table: the free-text note column is desktop-only so the two numbers never get clipped on a phone */
 @media (max-width:640px){ .tbl .colnote{display:none} }
 @media (max-width:640px){ .dashoff .tbl{min-width:0;width:100%;table-layout:fixed} .dashoff .tbl th,.dashoff .tbl td{white-space:normal;overflow-wrap:anywhere} }
+
+/* ---------- legacy dashboard: two columns (Modem | Meter), numbers then pie ---------- */
+.dashcols{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-4);align-items:start}
+.dashcol{min-width:0}
+.dashkpis{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-2)}
+.dashkpi{background:var(--c-surface-alt);border:1px solid var(--c-line);border-radius:var(--r-md);padding:var(--s-3);min-width:0}
+.dashkpi .k{font-size:var(--fs-tiny);color:var(--c-ink-muted);font-weight:600}
+.dashkpi .v{font-size:1.6rem;font-weight:800;line-height:1.2;margin-top:4px;font-variant-numeric:tabular-nums}
+.dashkpi .n{font-size:var(--fs-tiny);color:var(--c-ink-muted);margin-top:4px}
+.dashpie{margin-top:var(--s-3)}
+.dashpie .piegrid{grid-template-columns:1fr;gap:var(--s-2)}
+.dashpie svg.pie{max-width:340px}
+.dashpie-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:var(--s-4) 0}
+.dashpie-empty .ring{width:180px;height:180px;border-radius:50%;border:2px dashed var(--c-line);background:var(--c-surface-alt)}
+.dashcol.clickable{cursor:pointer;transition:box-shadow .18s var(--ease),transform .18s var(--ease)}
+.dashcol.clickable:hover{box-shadow:0 6px 22px rgba(10,44,92,.10)}
+.dashcol.clickable:focus-visible{outline:2px solid var(--c-focus);outline-offset:2px}
+@media (max-width:1000px){.dashcols{grid-template-columns:1fr}}
+@media (max-width:640px){.dashkpis{grid-template-columns:1fr 1fr}.dashkpi .v{font-size:1.35rem}}
+
+/* ---------- legacy dashboard: the two survey list pages ---------- */
+.lsearch{width:100%;padding:10px 14px;border:1px solid var(--c-line);border-radius:var(--r-md);background:var(--c-surface-alt);font:inherit;font-size:var(--fs-small);color:var(--c-ink)}
+.lsearch:focus{outline:2px solid var(--c-focus);outline-offset:1px}
+.lchips{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:var(--s-3) 0}
+.lchip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--c-line);border-radius:999px;background:var(--c-surface);font:inherit;font-size:var(--fs-tiny);color:var(--c-ink);cursor:pointer}
+.lchip b{font-variant-numeric:tabular-nums;color:var(--c-ink-muted);font-weight:700}
+.lchip.on{background:var(--c-navy);border-color:var(--c-navy);color:#fff}
+.lchip.on b{color:#cfe0f3}
+.lscroll{max-height:none;overflow:auto}
+.tbl.llist{min-width:760px}
+.tbl.llist thead th{white-space:nowrap}
+.tbl.llist tbody td{white-space:nowrap}
+.tbl.llist tbody td.lprob{color:var(--c-warn-ink, #9a3412);font-size:var(--fs-tiny);max-width:260px;white-space:normal}
+.lpill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:var(--fs-tiny);font-weight:700;white-space:nowrap}
+.lpill.on{background:#e3edff;color:#123e7a}
+.lpill.off{background:#fde8e8;color:#8f1d1d}
+.lpill.unk{background:var(--c-surface-sunken);color:var(--c-ink-muted)}
+.lpill.ok{background:#e7f6ec;color:#1b6b3a}
+.lpill.rev{background:#fff3d6;color:#8a5a00}
+.ltools{display:flex;gap:var(--s-2);justify-content:flex-end;margin-top:var(--s-3);flex-wrap:wrap}
+@media (max-width:640px){.tbl.llist{min-width:0}.ltools{justify-content:stretch}.ltools .btn{flex:1}}
+.dashtop{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-3);margin-bottom:var(--s-4)}
+.dashkpis.three{grid-template-columns:repeat(3,1fr)}
+.dashkpis.four{grid-template-columns:repeat(4,1fr)}
+@media (max-width:1000px){.dashkpis.four{grid-template-columns:1fr 1fr}}
+@media (max-width:640px){.dashtop{grid-template-columns:1fr}.dashkpis.three{grid-template-columns:1fr 1fr}}
