@@ -32,5 +32,6 @@
   "fleet_sheet_name": "legacy-modems.xlsx",
   "fleet_sheet_name_all": "",
   "fleet_sheet_lookback_days": 30,
-  "field_targets_file": "field-targets.json"
+  "field_targets_file": "field-targets.json",
+  "meter_list_attempts": 1
 }

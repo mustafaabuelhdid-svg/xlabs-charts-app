@@ -76,6 +76,11 @@ ALLOWED_KEYS = {
 }
 
 
+# a meter the modem's own list gives no model for: no read is sent and the failure is named as its own,
+# so it can never be mistaken for the device answering "missing meter type"
+NO_MODEL_LABEL = 'no meter model in the modem list'
+
+
 class ReadOnlyViolation(RuntimeError):
     pass
 
@@ -300,6 +305,20 @@ def selftest_selection():
     j2 = Job(dict(cfg, topic_prefix='xlabs'), store, 1)
     j2.deadline_ms = now_ms() + 60000
     out.append(('field: inside the window the sweep keeps going', j2.past_deadline() is False))
+    store.many('INSERT OR IGNORE INTO meters (gwid, serial, model) VALUES (?,?,?)',
+               [('XL00001_4GR4', '999', None)])
+    out.append(('field: only gateways whose targeted meters have no model get their list re-read',
+                field_gateways_without_model(store, [('XL00001_4GR4', '111', 'LUN-LSM10'),
+                                                     ('XL00001_4GR4', '999', None)], 1) == ['XL00001_4GR4']
+                and field_gateways_without_model(store, [('XL00001_4GR4', '111', 'LUN-LSM10')], 1) == []
+                and meters_missing_model(store, [('XL00001_4GR4', '999', None),
+                                                 ('XL00001_4GR4', '111', 'LUN-LSM10')]) == 1))
+    j3 = Job(dict(cfg, topic_prefix='xlabs'), store, 5)
+    j3.strict_no_model = True
+    j3.check_meter('XL00001_4GR4', '999', '', 1)
+    out.append(('field: a meter with no model is its own failure and no read is sent',
+                store.one("SELECT result, detail FROM meter_checks WHERE run_id=5 AND serial='999'")
+                == ('no_model', NO_MODEL_LABEL) and j3.pub_ok == 0))
     os.remove(tpath)
     store.db.close()
     for q in (db, f):
@@ -800,6 +819,8 @@ class Job:
         self.lock = threading.Lock()
         self.gateways_done = 0
         self.meters_done = 0
+        self.list_refresh = None
+        self.strict_no_model = False
         # a field run has to stop inside its window: past this ms nothing new is started
         self.deadline_ms = None
 
@@ -960,9 +981,11 @@ class Job:
         if answered and want_meter_list:
             self.read_meter_list(gwid, attempts)
 
-    def read_meter_list(self, gwid, attempts):
-        if self.store.one('SELECT count(*) FROM meters WHERE gwid=?', (gwid,))[0]:
-            return
+    def read_meter_list(self, gwid, attempts, force=False):
+        """Ask the modem for its own meter list: a read/config carrying an empty meter list, nothing to write.
+        force=True re-reads a list we already hold, so the model a read uses can never come from a stale list."""
+        if not force and self.store.one('SELECT count(*) FROM meters WHERE gwid=?', (gwid,))[0]:
+            return None
         plan = self.timeout_plan()
         for attempt in range(1, attempts + 1):
             if self.abort_reason:
@@ -984,12 +1007,47 @@ class Job:
                                 'model=COALESCE(excluded.model, meters.model)', rows)
             self.store.ex('INSERT INTO events (ts_ms, gwid, kind, detail) VALUES (?,?,?,?)',
                           (ts, gwid, 'meter_list', '%d meters' % len(rows)))
-            return
+            return len(rows)
+        return None
+
+    def refresh_meter_lists(self, gwids, attempts):
+        """Read the modem's own meter list for these gateways, one attempt each, nothing new after the
+        deadline: this is where the model that goes in mt comes from, never the sheet."""
+        asked, answered = 0, 0
+        for gwid in gwids:
+            if self.abort_reason or self.past_deadline():
+                break
+            asked += 1
+            if self.read_meter_list(gwid, attempts, force=True) is not None:
+                answered += 1
+        self.list_refresh = {'gateways_to_ask': len(gwids), 'gateways_asked': asked,
+                             'gateways_answered': answered}
+        print('meter list refresh: %d gateways asked, %d answered, one attempt each' % (asked, answered),
+              flush=True)
 
     # ---- one meter ----
     def check_meter(self, gwid, serial, model, attempts):
         if self.abort_reason:
             return
+        if self.strict_no_model:
+            # the model comes from the modem's own list first, then from what the run was handed
+            if not str(model or '').strip():
+                row = self.store.one('SELECT model FROM meters WHERE gwid=? AND serial=?',
+                                     (gwid, str(serial)))
+                model = (row[0] if row else None) or ''
+            if not str(model or '').strip():
+                ts = now_ms()
+                self.store.ex('INSERT OR REPLACE INTO meter_checks (run_id, gwid, serial, ts_ms, result, '
+                              'detail, rtt_ms) VALUES (?,?,?,?,?,?,?)',
+                              (self.run_id, gwid, str(serial), ts, 'no_model', NO_MODEL_LABEL, None))
+                self.store.ex('UPDATE meters SET last_result=?, last_result_ms=?, last_detail=?, '
+                              'last_seen_ms=?, last_err=?, last_rqid=?, last_attempt=?, state=?, '
+                              'state_reason=NULL WHERE gwid=? AND serial=?',
+                              ('no_model', ts, NO_MODEL_LABEL, ts, None, None, 0, NO_MODEL_LABEL,
+                               gwid, str(serial)))
+                with self.lock:
+                    self.meters_done += 1
+                return
         plan = self.timeout_plan('meter')
         result, detail, rtt_ms = 'timeout', '', None
         err, rqid, state = None, None, 'Meter timeout'
@@ -1220,6 +1278,33 @@ def read_field_targets(path):
             'window_start_ms': data.get('window_start_ms')}
 
 
+def meters_missing_model(store, mtrs):
+    """How many of the targeted meters have no model, from the store first and the target list second."""
+    n = 0
+    for gwid, serial, model in mtrs:
+        row = store.one('SELECT model FROM meters WHERE gwid=? AND serial=?', (gwid, str(serial)))
+        have = (row[0] if row else None) or model
+        if not str(have or '').strip():
+            n += 1
+    return n
+
+
+def field_gateways_without_model(store, mtrs, run_id):
+    """The gateways whose targeted meters have no model, so their list is worth re-reading. A gateway that
+    did not answer this run is left out: a modem that is not there has no list to read."""
+    failed = {g for (g,) in store.all(
+        "SELECT gwid FROM gateway_checks WHERE run_id=? AND result<>'answered'", (run_id,))}
+    need = []
+    for gwid, serial, model in mtrs:
+        if gwid in failed or gwid in need:
+            continue
+        row = store.one('SELECT model FROM meters WHERE gwid=? AND serial=?', (gwid, str(serial)))
+        have = (row[0] if row else None) or model
+        if not str(have or '').strip():
+            need.append(gwid)
+    return need
+
+
 def run_field(cfg, store, args):
     """The field sweep: the day's offline modems and every problem meter, each touched once (the store refuses a
     second check in the same run), three attempts, and nothing new started after the window closes."""
@@ -1253,6 +1338,14 @@ def run_field(cfg, store, args):
             return 2
         print('connected to %s' % cfg['broker'], flush=True)
         job.run_gateway_phase(gws, attempts, True, 'field phase 1, offline modems')
+        # the model that goes in mt is the modem's own: refresh the list for the gateways whose targeted
+        # meters have none, one attempt each, and never take a model from the sheet
+        job.strict_no_model = True
+        missing_before = meters_missing_model(store, mtrs)
+        need = field_gateways_without_model(store, mtrs, run_id)
+        if need:
+            job.refresh_meter_lists(need, int(cfg.get('meter_list_attempts') or 1))
+        missing_after = meters_missing_model(store, mtrs)
         job.run_meter_phase(mtrs, attempts, 'field phase 2, problem meters, three retries')
         store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
                  (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
@@ -1262,6 +1355,12 @@ def run_field(cfg, store, args):
             job.client.disconnect()
         except Exception:
             pass
+    refresh = dict(job.list_refresh or {'gateways_to_ask': 0, 'gateways_asked': 0, 'gateways_answered': 0})
+    refresh['meters_missing_model_before'] = missing_before
+    refresh['meters_missing_model_after'] = missing_after
+    refresh['meters_gained_model'] = max(0, missing_before - missing_after)
+    no_model = store.one("SELECT count(*) FROM meter_checks WHERE run_id=? AND result='no_model'",
+                         (run_id,))[0]
     asked_gw = store.one('SELECT count(*) FROM gateway_checks WHERE run_id=?', (run_id,))[0]
     asked_m = store.one('SELECT count(*) FROM meter_checks WHERE run_id=?', (run_id,))[0]
     answered_gw = store.one("SELECT count(*) FROM gateway_checks WHERE run_id=? AND result='answered'",
@@ -1281,6 +1380,8 @@ def run_field(cfg, store, args):
            'asked_gateways': asked_gw, 'asked_meters': asked_m,
            'answered_gateways': answered_gw, 'answered_meters': answered_m,
            'meter_failures': m_fail, 'gateway_failures': g_fail,
+           'no_model_label': NO_MODEL_LABEL, 'meters_no_model': no_model,
+           'meter_list_refresh': refresh,
            'still_problem': max(0, asked_m - answered_m),
            'window_start_ms': targets.get('window_start_ms'), 'deadline_ms': job.deadline_ms,
            'stopped': job.abort_reason or 'finished the list',
