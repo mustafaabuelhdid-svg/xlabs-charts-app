@@ -697,3 +697,12 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 .dashbtn{font:inherit;color:inherit;text-align:start;cursor:pointer;transition:box-shadow .18s var(--ease),transform .18s var(--ease)}
 .dashbtn:hover{box-shadow:0 6px 22px rgba(10,44,92,.10)}
 .dashbtn:focus-visible{outline:2px solid var(--c-focus);outline-offset:2px}
+
+/* the owner's card style for the legacy meter block: rounded cards on a blue gradient, the number large and centred, the label under it lighter */
+.dashkpis .dashkpi.card-blue{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;border:0;border-radius:18px;
+  background:linear-gradient(135deg,#2f7fe0 0%,#1b57b4 55%,#17418c 100%);box-shadow:0 10px 24px rgba(16,60,130,.18);padding:20px 14px;color:#fff}
+.dashkpi.card-blue .v{order:1;color:#fff;font-size:2.05rem;font-weight:800;letter-spacing:.5px}
+.dashkpi.card-blue .k{order:2;margin-top:6px;color:rgba(255,255,255,.82);font-weight:500;font-size:var(--fs-tiny)}
+.dashkpi.card-blue .n{order:3;color:rgba(255,255,255,.7)}
+.dashkpi.card-blue.warm .v{color:#ffb489}
+@media (max-width:640px){.dashkpis .dashkpi.card-blue{padding:14px 10px}.dashkpi.card-blue .v{font-size:1.5rem}}

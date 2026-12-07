@@ -979,6 +979,7 @@ async function viewLegacyDash() {
   const at = S && S.at ? (() => { const [dd, tt] = String(S.at).split('T'); const [y, m, da] = dd.split('-'); return `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`; })() : '';
   const svMeta = S ? L('مسح ', 'survey ') + at : L('مفيش مسح لسه', 'no survey yet');
   const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
+  const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   const pieBox = (rows) => {
     if (!rows || !rows.every((r) => r.value != null)) return h('div', { class: 'dashpie' },
       h('div', { class: 'dashpie-empty' }, h('div', { class: 'ring' }), h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny);text-align:center' }, L('النسبة هتترسم أول ما الأرقام توصل', 'The share draws as soon as the numbers arrive'))));
@@ -1020,10 +1021,10 @@ async function viewLegacyDash() {
     h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
       err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis four' },
-        tile(L('عدد العدادات', 'Total meters'), S ? num(S.meters) : unknown(), S ? L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey') : ''),
-        tile(L('أونلاين', 'Online'), S ? num(S.meters_online) : unknown(), S ? L('عداد ردّ على المسح', 'meter answered the survey') : ''),
-        tile(L('أوفلاين', 'Offline'), (d.meters && d.meters.offline_modems != null) ? fmt(d.meters.offline_modems) : unknown(), L('عدادات على المودمات الأوفلاين', 'meters sitting on the offline modems')),
-        tile(L('فيها مشكلة', 'With an issue'), S ? num(S.meters_problem) : unknown(), S ? L('عداد ماردّش على مودم شغال', 'meter failed its read on a working modem') : '')),
+        mtile(L('عدد العدادات', 'Total meters'), S ? num(S.meters) : unknown(), S ? L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey') : ''),
+        mtile(L('أونلاين', 'Online meters'), S ? num(S.meters_online) : unknown(), S ? L('عداد ردّ على المسح', 'meter answered the survey') : ''),
+        mtile(L('أوفلاين', 'Offline meters'), (d.meters && d.meters.offline_modems != null) ? fmt(d.meters.offline_modems) : unknown(), L('على المودمات الأوفلاين', 'on the offline modems')),
+        mtile(L('فيها مشكلة', 'Meters with issues'), S ? num(S.meters_problem) : unknown(), S ? L('ماردّش على مودم شغال', 'failed on a working modem') : '', 'warm')),
       pieBox(S ? [{ label: L('أونلاين', 'Online'), value: S.meters_online },
         { label: L('أوفلاين', 'Offline'), value: (d.meters && d.meters.offline_modems) || 0 },
         { label: L('فيها مشكلة', 'With an issue'), value: S.meters_problem }] : null),
