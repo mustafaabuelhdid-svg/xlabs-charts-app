@@ -947,9 +947,9 @@ const lfModemsCard = (d, L) => {
 const lfMetersCard = (d, open, onPage, L) => {
   const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
   const probs = (d && d.meter_problems) || [];
-  const probShown = probs.slice(0, 25);
-  // the header counts what the block counts (a meter answers, or it is a problem); the rows follow as the lists land
-  const probTotal = S && S.meters != null && S.meters_online != null ? Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0)) : probs.length;
+  const probShown = probs;
+  // the header counts every meter that did not answer, straight from the list the table shows
+  const probTotal = d && d.meter_problem_total != null ? d.meter_problem_total : probs.length;
   const probTable = h('div', { style: 'margin-top:var(--s-4)' },
     h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probTotal)),
     probs.length ? h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },

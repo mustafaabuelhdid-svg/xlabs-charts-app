@@ -1396,6 +1396,24 @@ async function handleCore(req, res) {
         const list = [...modems.values()].map((x) => ({ modem: x.modem, meters: x.meters, buildings: x.buildings.size })).sort((a, b) => b.meters - a.meters);
         const mr = legacyMeterRows(plan);
         const meterProblems = mr.badRows;
+        // every meter that did not answer, in one table: the survey's own faults, the meters on gateways that answer
+        // no meter, and the meters whose modem is offline (matched from the sheet by the survey)
+        const finP = legacyReadSurvey('night-survey-final-readout.json');
+        const seenP = new Set(meterProblems.map((x) => String(x.gwid) + '|' + String(x.serial)));
+        const bmapP = plan.days.length ? legacyModemBuildings(plan) : new Map();
+        const addProblems = (arr, prob, result) => {
+          for (const x of (Array.isArray(arr) ? arr : [])) {
+            const k = String(x.gwid || '') + '|' + String(x.serial || '');
+            if (!x || !x.serial || seenP.has(k)) continue;
+            seenP.add(k);
+            const bs = [...(bmapP.get(String(x.gwid || '')) || [])];
+            meterProblems.push({ gwid: String(x.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1),
+              serial: String(x.serial || ''), model: String(x.model || ''), problem: prob, result: String(x.result || result || ''),
+              detail: String(x.err || ''), rqid: x.rqid == null ? null : x.rqid, kind: 'gateway', at: '' });
+          }
+        };
+        addProblems(finP && finP.meters_offline_gateway_side_list, 'gateway_no_reply', 'timeout');
+        addProblems(finP && finP.meters_offline_modem_list, 'modem_offline', 'offline');
         let survey = null;
         try { survey = JSON.parse(fs.readFileSync(path.join(LEGACY_DIR, 'night-survey.json'), 'utf8')); } catch {}
         const num = (v) => (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) ? null : Number(v);
@@ -1430,7 +1448,7 @@ async function handleCore(req, res) {
             surveyed: sv ? sv.total : null },
           meters: { total: rows, offline_modems: metersOfflineModems, known: sv ? sv.meters : null, in_error: sv ? sv.meters_in_error : null,
             online: sv ? sv.meters_online : null, offline: sv ? sv.meters_offline : null, problem: sv ? sv.meters_problem : null },
-          meter_problems: meterProblems.slice(0, 1000),
+          meter_problems: meterProblems.slice(0, 2000), meter_problem_total: meterProblems.length,
           by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
           modems_list: list.slice(0, 500),
         });
