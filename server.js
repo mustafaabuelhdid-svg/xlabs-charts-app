@@ -2236,6 +2236,17 @@ async function handleCore(req, res) {
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
       }
+      if (p === '/api/night/fleet' && method === 'GET') {
+        // the id list the runs work from, read back as it stands on disk
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        let ids = [];
+        try { ids = fs.readFileSync(fp, 'utf8').split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#')); } catch {}
+        const num = (g) => Number((String(g).split('_')[0].replace(/[^0-9]/g, '') || '0')) || 0;
+        const above = ids.filter((g) => num(g) > 1450);
+        let mtime = null; try { mtime = fs.statSync(fp).mtime.toISOString(); } catch {}
+        return json(res, 200, { count: ids.length, above_1450: above.length, first: ids.slice(0, 2), last: ids.slice(-3), mtime });
+      }
       if (p === '/api/night/scan' && method === 'GET') {
         // how far the id scan got and how many ids answered so far
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });

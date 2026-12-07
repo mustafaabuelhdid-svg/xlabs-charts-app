@@ -562,6 +562,7 @@ DEFAULTS = {
     'fleet_source_url': '',
     'fleet_sheet_dir': '',
     'fleet_sheet_name': 'legacy-modems.xlsx',
+    'fleet_new_modems_name': 'new-modems.csv',
     'fleet_sheet_lookback_days': 30,
     'fleet_source_csv': 'daily-report-fleet.csv',
     'fleet_source_file': 'fleet-sheet-latest.csv',
@@ -773,8 +774,20 @@ def refresh_fleet_list(cfg, timeout=30, today=None):
     if len(names) < floor:
         return None, 'fallback', ('sheet %s gave only %d gateway names, under the %d a real '
                                   'Daily Report has' % (src, len(names), floor))
-    n = build_fleet_ids_from_names(names, out_path, range_max, source_label=src)
-    return n, 'built', '%s: %d gateway names, %d ids' % (how, len(names), n)
+    # a modem that was added today is in the day's new-modems file, not in the Daily Report sheet yet:
+    # the fleet has to carry it from the day it appears, or it is never checked at all
+    new_path, new_names = '', []
+    try:
+        new_path = os.path.join(os.path.dirname(src) or '.', cfg.get('fleet_new_modems_name') or 'new-modems.csv')
+        if os.path.isfile(new_path):
+            new_names = sheet_gateway_names(new_path)
+    except Exception:
+        new_names = []
+    merged = list(dict.fromkeys(list(names) + list(new_names)))
+    label = src + (' + ' + os.path.basename(new_path) if new_names else '')
+    n = build_fleet_ids_from_names(merged, out_path, range_max, source_label=label)
+    return n, 'built', '%s: %d gateway names (%d of them from %s), %d ids' % (
+        how, len(merged), len(new_names), os.path.basename(new_path) or 'new modems', n)
 
 
 def read_fleet(path):
