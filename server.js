@@ -1833,6 +1833,8 @@ async function handleCore(req, res) {
         const fl = fleetState();
         if (fl) {
           const probs = db.prepare("SELECT gwid, serial, model, err FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(fl.id);
+          // never-read is its own state everywhere: counted from the records, never folded into "has a problem"
+          const neverN = db.prepare("SELECT count(*) c FROM fleet_meters WHERE run_id=? AND state='never_read'").get(fl.id).c;
           out.fleet = { id: fl.id, at: fl.at, source: fl.source, modems_total: fl.modems_total, modems_online: fl.modems_online,
             modems_offline: fl.modems_offline, meters_total: fl.meters_total, meters_online: fl.meters_online,
             meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read, buckets: fl.buckets };
@@ -1852,7 +1854,6 @@ async function handleCore(req, res) {
           const nm = db.prepare("SELECT count(*) c FROM fleet_modems WHERE run_id=? AND status='online' AND meters=0").get(fl.id).c;
           const reviewN = db.prepare("SELECT count(DISTINCT gwid) c FROM fleet_meters WHERE run_id=? AND state='problem'").get(fl.id).c;
           // never-read is its own state everywhere: counted from the records, never folded into "has a problem"
-          const neverN = db.prepare("SELECT count(*) c FROM fleet_meters WHERE run_id=? AND state='never_read'").get(fl.id).c;
           out.modems.problems = reviewN; out.modems.review = reviewN;
           out.survey = Object.assign({}, out.survey || {}, { at: fl.at, total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
             meters: fl.meters_total, meters_online: fl.meters_online, meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read,
