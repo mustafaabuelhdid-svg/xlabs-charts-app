@@ -1225,13 +1225,37 @@ const nightMapPairs = () => {
   } catch {}
   return out;
 };
-const nightMeterScope = (fl) => {
+// the (modem, meter) pairs the day's own sheet holds: the only meters the dashboard may count
+const SHEET_PAIRS = new Map();
+const legacySheetPairs = (plan) => {
+  const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
+  if (SHEET_PAIRS.has(ck)) return SHEET_PAIRS.get(ck);
+  const set = new Set();
+  try {
+    const head = legacySheetHead(plan.days, plan.key);
+    const low = head.cols.map((x) => String(x).toLowerCase().trim());
+    const iG = low.indexOf('gateway name (modem)'); const iS = low.indexOf('meter id');
+    if (iG >= 0 && iS >= 0) for (const r of legacySheetRows(plan.days, plan.key, plan.from, plan.to)) {
+      const g = String(r[iG] == null ? '' : r[iG]).trim(); const se = String(r[iS] == null ? '' : r[iS]).trim();
+      if (g && se) set.add(g + '|' + se);
+    }
+  } catch {}
+  if (SHEET_PAIRS.size > 4) SHEET_PAIRS.clear();
+  SHEET_PAIRS.set(ck, set);
+  return set;
+};
+const nightMeterScope = (fl, sheet) => {
   const keys = new Set();
   for (const r of db.prepare('SELECT gwid, serial FROM fleet_meters WHERE run_id=?').all(fl.id)) keys.add(r.gwid + '|' + r.serial);
   const survey = keys.size;
-  let added = 0;
-  for (const k of nightMapPairs()) if (!keys.has(k)) { keys.add(k); added++; }
-  return { total: keys.size, survey, added };
+  let added = 0; let dropped = 0;
+  for (const k of nightMapPairs()) {
+    if (keys.has(k)) continue;
+    // a meter the day's sheet does not hold is not a meter we count, however the map got it
+    if (sheet && !sheet.has(k)) { dropped++; continue; }
+    keys.add(k); added++;
+  }
+  return { total: keys.size, survey, added, dropped };
 };
 // a finished daily run whose readout belongs to today (Cairo): only then does the night job drive the screen
 const nightDoneToday = () => {
@@ -1854,8 +1878,9 @@ async function handleCore(req, res) {
           let addedM = 0;
           if (nrdM) {
             const have = new Set(rowsF.map((x) => String(x.gwid) + '|' + String(x.serial)));
+            const sheetP = legacySheetPairs(plan);
             for (const k of nightMapPairs()) {
-              if (have.has(k)) continue; have.add(k);
+              if (have.has(k) || !sheetP.has(k)) continue; have.add(k);
               const [g, se] = k.split('|');
               const sheet = bldByS.get(String(se)) || {};
               const nmB = bfb.meters.get(String(se)) || '';
@@ -1987,7 +2012,7 @@ async function handleCore(req, res) {
           // stays the survey's, so the cards keep adding up and the fault list below them still matches its count.
           const nrd = nightDoneToday();
           if (nrd) {
-            const sc = nightMeterScope(fl);
+            const sc = nightMeterScope(fl, legacySheetPairs(plan));
             const probN = Number(fl.meters_problem) || 0;
             const neverScoped = Math.max(0, sc.total - (Number(fl.meters_online) || 0) - probN);
             out.fleet.meters_total = sc.total; out.fleet.meters_never_read = neverScoped;
