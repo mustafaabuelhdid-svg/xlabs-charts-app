@@ -1409,6 +1409,8 @@ async function handleCore(req, res) {
         return json(res, 200, {
           available: true, all: !!scope.all, days: plan.days.length, survey: sv,
           modems: { total: modems.size, buildings: buildings.size, meters: rows,
+            meters_online: sv && sv.meters != null ? Math.max(0, Number(sv.meters) - metersOfflineModems) : null,
+            meters_offline: metersOfflineModems, meters_noml: null,
             online: sv ? sv.online : null, offline: sv ? sv.offline : null,
             problems: (mr.totals && mr.totals.gw_problem != null) ? mr.totals.gw_problem : (sv ? sv.gw_with_errors : null),
             unknown_meters: (() => { const g2 = legacyReadSurvey('night-survey-gateways.json'); return g2 && Array.isArray(g2.gateways) ? g2.gateways.filter((x) => String(x.status || '') === 'online' && !x.meters_known).length : null; })(),

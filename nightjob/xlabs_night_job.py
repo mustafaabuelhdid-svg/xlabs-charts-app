@@ -426,10 +426,14 @@ class Job:
         self.connected.set()
 
     def _on_disconnect(self, c, u, *args):
-        # paho 2.x calls (client, userdata, flags, reason_code, properties); 1.x calls (client, userdata, rc)
+        # paho 1.x passes rc; paho 2.x passes (disconnect_flags, reason_code, properties)
         self.connected.clear()
-        rc = args[-2] if len(args) >= 2 else (args[0] if args else 0)
-        if getattr(rc, 'value', rc) != 0:
+        code = None
+        for a in args:
+            if hasattr(a, 'value') or isinstance(a, int):
+                code = getattr(a, 'value', a)
+                break
+        if code not in (0, None):
             self.disconnects += 1
 
     def _on_message(self, c, u, msg):
@@ -702,7 +706,8 @@ def readout(store, cfg):
     online_by_gw = {}
     for gwid, serial in online:
         online_by_gw[gwid] = online_by_gw.get(gwid, 0) + 1
-    offline = [(g, str(s), m) for g, s, m, r in meters if r != 'answered']
+    never_read = [(g, str(s)) for g, s, m, r in meters if r is None]
+    offline = [(g, str(s), m) for g, s, m, r in meters if r is not None and r != 'answered']
     meter_side = [x for x in offline if online_by_gw.get(x[0], 0) > 0]
     gateway_side = [x for x in offline if online_by_gw.get(x[0], 0) == 0]
     no_list = [g for g, st in gateway_rows(store, ('online',))
@@ -716,6 +721,7 @@ def readout(store, cfg):
         'online_gateways_without_meter_list': len(no_list),
         'meters_total': len(meters),
         'meters_online': len(online),
+        'meters_never_read': len(never_read),
         'meters_offline': len(offline),
         'meters_offline_meter_side': len(meter_side),
         'meters_offline_meter_side_gateways': len({x[0] for x in meter_side}),
@@ -733,7 +739,8 @@ def print_readout(rep, path=None):
         '1. Modems online: %d of %d  (%d offline, %d not yet checked)'
         % (rep['modems_online'], rep['modems_total'], rep['modems_offline'], rep['modems_unknown']),
         '2. Meters online: %d of %d' % (rep['meters_online'], rep['meters_total']),
-        '3. Meters offline: %d' % rep['meters_offline'],
+        '3. Meters offline: %d  (%d more have never been read yet, so they are unknown, not offline)'
+        % (rep['meters_offline'], rep['meters_never_read']),
         '4. Meters offline that have a problem: %d' % rep['meters_offline_meter_side'],
         '   %d of the offline meters sit on %d gateways that do answer their other meters, so the fault is the meter.'
         % (rep['meters_offline_meter_side'], rep['meters_offline_meter_side_gateways']),
