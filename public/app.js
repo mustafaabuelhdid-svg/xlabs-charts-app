@@ -927,8 +927,8 @@ const lfProb = (p, L, r) => {
   return 'Meter timeout';
 };
 // a building cell: the sheet's name, the number, then the unit that rides with it
-const lfBld = (r, L) => {
-  const b = String((r && r.building) || '').trim(); const u = String((r && r.unit) || '').trim();
+const lfBld = (r, L, withUnit) => {
+  const b = String((r && r.building) || '').trim(); const u = withUnit === false ? '' : String((r && r.unit) || '').trim();
   const bnode = b ? h('span', {}, b, r.more_buildings ? h('span', { class: 'muted' }, ' +' + r.more_buildings) : null)
     : h('span', { class: 'muted' }, L('غير مذكور', 'not listed'));
   return h('span', {}, bnode, u ? h('span', { class: 'lunit', dir: 'ltr' }, ' · ' + u) : null);
@@ -1046,7 +1046,7 @@ async function viewLegacyModems() {
   const text = (r) => [r.gwid, r.building, r.note, r.serials].join(' ').toLowerCase();
   const list = rows.filter((r) => hit(r) && (!q || text(r).includes(q)));
   const take = state.lmTake || 50; const shown = list.slice(0, take);
-  const bld = (r) => lfBld(r, L);
+  const bld = (r) => lfBld(r, L, false);
   const tbl = h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
     h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('الحالة', 'Status')), h('th', {}, L('عدد العدادات', 'Meters')), h('th', {}, L('المراجعة', 'Review')))),
     h('tbody', {}, shown.map((r) => h('tr', {},
@@ -1079,7 +1079,7 @@ async function viewLegacyModems() {
           [L('عدد العدادات', 'Meters'), target.meters == null ? L('لسه مش معروف', 'not known yet') : fmt(target.meters)],
           [L('عدادات فيها مشكلة', 'Meters with a problem'), fmt(target.problems || 0)],
           [L('المراجعة', 'Review'), target.review ? h('span', { class: 'lpill rev' }, L('يحتاج مراجعة', 'Needs review')) : h('span', { class: 'lpill ok' }, L('سليم', 'OK'))],
-          [L('العمارة', 'Building'), target.building || target.unit ? lfBld(target, L) : null],
+          [L('العمارة', 'Building'), target.building ? lfBld(target, L, false) : null],
           [L('ملاحظة', 'Note'), target.note || null],
           [L('وقت المسح', 'Survey time'), lfTime(target.at) || null]]),
         h('div', { style: 'margin-top:var(--s-3)' },

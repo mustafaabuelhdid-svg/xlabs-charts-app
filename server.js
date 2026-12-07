@@ -1705,13 +1705,6 @@ async function handleCore(req, res) {
           // needs review = the modem has at least one meter reporting a problem, the same rule the sheet path used
           const probBy = new Map(db.prepare("SELECT gwid, count(*) c FROM fleet_meters WHERE run_id=? AND state='problem' GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.c]));
           const serBy = new Map(db.prepare("SELECT gwid, group_concat(serial, ' ') s FROM fleet_meters WHERE run_id=? GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.s]));
-          // a modem's unit is the one unit all of its meters agree on; a modem whose meters disagree shows no unit
-          const uf = ufbMap(); const unitBy = new Map();
-          for (const m of db.prepare('SELECT gwid, serial FROM fleet_meters WHERE run_id=?').all(fl.id)) {
-            const u = uf.get(String(m.serial)) || ''; if (!u) continue;
-            const set = unitBy.get(m.gwid) || new Set(); set.add(u); unitBy.set(m.gwid, set);
-          }
-          const unitOf = (gwid) => { const set = unitBy.get(gwid); return set && set.size === 1 ? [...set][0] : ''; };
           const bstat = { total: 0, joined: 0, name_only: 0, number_only: 0, none: 0, from_fallback: 0 };
           rows = db.prepare('SELECT gwid, status, meters FROM fleet_modems WHERE run_id=? ORDER BY gwid').all(fl.id).map((r) => ({
             gwid: r.gwid, status: r.status || null, meters: r.meters,
@@ -1720,7 +1713,6 @@ async function handleCore(req, res) {
             building: bldJoin((bldBy.get(String(r.gwid)) || {}).building || '', bfbModems.get(String(r.gwid)) || ''),
             building_number: (bldBy.get(String(r.gwid)) || {}).building || '', building_name: bfbModems.get(String(r.gwid)) || '',
             more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
-            unit: unitOf(r.gwid),
             note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' })).map((r) => {
             if (!r.building_number && r.building_name) bstat.from_fallback++;
             bstat.total++; bstat[bldKind(r.building)]++; return r; });
