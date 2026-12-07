@@ -1392,24 +1392,25 @@ def scan_ids_for(cfg, args):
 def run_summary(cfg, store, args):
     """Read-only tally of one run: how many modems and meters ended in each result, with the reasons grouped.
     Nothing is published and nothing is written; this only reads what the run recorded."""
-    run_id = int(os.environ.get('SUMMARY_RUN') or 0)
+    run_id = (os.environ.get('SUMMARY_RUN') or '').strip()
     if not run_id:
         row = store.one('SELECT id FROM runs ORDER BY id DESC LIMIT 1')
-        run_id = row[0] if row else 0
+        run_id = str(row[0]) if row else ''
     rcols = [c[1] for c in store.all('PRAGMA table_info(runs)')]
-    rrow = store.all('SELECT * FROM runs WHERE id=?', (run_id,))
+    rrow = store.all('SELECT * FROM runs WHERE CAST(id AS TEXT)=?', (run_id,))
     run = dict(zip(rcols, rrow[0])) if rrow else None
-    g = store.all('SELECT result, count(*) FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC', (run_id,))
+    g = store.all('SELECT result, count(*) FROM gateway_checks WHERE CAST(run_id AS TEXT)=? GROUP BY result ORDER BY 2 DESC', (run_id,))
     gd = store.all("SELECT result, substr(coalesce(detail,''),1,70), count(*) FROM gateway_checks "
-                   'WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
-    m = store.all('SELECT result, count(*) FROM meter_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC', (run_id,))
+                   'WHERE CAST(run_id AS TEXT)=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
+    m = store.all('SELECT result, count(*) FROM meter_checks WHERE CAST(run_id AS TEXT)=? GROUP BY result ORDER BY 2 DESC', (run_id,))
     md = store.all("SELECT result, substr(coalesce(detail,''),1,70), count(*) FROM meter_checks "
-                   'WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
-    ms = store.all('SELECT count(*), count(DISTINCT gwid) FROM meter_checks WHERE run_id=?', (run_id,))
+                   'WHERE CAST(run_id AS TEXT)=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
+    ms = store.all('SELECT count(*), count(DISTINCT gwid) FROM meter_checks WHERE CAST(run_id AS TEXT)=?', (run_id,))
     print(json.dumps({'run': run, 'gateways_by_result': g, 'gateway_reasons': gd,
                       'meters_by_result': m, 'meter_reasons': md,
                       'meters_asked': ms[0][0] if ms else 0,
-                      'meter_gateways': ms[0][1] if ms else 0}, ensure_ascii=False))
+                      'meter_gateways': ms[0][1] if ms else 0,
+                      'recent_runs': store.all('SELECT id, typeof(id), mode, status FROM runs ORDER BY rowid DESC LIMIT 4')}, ensure_ascii=False))
     return 0
 
 
