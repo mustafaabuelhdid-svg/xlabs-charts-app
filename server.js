@@ -2202,6 +2202,15 @@ async function handleCore(req, res) {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         return json(res, 200, nightReset());
       }
+      if (p === '/api/night/stop' && method === 'POST') {
+        // stop the run that is live now: the job gets SIGTERM and its state is closed out
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (!nightState.running || !nightState.child) return json(res, 409, { error: 'not_running' });
+        const stoppedId = nightState.runId; const stoppedMode = nightState.mode;
+        try { nightState.child.kill('SIGTERM'); } catch {}
+        try { db.prepare("UPDATE night_runs SET status='stopped', finished_at=CURRENT_TIMESTAMP, note=? WHERE id=?").run('stopped by ' + (user.name || user.email || 'admin'), stoppedId); } catch {}
+        return json(res, 200, { ok: true, id: stoppedId, mode: stoppedMode, message: 'الرن اتوقف' });
+      }
       if (p === '/api/night/run' && method === 'POST') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 20_000);
