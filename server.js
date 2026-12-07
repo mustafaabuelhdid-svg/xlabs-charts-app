@@ -2393,7 +2393,7 @@ async function handleCore(req, res) {
         const gw = String(b.gateway || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40);
         if (!gw) return json(res, 400, { error: 'gateway required' });
         return json(res, 200, await new Promise((resolve) => {
-          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'probe', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { PROBE_SERIAL: String(b.serial || '').replace(/[^0-9]/g, '').slice(0, 12) }) });
+          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'probe', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { PROBE_SERIAL: String(b.serial || '').replace(/[^0-9]/g, '').slice(0, 12), PROBE_MT: String(b.mt || '').replace(/[^A-Za-z0-9\-]/g, '').slice(0, 24) }) });
           let out = '';
           const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 100_000);
           child.stdout.on('data', (x) => { out += x.toString(); });
