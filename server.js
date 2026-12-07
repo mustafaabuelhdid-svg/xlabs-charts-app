@@ -249,6 +249,54 @@ const nightCheck = (gwid) => new Promise((resolve) => {
   child.stderr.on('data', (b) => { out += b.toString(); });
   child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, gateway: gw, tail: out.split('\n').filter(Boolean).slice(-30).join('\n') }); });
 });
+// Rebuild the night job's fleet list and seed from the survey files the app already holds, so a cleared state
+// rebuilds on the real current fleet instead of an old export.
+const nightRebuildSeed = () => {
+  fs.mkdirSync(NIGHT_DIR, { recursive: true });
+  const gws = legacyReadSurvey('night-survey-gateways.json') || {};
+  const fin = legacyReadSurvey('night-survey-final-readout.json') || {};
+  const gwids = []; const seenGw = new Set();
+  const pushGw = (gwid, status) => { const g = String(gwid || '').trim(); if (!g || seenGw.has(g)) return; seenGw.add(g); gwids.push({ gwid: g, status: String(status || 'unknown') }); };
+  for (const g of (Array.isArray(gws.gateways) ? gws.gateways : [])) pushGw(g.gwid, g.status);
+  for (const g of (Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list : [])) pushGw(g, 'offline');
+  const meters = new Map();
+  const addM = (gwid, serial, model, result, detail, state, reason) => {
+    const g = String(gwid || '').trim(); const s = String(serial == null ? '' : serial).trim();
+    if (!g || !s) return;
+    const cur = meters.get(s);
+    meters.set(s, { gwid: g, serial: s, model: model || (cur && cur.model) || null, last_result: result,
+      last_detail: detail || '', state: state || null, state_reason: reason || null });
+  };
+  try {
+    const csv = fs.readFileSync(path.join(NIGHT_SRC, 'meter_map.csv'), 'utf8').split('\n');
+    for (const line of csv.slice(1)) { const c = line.split(','); if (c.length >= 2 && c[0] && !c[0].startsWith('#')) addM(c[0], c[1], c[2], 'answered', ''); }
+  } catch {}
+  for (const m of (Array.isArray(fin.meter_fault_list) ? fin.meter_fault_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', m.err || '', 'Meter timeout', null);
+  for (const m of (Array.isArray(fin.meters_offline_gateway_side_list) ? fin.meters_offline_gateway_side_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', m.err || '', 'No reason', null);
+  for (const m of (Array.isArray(fin.meters_offline_modem_list) ? fin.meters_offline_modem_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', '', 'No reason', 'modem is offline');
+  const seed = { generated_from: 'rebuilt from the meter map plus the survey fault lists at ' + new Date().toISOString(), gateways: gwids, meters: [...meters.values()] };
+  const put = (file, text) => { const d = path.join(NIGHT_DIR, file); fs.writeFileSync(d + '.part', text); fs.renameSync(d + '.part', d); };
+  put('gateways.txt', gwids.map((g) => g.gwid).join('\n') + '\n');
+  put('xlabs_night_job_seed.json', JSON.stringify(seed));
+  return { gateways: gwids.length, gateways_online: gwids.filter((g) => g.status === 'online').length,
+    gateways_offline: gwids.filter((g) => g.status === 'offline').length, meters: seed.meters.length,
+    meters_answered: seed.meters.filter((m) => m.last_result === 'answered').length,
+    meters_problem: seed.meters.filter((m) => m.last_result !== 'answered').length };
+};
+// Clear the stale state and let the job rebuild it from the rebuilt seed plus the meter map. Admin only.
+const nightReset = () => {
+  if (nightState.running) return { error: 'busy' };
+  nightReady();
+  const info = nightRebuildSeed();
+  for (const f of ['xlabs_night_job_state.db', 'xlabs_night_job_state.db-wal', 'xlabs_night_job_state.db-shm']) {
+    try { fs.unlinkSync(path.join(NIGHT_DIR, f)); } catch {}
+  }
+  const run = (args) => { const r = require('child_process').spawnSync('python3', args, { cwd: NIGHT_DIR, encoding: 'utf8', timeout: 120_000 });
+    return { code: r.status, out: String((r.stdout || '') + (r.stderr || '')).split('\n').filter(Boolean).slice(-40).join('\n') }; };
+  const plan = run(['xlabs_night_job.py', 'daily', '--plan']);
+  const ro = run(['xlabs_night_job.py', 'readout']);
+  return Object.assign({}, info, { plan: plan.out, readout: ro.out });
+};
 // the daily runs twice a day, Cairo time: 17:45 and 20:00, daily mode only. The full sweep is never scheduled;
 // it stays on the Run now button. Each finished run ingests its readout, so the dashboard numbers move with it.
 // The 20:00 run is meant to refresh the meter map from the updated sheet first: that step is on hold until the
@@ -1478,6 +1526,10 @@ async function handleCore(req, res) {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 5000);
         return json(res, 200, await nightCheck(b.gateway));
+      }
+      if (p === '/api/night/reset' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        return json(res, 200, nightReset());
       }
       if (p === '/api/night/run' && method === 'POST') {
         const b = await readBody(req, 20_000);

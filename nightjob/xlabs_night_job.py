@@ -445,9 +445,11 @@ def seed_state(store, cfg):
     store.many('INSERT OR REPLACE INTO gateways (gwid, status, checked_ms, note) VALUES (?,?,?,?)',
                [(g['gwid'], g.get('status', 'unknown'), ts, 'from seed') for g in data.get('gateways', [])])
     store.many('INSERT OR REPLACE INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms, '
-               'last_result, last_result_ms, last_detail) VALUES (?,?,?,?,?,?,?,?)',
+               'last_result, last_result_ms, last_detail, state, state_reason) '
+               'VALUES (?,?,?,?,?,?,?,?,?,?)',
                [(m['gwid'], str(m['serial']), m.get('model'), ts, ts,
-                 m.get('last_result'), ts, m.get('last_detail')) for m in data.get('meters', [])])
+                 m.get('last_result'), ts, m.get('last_detail'), m.get('state'),
+                 m.get('state_reason')) for m in data.get('meters', [])])
     return len(data.get('gateways', [])), len(data.get('meters', []))
 
 
