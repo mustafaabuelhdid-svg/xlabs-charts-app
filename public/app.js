@@ -498,9 +498,12 @@ const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['daily', 'Dai
 const TAB_SECTION = { dash: 'dash', 'legacy-dash': 'dash', legacy: 'daily', 'legacy-modems': 'modems', 'legacy-meters': 'meters', pulls: 'pulls', users: 'users', db: 'db' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
+// projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
+const canProjects = () => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return me.projects == null ? true : Number(me.projects) !== 0; };
 
 function shell(content) {
-  const tabs = [['dash', 'لوحة التحكم'], ['meters', 'عدادات المشاكل'], ['visits', 'زيارات الفنيين'], ['history', 'السجل']];
+  // the water project tabs only exist for an account that has projects at all (one toggle per user, all or none)
+  const tabs = canProjects() ? [['dash', 'لوحة التحكم'], ['meters', 'عدادات المشاكل'], ['visits', 'زيارات الفنيين'], ['history', 'السجل']] : [];
   if (canSection('users')) tabs.push(['users', 'المستخدمين']);
   if (canSection('pulls')) tabs.push(['pulls', 'سجل السحب']);
   if (canSection('db')) tabs.push(['db', 'قاعدة البيانات']);
@@ -521,8 +524,14 @@ async function render() {
   const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
   const blocked = (() => { const sec = TAB_SECTION[state.tab]; if (!sec) return false; if (canSection(sec)) return false; const first = SECTIONS.find(([k]) => canSection(k)); state.tab = first ? ({ dash: 'dash', daily: 'legacy', modems: 'legacy-modems', meters: 'legacy-meters', pulls: 'pulls', users: 'users', db: 'db' }[first[0]] || 'dash') : 'dash'; return true; })();
   if (blocked) { state.tabAnim = false; }
+  // no projects for this account: no project page, no project numbers, no project picker (the sections stay as they are)
+  const noProj = !canProjects();
+  const PROJ_TABS = ['dash', 'meters', 'visits', 'history'];
+  if (noProj) { state.project = ''; if (PROJ_TABS.includes(state.tab) && !canSection('dash')) { const f = SECTIONS.find(([k]) => canSection(k)); state.tab = f ? ({ dash: 'dash', daily: 'legacy', modems: 'legacy-modems', meters: 'legacy-meters', pulls: 'pulls', users: 'users', db: 'db' }[f[0]] || 'dash') : 'dash'; } }
+  const noProjView = async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'المشاريع')), h('div', { class: 'cardbody' }, h('p', {}, 'حسابك مش متاح له أي مشروع، فمفيش أرقام ولا صفحات مشاريع. كلّم الأدمن لو محتاج تشوفها.')))];
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
+    : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
     : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacyDash, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
@@ -779,13 +788,18 @@ async function viewUsers() {
     h('td', { class: 'mean hide-sm' }, /@users\.local$/.test(u.email) ? '—' : u.email),
     h('td', { class: 'lg' }, h('select', { 'aria-label': 'اللغة', onchange: async (e) => { try { await api('/api/users/' + u.id, { method: 'PUT', body: { lang: e.target.value } }); toast('اتحفظت اللغة'); } catch (x) { alert(x.message); } } }, h('option', { value: 'ar', selected: u.lang !== 'en' }, 'عربي'), h('option', { value: 'en', selected: u.lang === 'en' }, 'English'))),
     h('td', { class: 'lg' }, u.role === 'admin'
-      ? h('span', { class: 'badge soft' }, 'كل الأقسام')
-      : h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px 10px;justify-content:center;max-width:340px' },
-          SECTIONS.map(([k, en, ar]) => h('label', { style: 'display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-tiny);white-space:nowrap' },
-            h('input', { type: 'checkbox', 'aria-label': ar, checked: permsOf(u).includes(k), onchange: async (e) => {
-              const cur = new Set(permsOf(u)); if (e.target.checked) cur.add(k); else cur.delete(k);
-              try { await api('/api/users/' + u.id, { method: 'PUT', body: { perms: [...cur] } }); toast('اتحفظ'); } catch (x) { e.target.checked = !e.target.checked; alert(x.message); }
-            } }), ar)))),
+      ? h('span', { class: 'badge soft' }, 'كل الأقسام + كل المشاريع')
+      : h('div', { style: 'display:flex;flex-direction:column;gap:7px;align-items:center' },
+          h('label', { style: 'display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-tiny);white-space:nowrap;font-weight:700' },
+            h('input', { type: 'checkbox', 'aria-label': 'المشاريع', checked: Number(u.projects) !== 0, onchange: async (e) => {
+              try { await api('/api/users/' + u.id, { method: 'PUT', body: { projects: e.target.checked ? 1 : 0 } }); toast('اتحفظ'); } catch (x) { e.target.checked = !e.target.checked; alert(x.message); }
+            } }), 'المشاريع'),
+          h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px 10px;justify-content:center;max-width:340px' },
+            SECTIONS.map(([k, en, ar]) => h('label', { style: 'display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-tiny);white-space:nowrap' },
+              h('input', { type: 'checkbox', 'aria-label': ar, checked: permsOf(u).includes(k), onchange: async (e) => {
+                const cur = new Set(permsOf(u)); if (e.target.checked) cur.add(k); else cur.delete(k);
+                try { await api('/api/users/' + u.id, { method: 'PUT', body: { perms: [...cur] } }); toast('اتحفظ'); } catch (x) { e.target.checked = !e.target.checked; alert(x.message); }
+              } }), ar))))),
     h('td', { class: 'rl' }, h('span', { class: 'badge ' + (u.role === 'admin' ? 'warn' : 'soft') }, u.role === 'admin' ? 'أدمن' : 'مشاهد')),
     h('td', { class: 'act' }, h('div', { class: 'toolbar', style: 'margin:0;justify-content:center' },
       h('button', { class: 'btn sm', onclick: async () => { const n = prompt('الاسم الجديد', u.name || ''); if (n && n.trim() && n.trim() !== u.name) { try { await api('/api/users/' + u.id, { method: 'PUT', body: { name: n } }); render(); toast('اتحفظ'); } catch (e) { alert(e.message); } } } }, 'تغيير الاسم'),
@@ -879,8 +893,7 @@ function projNav() {
       canSection('meters') ? legItem('legacy-meters', 'Meters') : null,
       canSection('daily') ? legItem('legacy', 'Daily Report') : null].filter(Boolean));
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
-    head, list,
-    h('div', { class: 'psep' }),
+    ...(canProjects() ? [head, list, h('div', { class: 'psep' })] : []),
     legHead, legList);
 }
 /* ---------- legacy modem ---------- */

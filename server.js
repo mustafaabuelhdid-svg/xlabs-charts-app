@@ -741,11 +741,19 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='elec_reasons_v2'").get()) {
 }
 addCol("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'");
 addCol("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''");
+addCol('ALTER TABLE users ADD COLUMN projects INTEGER NOT NULL DEFAULT 1');
 const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
 // per-section visibility: Dashboard, Daily Report, Modems, Meters, Pull log, Users, Database. Admin always has all.
 const SECTIONS = ['dash', 'daily', 'modems', 'meters', 'pulls', 'users', 'db'];
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const hasSection = (u, k) => !!u && (u.role === 'admin' || permsOf(u).includes(k));
+// per-user project visibility: ONE toggle for projects as a whole. 1 = every project, 0 = no project at all.
+// Sections stay separate from this. Admin always sees every project.
+const hasProjects = (u) => !!u && (u.role === 'admin' || (u.projects == null ? 1 : Number(u.projects)) !== 0);
+// the water-side data endpoints (project = water) plus the proj-* ones: a user with no projects is refused on all of them,
+// so a project is not reachable by URL, not just hidden from the menu
+const PROJ_PATHS = ['/api/projects', '/api/dashboard', '/api/meters', '/api/history', '/api/visits', '/api/pending', '/api/status-counter', '/api/problem-rows', '/api/problem-sheet', '/api/report.csv', '/api/report.xlsx', '/api/export', '/api/edits', '/api/reasons', '/api/meter-lookup', '/api/meter-card', '/api/building-lookup', '/api/meter-history', '/api/shipment-status', '/api/meter-set', '/api/meter-apply', '/api/visit-set', '/api/visit-undo'];
+const isProjPath = (p) => p.startsWith('/api/proj-') || PROJ_PATHS.some((x) => p === x || p.startsWith(x + '/'));
 // the endpoints behind each section: a section a user does not have returns 403 for him
 const SECTION_ROUTES = [
   ['/api/legacy/dash', 'dash'], ['/api/legacy/modems', 'modems'], ['/api/legacy/meters', 'meters'],
@@ -1024,7 +1032,7 @@ function clientIp(req) { const x = String(req.headers['x-forwarded-for'] || '').
 function rateLimited(ip) { const now = Date.now(); if (attempts.size > 5000) for (const [k, v] of attempts) if (!v.some((t) => now - t < 15 * 60_000)) attempts.delete(k); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
-  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.perms,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
+  const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.perms,u.projects,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
   if (!row || row.expires < Date.now()) { if (row) db.prepare('DELETE FROM sessions WHERE token=?').run(tok); return null; }
   return row;
 }
@@ -1682,6 +1690,7 @@ async function handleCore(req, res) {
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
       { const sec = sectionOfPath(p); if (sec && !hasSection(user, sec)) return json(res, 403, { error: 'section not open for this account' }); }
+      { if (!hasProjects(user) && (isProjPath(p) || url.searchParams.has('project'))) return json(res, 403, { error: 'projects not open for this account' }); }
       // ---- legacy modem page (session) ----
       if (p === '/api/legacy/meta' && method === 'GET') {
         const days = legacyDays(); const day = legacyDay(url.searchParams.get('date')) || days[0] || '';
@@ -1958,7 +1967,7 @@ async function handleCore(req, res) {
         const id = Number(db.prepare('INSERT INTO legacy_requests(by_user) VALUES(?)').run(user.email).lastInsertRowid);
         audit(user.email, 'legacy-rebuild', 'legacy', String(id), null, null); return json(res, 200, { ok: true, id });
       }
-      if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', perms: String(user.perms || '').split(',').filter(Boolean), email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
+      if (p === '/api/me') return json(res, 200, { user: { id: user.id, lang: user.lang === 'en' ? 'en' : 'ar', perms: String(user.perms || '').split(',').filter(Boolean), projects: hasProjects(user) ? 1 : 0, email: user.email, name: user.name, role: user.role, mustChange: !user.pw_set, photo: user.photo || '' } });
       if (p === '/api/me/photo' && method === 'POST') {
         const b = await readBody(req, 400_000); const d = String(b.data || '');
         if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(d) || d.length > 150_000) return json(res, 400, { error: 'الصورة لازم تكون JPG/PNG/WebP وأقل من 100 كيلو' });
@@ -2369,7 +2378,7 @@ async function handleCore(req, res) {
         const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('ingest_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
         return json(res, 200, { key });
       }
-      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo,lang,perms FROM users ORDER BY id').all() });
+      if (p === '/api/users' && method === 'GET') return json(res, 200, { users: db.prepare('SELECT id,email,name,role,created,photo,lang,perms,projects FROM users ORDER BY id').all() });
       if (p === '/api/users' && method === 'POST') {
         const b = await readBody(req); const nm = String(b.name || '').trim().slice(0, 80); const pw = normDigits(String(b.password || '')).trim();
         if (nm.length < 2 || pw.length < 8) return json(res, 400, { error: 'الاسم (حرفين على الأقل) وباسورد 8 حروف على الأقل' });
@@ -2380,8 +2389,9 @@ async function handleCore(req, res) {
         const all = db.prepare('SELECT email,name FROM users').all();
         if (all.some((x) => (x.name && normName(x.name) === normName(nm)) || x.email === nm.toLowerCase() || (email && x.email === email))) return json(res, 400, { error: 'الاسم ده مستخدم' });
         if (!email) email = 'u' + crypto.randomBytes(6).toString('hex') + '@users.local';
-        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set,lang) VALUES(?,?,?,?,1,\'en\')').run(email, nm, role, hashPass(pw)); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
-        audit(user.email, 'user-create', 'user', String(nm), null, { name: nm, role }); // never the password
+        const pv = b.projects === 0 || b.projects === false ? 0 : 1;
+        try { db.prepare('INSERT INTO users(email,name,role,pass,pw_set,lang,projects) VALUES(?,?,?,?,1,\'en\',?)').run(email, nm, role, hashPass(pw), pv); } catch { return json(res, 400, { error: 'الاسم ده مستخدم' }); }
+        audit(user.email, 'user-create', 'user', String(nm), null, { name: nm, role, projects: pv }); // never the password
         return json(res, 200, { ok: true });
       }
       const m = p.match(/^\/api\/users\/(\d+)$/);
@@ -2396,6 +2406,7 @@ async function handleCore(req, res) {
         }
         if (b.lang !== undefined) { if (!['ar', 'en'].includes(b.lang)) return json(res, 400, { error: 'لغة غلط' }); db.prepare('UPDATE users SET lang=? WHERE id=?').run(b.lang, id); }
         if (b.perms !== undefined) { const ok = SECTIONS; const v = (Array.isArray(b.perms) ? b.perms : []).filter((x) => ok.includes(x)); db.prepare('UPDATE users SET perms=? WHERE id=?').run(v.join(','), id); audit(user.email, 'user-perms', 'user', tlabel, { perms: tgt0.perms || '' }, { perms: v.join(',') }); }
+        if (b.projects !== undefined) { const pv = b.projects === 0 || b.projects === false || b.projects === '0' ? 0 : 1; db.prepare('UPDATE users SET projects=? WHERE id=?').run(pv, id); audit(user.email, 'user-projects', 'user', tlabel, { projects: tgt0.projects == null ? 1 : tgt0.projects }, { projects: pv }); }
         if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); audit(user.email, 'user-role', 'user', tlabel, { role: tgt0.role }, { role: b.role === 'admin' ? 'admin' : 'viewer' }); }
         return json(res, 200, { ok: true });
       }
