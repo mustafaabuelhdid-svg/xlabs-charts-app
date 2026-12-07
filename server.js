@@ -1181,6 +1181,63 @@ const fleetIngest = (j) => {
     return { ok: true, id, at, modems: gws.length, modems_online: online, modems_offline: offline, meters, buckets: b };
   } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
 };
+const METER_BLD = new Map();
+const legacyMeterBuildings = (plan) => {
+  const ck = plan.days.join(',') + '|' + plan.key + '|' + legacySheetStamp(plan.days, plan.key);
+  if (METER_BLD.has(ck)) return METER_BLD.get(ck);
+  let map = new Map();
+  try { const mr = legacyMeterRows(plan); map = new Map(mr.rows.map((r) => [String(r.serial), { building: r.building || '', more_buildings: r.more_buildings || 0 }])); } catch {}
+  if (METER_BLD.size > 4) METER_BLD.clear();
+  METER_BLD.set(ck, map); return map;
+};
+// ---- building fallback: building names kept only for records that have none. Never overrides a stored building.
+const BFB_JUNK = new Set(['', '0', '#n/a', '#ref!', '#value!', '#div/0!', '#name?', '-', 'n/a', 'na', 'null', 'none', 'nan']);
+const bfbClean = (v) => { const t = String(v == null ? '' : v).trim(); return BFB_JUNK.has(t.toLowerCase()) ? '' : t; };
+const bfbModem = (v) => { const t = String(v == null ? '' : v).trim(); if (!t) return ''; if (/^XL/i.test(t)) return t.toUpperCase(); return /^\d+$/.test(t) ? 'XL' + t.padStart(5, '0') + '_4GR4' : t; };
+const bfbReady = () => {
+  db.exec("CREATE TABLE IF NOT EXISTS building_fallback(serial TEXT PRIMARY KEY, building TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS building_fallback_modem(gwid TEXT PRIMARY KEY, building TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS building_runs(id INTEGER PRIMARY KEY, at TEXT, source TEXT, meters INTEGER, modems INTEGER, ambiguous_meters INTEGER, skipped_modems INTEGER, created TEXT DEFAULT CURRENT_TIMESTAMP)");
+};
+const bfbRun = () => { try { bfbReady(); return db.prepare('SELECT * FROM building_runs ORDER BY id DESC LIMIT 1').get() || null; } catch { return null; } };
+const bfbMaps = () => {
+  const empty = { meters: new Map(), modems: new Map() };
+  try {
+    bfbReady(); if (!bfbRun()) return empty;
+    return { meters: new Map(db.prepare('SELECT serial, building FROM building_fallback').all().map((x) => [String(x.serial), x.building])),
+      modems: new Map(db.prepare('SELECT gwid, building FROM building_fallback_modem').all().map((x) => [String(x.gwid), x.building])) };
+  } catch { return empty; }
+};
+// rows: [meter, modem, building] straight from the sheet; a meter with two different buildings is left alone
+const bfbIngest = (j) => {
+  bfbReady();
+  const rows = Array.isArray(j.rows) ? j.rows : [];
+  const mb = new Map(); const amb = new Set(); const gb = new Map();
+  for (const r of rows) {
+    const serial = String((r && r[0]) == null ? '' : r[0]).trim();
+    const gw = bfbModem(r && r[1]);
+    const b = bfbClean(r && r[2]);
+    if (!b) continue;
+    if (serial) { const had = mb.get(serial); if (had && had !== b) amb.add(serial); else mb.set(serial, b); }
+    if (gw) { const set = gb.get(gw) || new Set(); set.add(b); gb.set(gw, set); }
+  }
+  for (const k of amb) mb.delete(k);
+  const modems = []; let skipped = 0;
+  for (const [gw, set] of gb) { if (set.size === 1) modems.push([gw, [...set][0]]); else skipped++; }
+  db.exec('BEGIN');
+  try {
+    db.exec('DELETE FROM building_fallback'); db.exec('DELETE FROM building_fallback_modem'); db.exec('DELETE FROM building_runs');
+    const ins = db.prepare('INSERT OR REPLACE INTO building_fallback(serial, building) VALUES(?,?)');
+    for (const [k, v] of mb) ins.run(k, v);
+    const insm = db.prepare('INSERT OR REPLACE INTO building_fallback_modem(gwid, building) VALUES(?,?)');
+    for (const [k, v] of modems) insm.run(k, v);
+    const at = String(j.at || new Date().toISOString()).slice(0, 19);
+    const id = db.prepare('INSERT INTO building_runs(at, source, meters, modems, ambiguous_meters, skipped_modems) VALUES(?,?,?,?,?,?)')
+      .run(at, String(j.source || ''), mb.size, modems.length, amb.size, skipped).lastInsertRowid;
+    db.exec('COMMIT');
+    return { ok: true, id, at, rows: rows.length, meters: mb.size, modems: modems.length, ambiguous_meters: amb.size, skipped_modems: skipped };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+};
 const csvOf = (cols, rows) => '\ufeff' + [cols, ...rows.map((r) => cols.map((c) => r[c]))].map((r2) => r2.map(csvCell).join(',')).join('\r\n');
 function xlsxBuffer(sheets) {
   const esc = (v) => String(v ?? '').replace(/[&<>\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c] || ''));
@@ -1459,6 +1516,14 @@ async function handleCore(req, res) {
         if (!j || !Array.isArray(j.gateways)) return json(res, 400, { error: 'gateways missing' });
         return json(res, 200, fleetIngest(j));
       }
+      // the buildings sheet: kept as a fallback only, used where a meter or a modem has no building
+      if (p === '/api/building-fallback' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        if (!j || !Array.isArray(j.rows)) return json(res, 400, { error: 'rows missing' });
+        return json(res, 200, bfbIngest(j));
+      }
       // the owner's canonical state file, uploaded with the ingest key: loaded as-is, never merged or recomputed
       if (p === '/api/night/seed' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
@@ -1562,16 +1627,21 @@ async function handleCore(req, res) {
         if (fl) {
           // the survey file carries no building, so the label the sheet already knows stays with each modem
           const bldBy = new Map(rows.map((r) => [String(r.gwid), r]));
+          const bfbModems = bfbMaps().modems;
           // needs review = the modem has at least one meter reporting a problem, the same rule the sheet path used
           const probBy = new Map(db.prepare("SELECT gwid, count(*) c FROM fleet_meters WHERE run_id=? AND state='problem' GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.c]));
           const serBy = new Map(db.prepare("SELECT gwid, group_concat(serial, ' ') s FROM fleet_meters WHERE run_id=? GROUP BY gwid").all(fl.id).map((x) => [x.gwid, x.s]));
+          let bFilled = 0, bNone = 0;
           rows = db.prepare('SELECT gwid, status, meters FROM fleet_modems WHERE run_id=? ORDER BY gwid').all(fl.id).map((r) => ({
             gwid: r.gwid, status: r.status || null, meters: r.meters,
             problems: probBy.get(r.gwid) || 0, review: probBy.has(r.gwid),
             no_meter_list: String(r.status || '') === 'online' && !r.meters,
-            building: (bldBy.get(String(r.gwid)) || {}).building || '', more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
-            note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' }));
-          return json(res, 200, { available: rows.length > 0, at: fl.at, count: rows.length, fleet: { at: fl.at }, modems: rows });
+            building: (bldBy.get(String(r.gwid)) || {}).building || bfbModems.get(String(r.gwid)) || '',
+            more_buildings: (bldBy.get(String(r.gwid)) || {}).more_buildings || 0,
+            note: (bldBy.get(String(r.gwid)) || {}).note || '', serials: serBy.get(r.gwid) || '' })).map((r) => {
+            if (!r.building) bNone++; else if (!(bldBy.get(String(r.gwid)) || {}).building) bFilled++; return r; });
+          const modemB = { total: rows.length, from_fallback: bFilled, none: bNone };
+          return json(res, 200, { available: rows.length > 0, at: fl.at, count: rows.length, fleet: { at: fl.at }, buildings: modemB, modems: rows });
         }
         return json(res, 200, { available: rows.length > 0, at: rep ? String(rep.generated_at || '') : '', count: rows.length, modems: rows });
       }
@@ -1583,13 +1653,20 @@ async function handleCore(req, res) {
         const mr = legacyMeterRows(plan);
         const fl = fleetState();
         if (fl) {
-          const bldByS = new Map(mr.rows.map((r) => [String(r.serial), r]));
-          const rowsF = db.prepare('SELECT gwid, serial, model, state, err FROM fleet_meters WHERE run_id=? ORDER BY gwid, serial').all(fl.id).map((r) => ({
-            gwid: r.gwid, serial: r.serial, model: r.model || '',
-            building: (bldByS.get(String(r.serial)) || {}).building || '', more_buildings: (bldByS.get(String(r.serial)) || {}).more_buildings || 0,
-            status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
-            problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at }));
-          return json(res, 200, { available: rowsF.length > 0, at: fl.at, count: rowsF.length, totals: null, fleet: { at: fl.at }, meters: rowsF });
+          const bldByS = legacyMeterBuildings(plan);
+          const bfb = bfbMaps();
+          let filled = 0, none = 0;
+          const rowsF = db.prepare('SELECT gwid, serial, model, state, err FROM fleet_meters WHERE run_id=? ORDER BY gwid, serial').all(fl.id).map((r) => {
+            const sheet = bldByS.get(String(r.serial)) || {};
+            let b = sheet.building || ''; let more = sheet.more_buildings || 0;
+            if (!b) { const f = bfb.meters.get(String(r.serial)); if (f) { b = f; more = 0; filled++; } }
+            if (!b) none++;
+            return { gwid: r.gwid, serial: r.serial, model: r.model || '', building: b, more_buildings: more,
+              status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
+              problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at };
+          });
+          return json(res, 200, { available: rowsF.length > 0, at: fl.at, count: rowsF.length, totals: null, fleet: { at: fl.at },
+            buildings: { total: rowsF.length, from_fallback: filled, none }, meters: rowsF });
         }
         return json(res, 200, { available: mr.rows.length > 0, at: mr.at, count: mr.rows.length, totals: mr.totals, meters: mr.rows });
       }
@@ -1686,7 +1763,12 @@ async function handleCore(req, res) {
           out.meters = Object.assign({}, out.meters, { offline_modems: Number(fl.buckets && fl.buckets.modem_offline) || 0, total: fl.meters_total, online: fl.meters_online,
             problem: fl.meters_problem, never_read: fl.meters_never_read, known: fl.meters_total,
             offline: fl.meters_problem + fl.meters_never_read, in_error: fl.meters_problem });
-          out.meter_problems = probs.map((x) => ({ gwid: x.gwid, serial: x.serial, model: x.model, err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' }));
+          const bldD = legacyMeterBuildings(plan); const bfbD = bfbMaps().meters;
+          out.meter_problems = probs.map((x) => {
+            const sb = bldD.get(String(x.serial)) || {};
+            return { gwid: x.gwid, serial: x.serial, model: x.model, building: sb.building || bfbD.get(String(x.serial)) || '',
+              more_buildings: sb.more_buildings || 0, err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' };
+          });
           out.meter_problem_total = probs.length;
           // every dashboard block reads the survey block, so the survey numbers come from the fleet records too
           const nm = db.prepare("SELECT count(*) c FROM fleet_modems WHERE run_id=? AND status='online' AND meters=0").get(fl.id).c;
