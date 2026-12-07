@@ -526,24 +526,44 @@ const nightFieldTargets = () => {
 };
 const NIGHT_SLOTS = ['17:45', '20:00'];
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
+// A daily readout that has not run yet stays due for half an hour, so a field sweep that is still
+// finishing can never swallow it: the sweep is stopped and the readout takes the slot.
+const NIGHT_DAILY_GRACE_MINUTES = 30;
+const nightDailyDue = () => {
+  const day = nightCairoDay(); const now = Date.now();
+  nightSlotTable();
+  for (const hm of NIGHT_SLOTS) {
+    const ms = cairoWallMs(day, hm);
+    if (now < ms || now > ms + NIGHT_DAILY_GRACE_MINUTES * 60000) continue;
+    if (!db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(day + ' ' + hm)) return hm;
+  }
+  return '';
+};
 const nightTick = () => {
   try {
     nightMarkStale();
+    const hm = nightCairoHM();
+    const dailySlot = nightDailyDue();
+    // the daily readout outranks a field sweep: a live sweep is stopped so the readout can start
+    if (dailySlot && nightState.running && nightState.mode === 'field' && nightState.child) {
+      try { nightState.child.kill('SIGTERM'); console.log('stopped the field sweep so the ' + dailySlot + ' readout can run'); } catch {}
+      setTimeout(() => { try { nightTick(); } catch {} }, 20000);
+      return;
+    }
     if (nightState.running) return;
     if (nightLiveRun()) return; // another process is running the job: the slot skips itself
-    const hm = nightCairoHM();
-    const dailyDue = NIGHT_SLOTS.includes(hm);
-    const field = NIGHT_FIELD_SLOTS.includes(hm) && !dailyDue; // at 20:00 the nightly daily slot keeps the minute
-    if (!field && !dailyDue) return;
-    const slot = nightCairoDay() + ' ' + hm + (field ? ' field' : '');
+    const field = NIGHT_FIELD_SLOTS.includes(hm) && !dailySlot;
+    if (!field && !dailySlot) return;
+    const when = dailySlot || hm;
+    const slot = nightCairoDay() + ' ' + when + (field ? ' field' : '');
     nightSlotTable();
     if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(slot)) return;
     db.prepare('INSERT INTO night_slots(slot) VALUES(?)').run(slot);
     if (field) {
       try { const t = nightFieldTargets(); console.log('field targets: ' + t.gateways + ' offline modems, ' + t.meters + ' problem meters'); }
-      catch (e) { console.error('field targets:', e.message); }
+      catch (e) { console.error('nightTick targets:', e.message); }
     }
-    const r = nightStart(field ? 'field' : 'daily', 'schedule ' + hm);
+    const r = nightStart(field ? 'field' : 'daily', 'schedule ' + when);
     if (r.error) console.error('scheduled ' + (field ? 'field' : 'daily') + ' did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
