@@ -388,6 +388,7 @@ class Job:
         self.replies = {}
         self.reply_lock = threading.Lock()
         self.connected = threading.Event()
+        self.connect_error = None
         self.client = None
         self.pub_ok = 0
         self.pub_fail = 0
@@ -416,10 +417,18 @@ class Job:
         self.client = c
         if not self.connected.wait(20):
             raise RuntimeError('the broker did not confirm the connection')
+        if self.connect_error:
+            raise RuntimeError(self.connect_error)
         return c
 
     def _on_connect(self, c, u, flags, rc, properties=None):
-        if getattr(rc, 'value', rc) != 0:
+        code = getattr(rc, 'value', rc)
+        if code != 0:
+            # say why the broker refused us, so the log is not just "it did not confirm"
+            why = {1: 'wrong protocol version', 2: 'client id rejected', 3: 'broker unavailable',
+                   4: 'bad user name or password', 5: 'not authorised'}.get(code, 'refused')
+            self.connect_error = 'the broker refused the connection (code %s: %s)' % (code, why)
+            self.connected.set()
             return
         c.subscribe('%s/+/rsp' % self.prefix, qos=1)
         c.subscribe('%s/+/readings' % self.prefix, qos=1)

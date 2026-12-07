@@ -904,9 +904,86 @@ const lfProb = (p, L, r) => {
   return det || p;
 };
 const lfSearch = (val, onType, ph) => h('input', { class: 'lsearch', type: 'search', value: val || '', placeholder: ph, oninput: (e) => onType(e.target.value) });
+/* one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page.
+   Both the dashboard's totals and the two section pages use these, so a block looks the same wherever it lives. */
+const lfPieBox = (rows, L) => {
+  if (!rows || !rows.every((r) => r.value != null)) return h('div', { class: 'dashpie' },
+    h('div', { class: 'dashpie-empty' }, h('div', { class: 'ring' }), h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny);text-align:center' }, L('النسبة هتترسم أول ما الأرقام توصل', 'The share draws as soon as the numbers arrive'))));
+  const out = chartPie({ rows, config: { type: 'pie', width: 'full' } });
+  return h('div', { class: 'dashpie' }, out.body.lastChild);
+};
+const lfBlockPair = (rows, withMeters, denom, note, L) => {
+  const slices = rows.filter((r) => !r.noslice);
+  const tot = denom || slices.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
+  const cols = withMeters ? [L('الحالة', 'State'), L('العدد', 'Count'), L('عدادات', 'Meters'), L('النسبة', 'Share')]
+    : [L('الحالة', 'State'), L('العدد', 'Count'), L('النسبة', 'Share')];
+  const body = rows.map((r) => h('tr', { class: r.warm ? 'st-bad' : '' },
+    h('td', {}, r.label), h('td', { class: 'num' }, fmt(r.value)),
+    withMeters ? h('td', { class: 'num' }, r.meters == null ? L('مش معروف', 'unknown') : fmt(r.meters)) : null,
+    h('td', { class: 'num' }, ((Number(r.value) / tot) * 100).toFixed(1) + '%')));
+  const table = h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))), h('tbody', {}, body)));
+  const pie = lfPieBox(slices.map((r) => ({ label: r.label, value: r.value })), L);
+  return h('div', { class: 'legpair' }, h('div', {}, table, note ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-start' }, note) : null), h('div', { class: 'legpieside' }, pie));
+};
+const lfSurveyMeta = (S, L) => {
+  if (!S || !S.at) return L ? L('مفيش مسح لسه', 'no survey yet') : '';
+  const [dd, tt] = String(S.at).split('T'); const [y, m, da] = dd.split('-');
+  return (L ? L('مسح ', 'survey ') : 'survey ') + `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`;
+};
+/* the Modems block, whole: table, pie, legend, and the 127 note under the table */
+const lfModemsCard = (d, L) => {
+  const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
+  return h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('المودمات', 'Modems')), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' }, !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
+      { label: L('أونلاين', 'Online'), value: S.online, meters: d.modems ? d.modems.meters_online : null },
+      { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null }], true, S.total,
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = false; render(); } },
+        L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')), L)));
+};
+/* the Meters block, whole: table, pie, legend, the meters-with-a-problem table, and the online/offline detail */
+const lfMetersCard = (d, open, onPage, L) => {
+  const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
+  const probs = (d && d.meter_problems) || [];
+  const probShown = probs.slice(0, 25);
+  const probTable = h('div', { style: 'margin-top:var(--s-4)' },
+    h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probs.length)),
+    probs.length ? h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
+      h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('تاريخ آخر قراءة', 'Last reading')))),
+      h('tbody', {}, probShown.map((r) => h('tr', {},
+        h('td', { dir: 'ltr' }, r.gwid),
+        h('td', {}, r.building ? h('span', {}, r.building, r.more_buildings ? h('span', { class: 'muted' }, ' +' + r.more_buildings) : null) : h('span', { class: 'muted' }, L('غير مذكور', 'not listed'))),
+        h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
+        h('td', { class: 'lprob' }, lfProb(r.problem, L, r)), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))))
+      : h('p', { class: 'notice' }, L('مفيش عدادات فيها مشكلة في المسح الحالي.', 'No meters with a problem in the current survey.')),
+    (probs.length > probShown.length && !onPage) ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-end' },
+      h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltFilter = 'problem'; state.ltTake = 50; state.tab = 'legacy-meters'; state.tabAnim = false; render(); } },
+        L('شوف الـ' + fmt(probs.length) + ' كلهم في صفحة العدادات', 'See all ' + fmt(probs.length) + ' on the meters page'))) : null);
+  const card = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('العدادات', 'Meters')), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' },
+      !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
+        { label: L('الكل', 'Total meters'), value: S.meters, noslice: true },
+        { label: L('أونلاين', 'Online meters'), value: S.meters_online },
+        { label: L('فيها مشكلة', 'Meters with issues'), value: S.meters_problem, warm: true },
+        { label: L('أوفلاين على مودمات مش بترد', 'Offline on modems that answer no meter'), value: S.meters_offline_dead || 0 },
+        { label: L('عدادات مودماتها أوفلاين', 'Meters whose modem is offline'), value: S.meters_offline_modem || 0 }], false, S.meters, null, L),
+      probTable,
+      h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
+  const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online / offline')), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' }, S && S.meters_online != null && S.meters_offline != null
+      ? h('div', { class: 'dashkpis' },
+          h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, L('أونلاين', 'Online')), h('div', { class: 'v' }, fmt(S.meters_online))),
+          h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, L('أوفلاين', 'Offline')), h('div', { class: 'v' }, fmt(S.meters_offline))))
+      : h('p', { class: 'notice' }, L('فحص العدادات على مستوى العداد لسه شغال، فلما يوصل بندخل أرقام أونلاين/أوفلاين هنا. لحد ساعتها الحقلين دول «لسه مش معروف» مش صفر.', 'The meter-level pass is still running; when its results arrive the online/offline numbers land here. Until then both fields read "not known yet", not zero.'))));
+  return [card, detCard];
+};
+
 async function viewLegacyModems() {
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
   const d = await api('/api/legacy/modems?all=1').catch((e) => ({ error: e.message }));
+  const dd = await api('/api/legacy/dash?all=1').catch(() => ({}));
   const rows = d.modems || [];
   if (d.error) return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems'))), h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, d.error)))];
   const q = String(state.lmSearch || '').trim().toLowerCase(); const f = state.lmFilter || 'all';
@@ -924,6 +1001,7 @@ async function viewLegacyModems() {
   const counts = { online: rows.filter((r) => r.status === 'online' && !r.no_meter_list).length, offline: rows.filter((r) => r.status === 'offline').length,
     noml: rows.filter((r) => !!r.no_meter_list).length, meters: rows.filter((r) => (r.meters || 0) > 0).length, review: rows.filter((r) => !!r.review).length };
   return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems') + ' · ' + fmt(list.length)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
+    lfModemsCard(dd, L),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
       lfSearch(state.lmSearch, (v) => { state.lmSearch = v; state.lmTake = 50; state.tabAnim = false; render(); }, L('ابحث برقم المودم أو العداد أو العمارة أو المشكلة', 'Search by modem, meter, building or problem')),
       lfChips([['all', L('الكل', 'All'), rows.length], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['noml', L('أونلاين ومالوش عدادات', 'Online, no meter list'), counts.noml], ['meters', L('فيها عدادات', 'Has meters'), counts.meters], ['review', L('تحتاج مراجعة', 'Needs review'), counts.review]],
@@ -937,6 +1015,7 @@ async function viewLegacyModems() {
 async function viewLegacyMeters() {
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
   const d = await api('/api/legacy/meters?all=1').catch((e) => ({ error: e.message }));
+  const dd = await api('/api/legacy/dash?all=1').catch(() => ({}));
   const rows = d.meters || [];
   if (d.error) return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters'))), h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, d.error)))];
   const q = String(state.ltSearch || '').trim().toLowerCase(); const f = state.ltFilter || 'all';
@@ -953,6 +1032,7 @@ async function viewLegacyMeters() {
   const hasStatus = rows.some((r) => r.status === 'online' || r.status === 'offline');
   const counts = { online: hasStatus ? rows.filter((r) => r.status === 'online').length : null, offline: hasStatus ? rows.filter((r) => r.status === 'offline').length : null, problem: rows.filter((r) => r.kind === 'meter').length };
   return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters') + ' · ' + fmt(list.length)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
+    ...lfMetersCard(dd, state.ldashOpen, true, L),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
       lfSearch(state.ltSearch, (v) => { state.ltSearch = v; state.ltTake = 50; state.tabAnim = false; render(); }, L('ابحث برقم المودم أو العداد أو العمارة أو المشكلة', 'Search by modem, meter, building or problem')),
       lfChips([['all', L('الكل', 'All'), rows.length], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['problem', L('فيها مشكلة', 'Has a problem'), counts.problem]],
@@ -980,73 +1060,11 @@ async function viewLegacyDash() {
   const svMeta = S ? L('مسح ', 'survey ') + at : L('مفيش مسح لسه', 'no survey yet');
   const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
-  // one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page
-  const blockPair = (title, rows, withMeters, denom, note) => {
-    const slices = rows.filter((r) => !r.noslice);
-    const tot = denom || slices.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
-    const cols = withMeters ? [L('الحالة', 'State'), L('العدد', 'Count'), L('عدادات', 'Meters'), L('النسبة', 'Share')]
-      : [L('الحالة', 'State'), L('العدد', 'Count'), L('النسبة', 'Share')];
-    const body = rows.map((r) => h('tr', { class: r.warm ? 'st-bad' : '' },
-      h('td', {}, r.label), h('td', { class: 'num' }, fmt(r.value)),
-      withMeters ? h('td', { class: 'num' }, r.meters == null ? L('مش معروف', 'unknown') : fmt(r.meters)) : null,
-      h('td', { class: 'num' }, ((Number(r.value) / tot) * 100).toFixed(1) + '%')));
-    const table = h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))), h('tbody', {}, body)));
-    const pie = pieBox(slices.map((r) => ({ label: r.label, value: r.value })));
-    return h('div', { class: 'legpair' }, h('div', {}, table, note ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-start' }, note) : null), h('div', { class: 'legpieside' }, pie));
-  };
-  const pieBox = (rows) => {
-    if (!rows || !rows.every((r) => r.value != null)) return h('div', { class: 'dashpie' },
-      h('div', { class: 'dashpie-empty' }, h('div', { class: 'ring' }), h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny);text-align:center' }, L('النسبة هتترسم أول ما الأرقام توصل', 'The share draws as soon as the numbers arrive'))));
-    const out = chartPie({ rows, config: { type: 'pie', width: 'full' } });
-    return h('div', { class: 'dashpie' }, out.body.lastChild);
-  };
   const top = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, L('الإجمالي', 'Totals')), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' }, err ? h('p', { class: 'notice' }, err)
-      : blockPair('totals', [{ label: L('إجمالي المودمات', 'Total modems'), value: S ? S.total : 0 },
-        { label: L('إجمالي العدادات', 'Total meters'), value: S ? (S.meters || 0) : 0 }], false)));
-  const noMl = d.modems && d.modems.unknown_meters != null ? d.modems.unknown_meters : null;
-  const onlineClean = S && noMl != null ? Math.max(0, S.online - noMl) : (S ? S.online : null);
-  const modemBlock = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'Modems'), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' },
-      err ? h('p', { class: 'notice' }, err) : (S ? blockPair('modems', [
-        { label: L('أونلاين', 'Online'), value: S.online, meters: d.modems ? d.modems.meters_online : null },
-        { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null }], true, S.total,
-        h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = true; render(); } },
-          L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')))
-        : h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')))));
-  const probs = d.meter_problems || [];
-  const probShown = probs.slice(0, 25);
-  const probTable = h('div', { style: 'margin-top:var(--s-4)' },
-    h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probs.length)),
-    probs.length ? h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
-      h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('تاريخ آخر قراءة', 'Last reading')))),
-      h('tbody', {}, probShown.map((r) => h('tr', {},
-        h('td', { dir: 'ltr' }, r.gwid),
-        h('td', {}, r.building ? h('span', {}, r.building, r.more_buildings ? h('span', { class: 'muted' }, ' +' + r.more_buildings) : null) : h('span', { class: 'muted' }, L('غير مذكور', 'not listed'))),
-        h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
-        h('td', { class: 'lprob' }, lfProb(r.problem, L, r)), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))))
-      : h('p', { class: 'notice' }, L('مفيش عدادات فيها مشكلة في المسح الحالي.', 'No meters with a problem in the current survey.')),
-    probs.length > probShown.length ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-end' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltFilter = 'problem'; state.ltTake = 50; state.tab = 'legacy-meters'; state.tabAnim = true; render(); } },
-        L('شوف الـ' + fmt(probs.length) + ' كلهم في صفحة العدادات', 'See all ' + fmt(probs.length) + ' on the meters page'))) : null);
-  const meterCard = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' },
-      err ? h('p', { class: 'notice' }, err) : (S ? blockPair('meters', [
-        { label: L('الكل', 'Total meters'), value: S.meters, noslice: true },
-        { label: L('أونلاين', 'Online meters'), value: S.meters_online },
-        { label: L('فيها مشكلة', 'Meters with issues'), value: S.meters_problem, warm: true },
-        { label: L('أوفلاين على مودمات مش بترد', 'Offline on modems that answer no meter'), value: S.meters_offline_dead || 0 }], false, S.meters)
-        : h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet'))),
-      probTable,
-      h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
-  const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online / offline')), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' }, S && S.meters_online != null && S.meters_offline != null
-      ? h('div', { class: 'dashkpis' }, tile(L('أونلاين', 'Online'), fmt(S.meters_online), ''), tile(L('أوفلاين', 'Offline'), fmt(S.meters_offline), ''))
-      : h('p', { class: 'notice' }, L('فحص العدادات على مستوى العداد لسه شغال، فلما يوصل بندخل أرقام أونلاين/أوفلاين هنا. لحد ساعتها الحقلين دول «لسه مش معروف» مش صفر.', 'The meter-level pass is still running; when its results arrive the online/offline numbers land here. Until then both fields read "not known yet", not zero.'))));
+      : lfBlockPair([{ label: L('إجمالي المودمات', 'Total modems'), value: S ? S.total : 0 },
+        { label: L('إجمالي العدادات', 'Total meters'), value: S ? (S.meters || 0) : 0 }], false, null, null, L)));
   const nightCard = (() => {
     if (!night) return null;
     const run = night.running ? { mode: night.mode, started_at: night.started_at } : null;
@@ -1077,7 +1095,7 @@ async function viewLegacyDash() {
           h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))));
   })();
   return [h('div', { class: 'hero' }, h('h1', {}, 'Dashboard'), h('div', { class: 'sub' }, 'Legacy Modem · ' + L('الإجمالي الكامل', 'full total') + (S ? ' · ' + svMeta : ''))),
-    top, modemBlock, meterCard, nightCard, detCard];
+    top, nightCard];
 }
 async function viewLegacy() {
   const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));

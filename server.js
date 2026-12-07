@@ -1395,7 +1395,11 @@ async function handleCore(req, res) {
           total: Number(survey.gateways_total) || 0, online: Number(survey.gateways_online) || 0,
           offline: Number(survey.gateways_offline) || 0,
           // meter-level numbers: the meter pass fills meters_online / meters_offline / meters_problem; until it lands they stay null (not zero)
-          meters: (mr.totals && mr.totals.total) || num(survey.meters_total),
+          // the meter total the owner reads includes the meters the sheet knows on modems that never answered info:
+          // they are real meters, so they belong in the total, and they show as their own row in the meter block
+          meters_core: (mr.totals && mr.totals.total) || num(survey.meters_total),
+          meters_offline_modem: metersOfflineModems,
+          meters: (((mr.totals && mr.totals.total) || num(survey.meters_total)) || 0) + metersOfflineModems,
           meters_online: mr.totals ? mr.totals.online : num(survey.meters_online),
           meters_offline: mr.totals ? mr.totals.offline : num(survey.meters_offline),
           meters_problem: mr.totals ? mr.totals.problem : num(survey.meters_problem !== undefined ? survey.meters_problem : survey.meters_in_error),
@@ -1409,7 +1413,7 @@ async function handleCore(req, res) {
         return json(res, 200, {
           available: true, all: !!scope.all, days: plan.days.length, survey: sv,
           modems: { total: modems.size, buildings: buildings.size, meters: rows,
-            meters_online: sv && sv.meters != null ? Math.max(0, Number(sv.meters) - metersOfflineModems) : null,
+            meters_online: sv && sv.meters_core != null ? Math.max(0, Number(sv.meters_core) - metersOfflineModems) : null,
             meters_offline: metersOfflineModems, meters_noml: null,
             online: sv ? sv.online : null, offline: sv ? sv.offline : null,
             problems: (mr.totals && mr.totals.gw_problem != null) ? mr.totals.gw_problem : (sv ? sv.gw_with_errors : null),
