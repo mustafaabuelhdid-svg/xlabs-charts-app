@@ -993,15 +993,14 @@ async function viewLegacyDash() {
   const modemBlock = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, 'Modems'), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
-      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis four' },
+      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis three' },
         tile(L('عدد المودمات', 'Total modems'), S ? fmt(S.total) : unknown(), S ? L('من المسح', 'from the survey') : ''),
         tile(L('أونلاين', 'Online'), S ? fmt(S.online) : unknown(), S ? L('ردّوا على المسح', 'answered the survey') : ''),
-        tile(L('أوفلاين', 'Offline'), S ? fmt(S.offline) : unknown(), S ? L('مافيش رد خالص', 'no reply at all') : ''),
-        h('button', { class: 'dashkpi dashbtn', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = true; render(); } },
-          h('div', { class: 'k' }, L('أونلاين ومالوش عدادات', 'Online, no meter list')),
-          h('div', { class: 'v' }, (d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : unknown()),
-          h('div', { class: 'n' }, L('عداداتهم مش معروفة، مش سليمة', 'their meters are unknown, not clean')))),
-      pieBox(S ? [{ label: L('أونلاين', 'Online'), value: S.online }, { label: L('أوفلاين', 'Offline'), value: S.offline }] : null)));
+        tile(L('أوفلاين', 'Offline'), S ? fmt(S.offline) : unknown(), S ? L('مافيش رد خالص', 'no reply at all') : '')),
+      pieBox(S ? [{ label: L('أونلاين', 'Online'), value: S.online }, { label: L('أوفلاين', 'Offline'), value: S.offline }] : null),
+      h('div', { style: 'margin-top:var(--s-3);display:flex;justify-content:flex-start' },
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = true; render(); } },
+          L('أونلاين ومالوش عدادات', 'Online, no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')))));
   const probs = d.meter_problems || [];
   const probShown = probs.slice(0, 25);
   const probTable = h('div', { style: 'margin-top:var(--s-4)' },
@@ -1020,12 +1019,11 @@ async function viewLegacyDash() {
   const meterCard = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
-      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis four' },
-        tile(L('عدد العدادات', 'Total meters'), S ? num(S.meters) : unknown(), S ? L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey') : ''),
+      err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis three' },
+        tile(L('الكل', 'All'), S ? num(S.meters) : unknown(), S ? L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey') : ''),
         tile(L('أونلاين', 'Online'), S ? num(S.meters_online) : unknown(), S ? L('عداد ردّ على المسح', 'meter answered the survey') : ''),
-        tile(L('أوفلاين', 'Offline'), S ? num(S.meters_offline) : unknown(), S ? (S.meters_offline_dead != null ? L('منهم ' + fmt(S.meters_offline_dead) + ' عدادات على ' + fmt(S.dead_gateways) + ' مودم ميت', fmt(S.meters_offline_dead) + ' of them are meters on ' + fmt(S.dead_gateways) + ' dead modems') : L('عداد ماردّش', 'meter did not answer')) : ''),
-        tile(L('عدادات فيها مشكلة', 'Meters with problems'), S ? num(S.meters_problem) : unknown(), S ? L('على مودمات المسح', 'across the surveyed modems') : '')),
-      pieBox(S ? [{ label: L('أونلاين', 'Online'), value: S.meters_online }, { label: L('أوفلاين', 'Offline'), value: S.meters_offline }] : null),
+        tile(L('فيها مشكلة', 'With a problem'), S ? num(S.meters_problem) : unknown(), S ? L('عداد ماردّش على المسح', 'meter did not answer the survey') : '')),
+      pieBox(S ? [{ label: L('الكل', 'All'), value: S.meters }, { label: L('أونلاين', 'Online'), value: S.meters_online }, { label: L('فيها مشكلة', 'With a problem'), value: S.meters_problem }] : null),
       probTable,
       h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
   const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
