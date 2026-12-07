@@ -921,9 +921,10 @@ const lfProb = (p, L, r) => {
   const res = String((r && r.result) || '').toLowerCase();
   const det = String((r && r.detail) || '').trim();
   if (p === 'gateway_no_reply' || p === 'modem_offline') return 'No meter';
-  if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return det && !/timeout|no reply/i.test(det) ? det : 'Meter timeout';
+  // the device's own words are shown as stored; a bare status word still reads as a meter timeout
+  if (det && !/^(timeout|no reply|no response|timeout after 3 tries)$/i.test(det)) return det;
+  if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return 'Meter timeout';
   if (/handshake/i.test(det)) return 'Handshake';
-  if (det) return det;
   return 'Meter timeout';
 };
 // a building cell: the sheet's name, the number, then the unit that rides with it

@@ -1598,6 +1598,37 @@ async function handleCore(req, res) {
         if (!j || !Array.isArray(j.rows)) return json(res, 400, { error: 'rows missing' });
         return json(res, 200, ufbIngest(j));
       }
+      // the owner's re-read results for meters the survey could not read: applied to those meter records only
+      if (p === '/api/meter-states' && method === 'POST') {
+        if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        let buf; try { buf = await readRawBody(req); } catch { return json(res, 413, { error: 'too large' }); }
+        let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
+        if (!j || !Array.isArray(j.rows)) return json(res, 400, { error: 'rows missing' });
+        const fl = fleetState(); if (!fl) return json(res, 409, { error: 'no fleet run' });
+        const rows = j.rows.map((r) => ({ serial: String((r && r[0]) || '').trim(), gwid: String((r && r[1]) || '').trim(),
+          state: String((r && r[2]) || '').trim().toLowerCase(), err: String((r && r[3]) || '') }))
+          .filter((r) => r.serial && ['online', 'problem', 'never_read'].indexOf(r.state) >= 0);
+        const cur = new Map(db.prepare('SELECT serial, gwid FROM fleet_meters WHERE run_id=?').all(fl.id).map((x) => [String(x.serial), String(x.gwid)]));
+        const missing = []; const mismatch = []; const ok = [];
+        for (const r of rows) {
+          if (!cur.has(r.serial)) { missing.push(r.serial); continue; }
+          if (r.gwid && cur.get(r.serial) !== r.gwid) { mismatch.push({ serial: r.serial, inFile: cur.get(r.serial), given: r.gwid }); continue; }
+          ok.push(r);
+        }
+        db.exec('BEGIN');
+        try {
+          const up = db.prepare('UPDATE fleet_meters SET state=?, err=? WHERE run_id=? AND serial=?');
+          for (const r of ok) up.run(r.state, r.state === 'problem' ? r.err : '', fl.id, r.serial);
+          const agg = db.prepare("SELECT sum(state='online') a, sum(state='problem') b, sum(state='never_read') c, count(*) n FROM fleet_meters WHERE run_id=?").get(fl.id);
+          const b = Object.assign({}, fl.buckets || {}, { online: Number(agg.a) || 0, meter_problem: Number(agg.b) || 0, never_read: Number(agg.c) || 0 });
+          db.prepare('UPDATE fleet_runs SET meters_online=?, meters_problem=?, meters_never_read=?, meters_total=?, buckets=? WHERE id=?')
+            .run(Number(agg.a) || 0, Number(agg.b) || 0, Number(agg.c) || 0, Number(agg.n) || 0, JSON.stringify(b), fl.id);
+          db.exec('COMMIT');
+        } catch (e) { try { db.exec('ROLLBACK'); } catch {} throw e; }
+        const after = fleetState();
+        return json(res, 200, { ok: true, applied: ok.length, missing, mismatch, meters_online: after.meters_online,
+          meters_problem: after.meters_problem, meters_never_read: after.meters_never_read, meters_total: after.meters_total });
+      }
       // the owner's canonical state file, uploaded with the ingest key: loaded as-is, never merged or recomputed
       if (p === '/api/night/seed' && method === 'POST') {
         if (!ingestAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
