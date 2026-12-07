@@ -270,11 +270,15 @@ const legacyMeterRows = (plan) => {
   const finalList = fin && Array.isArray(fin.meter_fault_list) ? fin.meter_fault_list : null;
   const deadGw = new Set(fin && Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list.map(String) : []);
   const bad = new Map(); const badRows = [];
+  // the survey keeps the meter's own wording (result + detail) next to the final fault list
+  const det = new Map();
+  if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) det.set(String(x.gwid) + '|' + String(x.serial), { result: String(x.result || ''), detail: String(x.detail || '') });
   if (finalList) for (const x of finalList) {
     const bs = [...(bmap.get(String(x.gwid)) || [])];
-    bad.set(String(x.gwid) + '|' + String(x.serial), 'meter_no_reply_3');
+    const d2 = det.get(String(x.gwid) + '|' + String(x.serial)) || { result: 'timeout', detail: '' };
+    bad.set(String(x.gwid) + '|' + String(x.serial), d2.detail || 'meter_no_reply_3');
     badRows.push({ gwid: String(x.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1),
-      serial: String(x.serial || ''), model: String(x.model || ''), problem: 'meter_no_reply_3', kind: 'meter', at: '' });
+      serial: String(x.serial || ''), model: String(x.model || ''), problem: 'meter_no_reply_3', result: d2.result, detail: d2.detail, kind: 'meter', at: '' });
   } else if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) {
     const w = models.get(String(x.serial)) || {};
     const prob = String(x.detail || w.detail || x.result || '');
@@ -293,8 +297,10 @@ const legacyMeterRows = (plan) => {
       const dead = gwOffline || deadGw.has(String(g.gwid));
       const prob = bad.has(bk) ? bad.get(bk) : (dead ? 'gateway_no_reply' : '');
       const st = (bad.has(bk) || dead) ? 'offline' : 'online';
+      const dd = det.get(bk) || null;
       rows.push({ gwid: String(g.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), serial,
         model: String(m.model || (models.get(serial) || {}).model || ''), status: st, problem: prob,
+        result: dd ? dd.result : (dead ? String(g.note || '') : ''), detail: dd ? dd.detail : '',
         kind: bad.has(bk) ? 'meter' : (dead ? 'gateway' : ''), at: String(m.device_at || m.ts || '') });
     }
   }
