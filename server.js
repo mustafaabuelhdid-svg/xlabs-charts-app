@@ -431,28 +431,54 @@ const cairoWallMs = (day, hm) => {
 const nightFieldTargets = () => {
   fs.mkdirSync(NIGHT_DIR, { recursive: true });
   const gws = new Set(); const mtrs = []; const seenM = new Set();
-  const addM = (arr) => { for (const x of (Array.isArray(arr) ? arr : [])) {
+  // what each target is here for: the order below is the priority the sweep follows
+  const cats = { new_modems: 0, new_meter_rows: 0, offline_modems: 0, offline_meters: 0, problem_meters: 0 };
+  const addM = (arr, cat) => { for (const x of (Array.isArray(arr) ? arr : [])) {
     const g = String((x && x.gwid) || '').trim(); const se = String((x && x.serial) || '').trim();
     if (!g || !se) continue; const k = g + '|' + se; if (seenM.has(k)) continue;
-    seenM.add(k); mtrs.push({ gwid: g, serial: se, model: String((x && x.model) || '') });
+    seenM.add(k); mtrs.push({ gwid: g, serial: se, model: String((x && x.model) || ''), cat: cat || 'problem_meters' });
+    if (cat && cats[cat] != null) cats[cat]++;
   } };
   try {
     const gw = legacyReadSurvey('night-survey-gateways.json') || {};
     for (const g of (Array.isArray(gw.gateways) ? gw.gateways : [])) if (String(g.status || '') === 'offline' && g.gwid) gws.add(String(g.gwid));
+    cats.offline_modems = gws.size;
   } catch {}
   try {
     const fin = legacyReadSurvey('night-survey-final-readout.json') || {};
-    addM(fin.meter_fault_list); addM(fin.meters_offline_gateway_side_list); addM(fin.meters_offline_modem_list);
+    addM(fin.meter_fault_list, 'problem_meters'); addM(fin.meters_offline_gateway_side_list, 'offline_meters'); addM(fin.meters_offline_modem_list, 'offline_meters');
   } catch {}
   if (!mtrs.length) { // no readout: the survey's own problem rows are the list
     const fl = fleetState();
     if (fl) for (const r of db.prepare("SELECT gwid, serial, model FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(fl.id)) addM([{ gwid: r.gwid, serial: r.serial, model: r.model }]);
   }
   const day = nightCairoDay();
+  // (1) the modems added today come first: a modem that appears today is checked today, not next month
+  const newGws = []; const newMeters = [];
+  try {
+    const fp = path.join(LEGACY_DIR, day, 'new-modems.csv');
+    if (fs.existsSync(fp)) {
+      const rows = parseCsv(fs.readFileSync(fp, 'utf8'));
+      const head = (rows[0] || []).map((h) => String(h).trim().toLowerCase());
+      const gi = Math.max(0, head.indexOf('gateway name')); const si = head.indexOf('meter id');
+      const seenG = new Set();
+      for (const r of rows.slice(1)) {
+        const g = String(r[gi] || '').trim().toUpperCase(); if (!g) continue;
+        if (!seenG.has(g)) { seenG.add(g); newGws.push(g); }
+        const se = si >= 0 ? String(r[si] || '').trim() : '';
+        if (se) newMeters.push({ gwid: g, serial: se, model: '' });
+      }
+    }
+  } catch (e) { console.error('new modems:', e.message); }
+  cats.new_modems = newGws.length; cats.new_meter_rows = newMeters.length;
   // only a meter the modem itself lists with a model is swept: one it does not list can never be read, so asking
   // it is a wasted attempt every hour. The rest is kept as three lists for whoever can act on them.
   const sweep = mtrs.filter((m) => String(m.model || '').trim());
   const noModel = mtrs.filter((m) => !String(m.model || '').trim());
+  // the sweep order: new modems and their meters, then the offline modems' meters, then the problem meters
+  const rank = (m) => (m.cat === 'offline_meters' ? 1 : m.cat === 'problem_meters' ? 2 : 0);
+  const ordered = newMeters.concat(sweep).sort((a, b) => rank(a) - rank(b));
+  const orderedGws = Array.from(new Set(newGws.concat([...gws])));
   let excluded = [];
   try {
     const scope = legacyScope(new URLSearchParams('from=' + day + '&to=' + day), day) || { all: false, days: [day], from: day, to: day };
@@ -466,7 +492,8 @@ const nightFieldTargets = () => {
   }
   const payload = { generated_at: new Date().toISOString(), day,
     window_start_ms: cairoWallMs(day, NIGHT_FIELD_SLOT), deadline_ms: cairoWallMs(day, NIGHT_FIELD_END),
-    gateways: [...gws].sort(), meters: sweep,
+    gateways: orderedGws, meters: ordered,
+    priority: Object.assign({ order: ['new modems', 'offline modems', 'offline meters', 'online meters with problems'] }, cats),
     excluded: Object.assign({ generated_at: new Date().toISOString(), day }, counts) };
   const dest = path.join(NIGHT_DIR, 'field-targets.json');
   fs.writeFileSync(dest + '.part', JSON.stringify(payload)); fs.renameSync(dest + '.part', dest);
@@ -482,7 +509,7 @@ const nightFieldTargets = () => {
     const ef = path.join(NIGHT_DIR, 'field-excluded.xlsx');
     fs.writeFileSync(ef + '.part', buf); fs.renameSync(ef + '.part', ef);
   } catch (e) { console.error('excluded list:', e.message); }
-  return { gateways: payload.gateways.length, meters: sweep.length, excluded: counts, day, file: dest };
+  return { gateways: payload.gateways.length, meters: ordered.length, excluded: counts, priority: cats, day, file: dest };
 };
 const NIGHT_SLOTS = ['17:45', '20:00'];
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
@@ -2189,7 +2216,7 @@ async function handleCore(req, res) {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         // what the 08:00 field sweep would touch right now: the day's offline modems and every problem meter
         try { const t = nightFieldTargets(); const j = JSON.parse(fs.readFileSync(t.file, 'utf8'));
-          return json(res, 200, { ok: true, day: t.day, gateways: t.gateways, meters: t.meters,
+          return json(res, 200, { ok: true, day: t.day, gateways: t.gateways, meters: t.meters, priority: t.priority,
             window_start_ms: j.window_start_ms, deadline_ms: j.deadline_ms, file: t.file }); }
         catch (e) { return json(res, 500, { error: e.message }); }
       }
