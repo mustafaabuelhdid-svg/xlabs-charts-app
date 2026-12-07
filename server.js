@@ -254,8 +254,8 @@ const nightStart = (mode, byUser) => {
     const jobArgs = ['xlabs_night_job.py', m, '--report', report];
     // a device pull runs in batches inside the day: a gateway read today is skipped, and nothing new starts at the window edge
     if (m === 'discover') jobArgs.push('--listen-seconds', String(NIGHT_LISTEN_SECONDS));
-    if (m === 'scan') jobArgs.push('--scan-from', String(NIGHT_SCAN_FROM), '--scan-to', String(NIGHT_SCAN_TO), '--batch', String(NIGHT_SCAN_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(cairoWallMs(nightCairoDay(), NIGHT_FIELD_END)));
-    if (m === 'pull') jobArgs.push('--batch', String(NIGHT_PULL_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(cairoWallMs(nightCairoDay(), NIGHT_FIELD_END)));
+    if (m === 'scan') jobArgs.push('--scan-from', String(NIGHT_SCAN_FROM), '--scan-to', String(NIGHT_SCAN_TO), '--batch', String(NIGHT_SCAN_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightFieldDeadlineMs()));
+    if (m === 'pull') jobArgs.push('--batch', String(NIGHT_PULL_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightFieldDeadlineMs()));
     child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
   } catch (e) {
     try { fs.closeSync(out); } catch {}
@@ -412,7 +412,20 @@ const nightReset = () => {
 // the field sweep runs once a day at 08:00 Cairo and has to stop inside its window: 08:00 to 20:00
 const NIGHT_FIELD_SLOT = '08:00';
 // the field sweep runs every hour on the hour inside the window: 08:00, 09:00 ... 20:00 Cairo
-const NIGHT_FIELD_SLOTS = Array.from({ length: 13 }, (_, i) => String(8 + i).padStart(2, '0') + ':00');
+// the field sweep runs every 3 hours, eight times a day, starting 07:00 Cairo
+const NIGHT_FIELD_SLOTS = ['07:00', '10:00', '13:00', '16:00', '19:00', '22:00', '01:00', '04:00'];
+const NIGHT_FIELD_MAX_MINUTES = 165; // never more than the gap to the next slot
+const nightTomorrow = (day) => new Date(Date.parse(day + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+// the next scheduled run of any kind: a field run stops before it so it can never block it
+const nightNextSlotMs = () => {
+  const now = Date.now(); const day = nightCairoDay(); let best = Infinity;
+  for (const hm of NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS)) for (const d of [day, nightTomorrow(day)]) {
+    const ms = cairoWallMs(d, hm);
+    if (ms > now + 60000 && ms < best) best = ms;
+  }
+  return Number.isFinite(best) ? best : now + NIGHT_FIELD_MAX_MINUTES * 60000;
+};
+const nightFieldDeadlineMs = () => Math.min(nightNextSlotMs() - 120000, Date.now() + NIGHT_FIELD_MAX_MINUTES * 60000);
 const NIGHT_FIELD_END = '20:00';
 // Cairo wall clock -> absolute ms, so the job needs no timezone of its own
 const cairoWallMs = (day, hm) => {
@@ -491,7 +504,7 @@ const nightFieldTargets = () => {
     else counts.not_in_sheet++;
   }
   const payload = { generated_at: new Date().toISOString(), day,
-    window_start_ms: cairoWallMs(day, NIGHT_FIELD_SLOT), deadline_ms: cairoWallMs(day, NIGHT_FIELD_END),
+    window_start_ms: Date.now(), deadline_ms: nightFieldDeadlineMs(),
     gateways: orderedGws, meters: ordered,
     priority: Object.assign({ order: ['new modems', 'offline modems', 'offline meters', 'online meters with problems'] }, cats),
     excluded: Object.assign({ generated_at: new Date().toISOString(), day }, counts) };
