@@ -238,7 +238,8 @@ def selftest_selection():
                 and 'XL01700_4GR4' not in open(keep).read()))
     got, how, detail = refresh_fleet_list(dict(dir_cfg, fleet_sheet_lookback_days=1), today=today)
     out.append(('app sheet: past the lookback it falls back and says so',
-                got is None and how == 'fallback' and 'no legacy-modems.xlsx' in detail
+                got is None and how == 'fallback'
+                and 'no legacy-modems-all.xlsx or legacy-modems.xlsx' in detail
                 and 'XL01600_4GR4' in open(keep).read()))
     hdr = tempfile.mktemp(suffix='.csv')
     open(hdr, 'w').write('Gateway Name (Modem),status\nXL00001_4GR4,up\nXL01600_4GR4,up\n')
@@ -249,6 +250,19 @@ def selftest_selection():
     out.append(('fetch failure falls back and says why',
                 got is None and how == 'fallback' and 'fetch of' in detail
                 and 'XL01600_4GR4' in open(keep).read()))
+    # the -all workbook holds the whole fleet, so it wins over the plain one in the same folder
+    d0 = os.path.join(root, today.strftime('%Y-%m-%d'))
+    make_sheet(today, [1700])
+    all_rows = ''.join('<row><c t="inlineStr"><is><t>XL%05d_4GR4</t></is></c></row>' % i
+                       for i in list(range(1, 1461)) + [1750])
+    with zipfile.ZipFile(os.path.join(d0, 'legacy-modems-all.xlsx'), 'w') as z:
+        z.writestr('xl/worksheets/sheet1.xml',
+                   '<worksheet %s><sheetData>%s</sheetData></worksheet>' % (ns, all_rows))
+    got, how, detail = refresh_fleet_list(dir_cfg, today=today)
+    out.append(('app sheet: the -all workbook is preferred over the plain one',
+                how == 'built' and 'legacy-modems-all.xlsx' in detail
+                and 'XL01750_4GR4' in open(keep).read()))
+    os.remove(os.path.join(d0, 'legacy-modems-all.xlsx'))
     for q in (xp, outpath2, keep, thin, hdr, base_cfg['fleet_source_file']):
         try:
             os.remove(q)
@@ -614,17 +628,24 @@ def resolve_fleet_sheet(cfg, today=None):
     root = (cfg.get('fleet_sheet_dir') or '').strip()
     if not root:
         return None, 'no fleet_sheet_dir configured'
-    name = (cfg.get('fleet_sheet_name') or 'legacy-modems.xlsx').strip()
+    # fullest first: the -all workbook holds the whole fleet for the day, the plain
+    # workbook is often only a slice. The -all file is looked for across the whole
+    # window before the plain one is used, so a full sheet beats a thin one.
+    names = [n.strip() for n in str(cfg.get('fleet_sheet_names') or '').split(',') if n.strip()]
+    if not names:
+        names = [(cfg.get('fleet_sheet_name_all') or 'legacy-modems-all.xlsx').strip(),
+                 (cfg.get('fleet_sheet_name') or 'legacy-modems.xlsx').strip()]
     days = int(cfg.get('fleet_sheet_lookback_days') or 30)
     base = datetime.date.today() if today is None else today
-    for back in range(0, max(1, days) + 1):
-        day = base - datetime.timedelta(days=back)
-        cand = os.path.join(root, day.strftime('%Y-%m-%d'), name)
-        if os.path.isfile(cand):
-            if back == 0:
-                return cand, "today's sheet %s" % cand
-            return cand, 'sheet %s (%d day%s old)' % (cand, back, '' if back == 1 else 's')
-    return None, 'no %s under %s for the last %d day%s' % (name, root, days,
+    for name in names:
+        for back in range(0, max(1, days) + 1):
+            day = base - datetime.timedelta(days=back)
+            cand = os.path.join(root, day.strftime('%Y-%m-%d'), name)
+            if os.path.isfile(cand):
+                if back == 0:
+                    return cand, "today's sheet %s" % cand
+                return cand, 'sheet %s (%d day%s old)' % (cand, back, '' if back == 1 else 's')
+    return None, 'no %s under %s for the last %d day%s' % (' or '.join(names), root, days,
                                                            '' if days == 1 else 's')
 
 
