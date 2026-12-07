@@ -2198,7 +2198,8 @@ async function handleCore(req, res) {
       if (p === '/api/night/run' && method === 'POST') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 20_000);
-        const mode = String(b.mode || 'daily') === 'full' ? 'full' : (String(b.mode) === 'field' ? 'field' : 'daily');
+        const rawMode = String(b.mode || 'daily');
+        const mode = ['full', 'field', 'pull', 'discover'].indexOf(rawMode) >= 0 ? rawMode : 'daily';
         const r = nightStart(mode, user.name || user.email || '');
         if (r.error === 'busy') return json(res, 409, { error: 'busy', running: r.running, started_at: r.started_at, message: 'في مسح شغال دلوقتي، استنى يخلص' });
         if (r.error) return json(res, 400, { error: r.error, note: r.note || '' });
