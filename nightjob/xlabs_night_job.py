@@ -281,6 +281,26 @@ def selftest_selection():
                 [(x['serial'], x['err']) for x in rep['meter_fault_list']]
                 == [('222', 'Handshake request timeout')]
                 and rep['meters_never_read'] == 1))
+    tpath = os.path.join(os.path.dirname(db), 'field-targets.json')
+    with open(tpath, 'w', encoding='utf-8') as f2:
+        json.dump({'generated_at': 'test', 'deadline_ms': now_ms() + 60000,
+                   'window_start_ms': now_ms() - 3600000,
+                   'gateways': ['XL00001_4GR4', 'XL00001_4GR4', 'XL00002_4GR4'],
+                   'meters': [{'gwid': 'XL00001_4GR4', 'serial': '222', 'model': 'm'},
+                              {'gwid': 'XL00001_4GR4', 'serial': '222', 'model': 'm'},
+                              {'gwid': 'XL00002_4GR4', 'serial': '333'}]}, f2)
+    tg = read_field_targets(tpath)
+    out.append(('field: the target list is read with each modem and each meter once',
+                bool(tg) and tg['gateways'] == ['XL00001_4GR4', 'XL00002_4GR4']
+                and len(tg['meters']) == 2 and tg['meters'][0] == ('XL00001_4GR4', '222', 'm')))
+    j = Job(dict(cfg, topic_prefix='xlabs'), store, 1)
+    j.deadline_ms = now_ms() - 1
+    out.append(('field: nothing new starts once the window has closed',
+                j.past_deadline() is True and 'deadline' in str(j.abort_reason)))
+    j2 = Job(dict(cfg, topic_prefix='xlabs'), store, 1)
+    j2.deadline_ms = now_ms() + 60000
+    out.append(('field: inside the window the sweep keeps going', j2.past_deadline() is False))
+    os.remove(tpath)
     store.db.close()
     for q in (db, f):
         try:
@@ -780,6 +800,15 @@ class Job:
         self.lock = threading.Lock()
         self.gateways_done = 0
         self.meters_done = 0
+        # a field run has to stop inside its window: past this ms nothing new is started
+        self.deadline_ms = None
+
+    def past_deadline(self):
+        if self.deadline_ms and now_ms() >= self.deadline_ms:
+            if not self.abort_reason:
+                self.abort_reason = 'deadline reached: the window closed before the list was finished'
+            return True
+        return False
 
     # ---- connection ----
     def connect(self):
@@ -1029,7 +1058,7 @@ class Job:
         before = self.gateways_done
 
         def worker():
-            while not self.abort_reason:
+            while not self.abort_reason and not self.past_deadline():
                 with qlock:
                     if not queue:
                         return
@@ -1055,13 +1084,13 @@ class Job:
         before = self.meters_done
 
         def worker():
-            while not self.abort_reason:
+            while not self.abort_reason and not self.past_deadline():
                 with qlock:
                     if not queue:
                         return
                     gwid, meters = queue.pop(0)
                 for serial, model in meters:
-                    if self.abort_reason:
+                    if self.abort_reason or self.past_deadline():
                         return
                     self.check_meter(gwid, serial, model, attempts)
 
@@ -1166,6 +1195,91 @@ def load_meter_map(store, path):
     if rows:
         store.many('INSERT OR IGNORE INTO meters (gwid, serial, model) VALUES (?,?,?)', rows)
     return len(rows)
+
+
+def read_field_targets(path):
+    """The list the app builds for a field run: the day's offline modems and every problem meter, one entry each."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding='utf-8') as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    gws = {str(g).strip() for g in (data.get('gateways') or []) if str(g).strip()}
+    mtrs, seen = [], set()
+    for m in (data.get('meters') or []):
+        g = str(m.get('gwid') or '').strip()
+        s = str(m.get('serial') or '').strip()
+        if not g or not s or (g, s) in seen:
+            continue
+        seen.add((g, s))
+        mtrs.append((g, s, m.get('model') or None))
+    return {'generated_at': str(data.get('generated_at') or ''), 'gateways': sorted(gws),
+            'meters': mtrs, 'deadline_ms': data.get('deadline_ms'),
+            'window_start_ms': data.get('window_start_ms')}
+
+
+def run_field(cfg, store, args):
+    """The field sweep: the day's offline modems and every problem meter, each touched once (the store refuses a
+    second check in the same run), three attempts, and nothing new started after the window closes."""
+    targets = read_field_targets(cfg.get('field_targets_file'))
+    if not targets:
+        print('no %s: nothing to sweep' % cfg.get('field_targets_file'), file=sys.stderr)
+        return 2
+    gws, mtrs = targets['gateways'], targets['meters']
+    print('field targets from %s (built %s): %d offline modems, %d problem meters'
+          % (cfg.get('field_targets_file'), targets['generated_at'] or 'unknown',
+             len(gws), len(mtrs)), flush=True)
+    if not gws and not mtrs:
+        print('field targets are empty: nothing to do', flush=True)
+        return 0
+    if gws:
+        store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
+                   [(g, 'unknown') for g in gws])
+    run_id = open_run(store, 'field')
+    job = Job(cfg, store, run_id)
+    job.deadline_ms = targets.get('deadline_ms')
+    attempts = int(cfg['attempts'])
+    started = time.time()
+    try:
+        try:
+            job.connect()
+        except Exception as e:
+            print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                     (now_ms(), 'aborted', run_id))
+            return 2
+        print('connected to %s' % cfg['broker'], flush=True)
+        job.run_gateway_phase(gws, attempts, True, 'field phase 1, offline modems')
+        job.run_meter_phase(mtrs, attempts, 'field phase 2, problem meters, three retries')
+        store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                 (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+    asked_gw = store.one('SELECT count(*) FROM gateway_checks WHERE run_id=?', (run_id,))[0]
+    asked_m = store.one('SELECT count(*) FROM meter_checks WHERE run_id=?', (run_id,))[0]
+    answered_m = store.one("SELECT count(*) FROM meter_checks WHERE run_id=? AND result='answered'",
+                           (run_id,))[0]
+    rep = {'mode': 'field', 'generated_at': stamp(),
+           'targets_gateways': len(gws), 'targets_meters': len(mtrs),
+           'asked_gateways': asked_gw, 'asked_meters': asked_m, 'answered_meters': answered_m,
+           'still_problem': max(0, asked_m - answered_m),
+           'window_start_ms': targets.get('window_start_ms'), 'deadline_ms': job.deadline_ms,
+           'stopped': job.abort_reason or 'finished the list',
+           'minutes': round((time.time() - started) / 60.0, 1),
+           'published': job.pub_ok, 'failed': job.pub_fail, 'disconnects': job.disconnects}
+    if args.report:
+        with open(args.report + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+    print('field done: %d/%d modems asked, %d/%d meters asked, %d answered, stopped: %s (%.1f minutes)'
+          % (asked_gw, len(gws), asked_m, len(mtrs), answered_m, rep['stopped'], rep['minutes']),
+          flush=True)
+    return 0
 
 
 def readout(store, cfg):
@@ -1292,7 +1406,7 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
@@ -1320,6 +1434,9 @@ def main(argv=None):
         print('paho-mqtt is not installed (pip install -r xlabs_night_job_requirements.txt)',
               file=sys.stderr)
         return 2
+
+    if args.mode == 'field':
+        return run_field(cfg, store, args)
 
     seeded_gw, seeded_m = seed_state(store, cfg)
     if seeded_gw or seeded_m:

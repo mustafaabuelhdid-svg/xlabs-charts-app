@@ -228,7 +228,7 @@ const nightIngest = (jsonText) => {
 };
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: NIGHT_SLOTS.join(',') });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), schedule: [NIGHT_FIELD_SLOT].concat(NIGHT_SLOTS).join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   // lock across restarts: a run whose heartbeat is still fresh is live somewhere, so a second run must not start
@@ -236,7 +236,7 @@ const nightStart = (mode, byUser) => {
   if (live) return { error: 'busy', running: live.mode, started_at: live.started_at, run_id: live.id, lock: 'heartbeat' };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
   if (!nightReady()) return { error: 'setup_failed' };
-  const m = mode === 'full' ? 'full' : 'daily';
+  const m = mode === 'full' ? 'full' : (mode === 'field' ? 'field' : 'daily');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const logPath = path.join(NIGHT_DIR, 'logs', m + '-' + stamp + '.log');
   const out = fs.openSync(logPath, 'a');
@@ -249,7 +249,10 @@ const nightStart = (mode, byUser) => {
   child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.on('close', (code) => {
     let readout = null; let note = '';
-    if (code === 0) {
+    if (code === 0 && m === 'field') {
+      // a field sweep reports what it touched; it is not the daily readout and never moves the daily numbers
+      try { note = 'field run: ' + (JSON.parse(fs.readFileSync(report + '.json', 'utf8')).stopped || 'finished'); } catch { note = 'field run finished'; }
+    } else if (code === 0) {
       try { readout = nightIngest(fs.readFileSync(report + '.json', 'utf8')); } catch (e) { note = 'readout not ingested: ' + e.message; }
     } else note = code === 2 ? 'configuration problem (broker or paho-mqtt)' : 'exit ' + code;
     try { fs.closeSync(out); } catch {}
@@ -381,6 +384,51 @@ const nightReset = () => {
 // it stays on the Run now button. Each finished run ingests its readout, so the dashboard numbers move with it.
 // The 20:00 run is meant to refresh the meter map from the updated sheet first: that step is on hold until the
 // owner says how the sheet reaches the volume (a path, or a download link), so nothing fetches it yet.
+// the field sweep runs once a day at 08:00 Cairo and has to stop inside its window: 08:00 to 20:00
+const NIGHT_FIELD_SLOT = '08:00';
+const NIGHT_FIELD_END = '20:00';
+// Cairo wall clock -> absolute ms, so the job needs no timezone of its own
+const cairoWallMs = (day, hm) => {
+  const [y, mo, d] = String(day).split('-').map(Number);
+  const [h, mi] = String(hm).split(':').map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi, 0);
+  const off = (t) => {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).formatToParts(new Date(t));
+    const o = {}; for (const x of parts) o[x.type] = x.value;
+    return Date.UTC(+o.year, +o.month - 1, +o.day, (+o.hour) % 24, +o.minute, +o.second) - t;
+  };
+  let t = guess - off(guess);
+  return guess - off(t);
+};
+// the day's targets: every offline modem, and every meter with a problem of any kind, once each
+const nightFieldTargets = () => {
+  fs.mkdirSync(NIGHT_DIR, { recursive: true });
+  const gws = new Set(); const mtrs = []; const seenM = new Set();
+  const addM = (arr) => { for (const x of (Array.isArray(arr) ? arr : [])) {
+    const g = String((x && x.gwid) || '').trim(); const se = String((x && x.serial) || '').trim();
+    if (!g || !se) continue; const k = g + '|' + se; if (seenM.has(k)) continue;
+    seenM.add(k); mtrs.push({ gwid: g, serial: se, model: String((x && x.model) || '') });
+  } };
+  try {
+    const gw = legacyReadSurvey('night-survey-gateways.json') || {};
+    for (const g of (Array.isArray(gw.gateways) ? gw.gateways : [])) if (String(g.status || '') === 'offline' && g.gwid) gws.add(String(g.gwid));
+  } catch {}
+  try {
+    const fin = legacyReadSurvey('night-survey-final-readout.json') || {};
+    addM(fin.meter_fault_list); addM(fin.meters_offline_gateway_side_list); addM(fin.meters_offline_modem_list);
+  } catch {}
+  if (!mtrs.length) { // no readout: the survey's own problem rows are the list
+    const fl = fleetState();
+    if (fl) for (const r of db.prepare("SELECT gwid, serial, model FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(fl.id)) addM([{ gwid: r.gwid, serial: r.serial, model: r.model }]);
+  }
+  const day = nightCairoDay();
+  const payload = { generated_at: new Date().toISOString(), day,
+    window_start_ms: cairoWallMs(day, NIGHT_FIELD_SLOT), deadline_ms: cairoWallMs(day, NIGHT_FIELD_END),
+    gateways: [...gws].sort(), meters: mtrs };
+  const dest = path.join(NIGHT_DIR, 'field-targets.json');
+  fs.writeFileSync(dest + '.part', JSON.stringify(payload)); fs.renameSync(dest + '.part', dest);
+  return { gateways: payload.gateways.length, meters: mtrs.length, day, file: dest };
+};
 const NIGHT_SLOTS = ['17:45', '20:00'];
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
 const nightTick = () => {
@@ -389,13 +437,18 @@ const nightTick = () => {
     if (nightState.running) return;
     if (nightLiveRun()) return; // another process is running the job: the slot skips itself
     const hm = nightCairoHM();
-    if (!NIGHT_SLOTS.includes(hm)) return;
-    const slot = nightCairoDay() + ' ' + hm;
+    const field = hm === NIGHT_FIELD_SLOT;
+    if (!field && !NIGHT_SLOTS.includes(hm)) return;
+    const slot = nightCairoDay() + ' ' + hm + (field ? ' field' : '');
     nightSlotTable();
     if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(slot)) return;
     db.prepare('INSERT INTO night_slots(slot) VALUES(?)').run(slot);
-    const r = nightStart('daily', 'schedule ' + hm);
-    if (r.error) console.error('scheduled daily did not start:', r.error, r.note || '');
+    if (field) {
+      try { const t = nightFieldTargets(); console.log('field targets: ' + t.gateways + ' offline modems, ' + t.meters + ' problem meters'); }
+      catch (e) { console.error('field targets:', e.message); }
+    }
+    const r = nightStart(field ? 'field' : 'daily', 'schedule ' + hm);
+    if (r.error) console.error('scheduled ' + (field ? 'field' : 'daily') + ' did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
 setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref();
@@ -2026,6 +2079,14 @@ async function handleCore(req, res) {
         return json(res, 200, out);
       }
       if (p === '/api/night/status' && method === 'GET') return json(res, 200, nightStatus());
+      if (p === '/api/night/targets' && method === 'GET') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        // what the 08:00 field sweep would touch right now: the day's offline modems and every problem meter
+        try { const t = nightFieldTargets(); const j = JSON.parse(fs.readFileSync(t.file, 'utf8'));
+          return json(res, 200, { ok: true, day: t.day, gateways: t.gateways, meters: t.meters,
+            window_start_ms: j.window_start_ms, deadline_ms: j.deadline_ms, file: t.file }); }
+        catch (e) { return json(res, 500, { error: e.message }); }
+      }
       if (p === '/api/night/check' && method === 'POST') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 5000);
@@ -2038,7 +2099,7 @@ async function handleCore(req, res) {
       if (p === '/api/night/run' && method === 'POST') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 20_000);
-        const mode = String(b.mode || 'daily') === 'full' ? 'full' : 'daily';
+        const mode = String(b.mode || 'daily') === 'full' ? 'full' : (String(b.mode) === 'field' ? 'field' : 'daily');
         const r = nightStart(mode, user.name || user.email || '');
         if (r.error === 'busy') return json(res, 409, { error: 'busy', running: r.running, started_at: r.started_at, message: 'في مسح شغال دلوقتي، استنى يخلص' });
         if (r.error) return json(res, 400, { error: r.error, note: r.note || '' });
