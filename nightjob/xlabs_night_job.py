@@ -1223,13 +1223,14 @@ def read_field_targets(path):
 def run_field(cfg, store, args):
     """The field sweep: the day's offline modems and every problem meter, each touched once (the store refuses a
     second check in the same run), three attempts, and nothing new started after the window closes."""
-    targets = read_field_targets(cfg.get('field_targets_file'))
+    tpath = cfg.get('field_targets_file') or 'field-targets.json'
+    targets = read_field_targets(tpath)
     if not targets:
-        print('no %s: nothing to sweep' % cfg.get('field_targets_file'), file=sys.stderr)
+        print('no %s: nothing to sweep' % tpath, file=sys.stderr)
         return 2
     gws, mtrs = targets['gateways'], targets['meters']
     print('field targets from %s (built %s): %d offline modems, %d problem meters'
-          % (cfg.get('field_targets_file'), targets['generated_at'] or 'unknown',
+          % (tpath, targets['generated_at'] or 'unknown',
              len(gws), len(mtrs)), flush=True)
     if not gws and not mtrs:
         print('field targets are empty: nothing to do', flush=True)
