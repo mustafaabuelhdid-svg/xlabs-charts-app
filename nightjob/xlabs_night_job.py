@@ -239,7 +239,7 @@ def selftest_selection():
     got, how, detail = refresh_fleet_list(dict(dir_cfg, fleet_sheet_lookback_days=1), today=today)
     out.append(('app sheet: past the lookback it falls back and says so',
                 got is None and how == 'fallback'
-                and 'no legacy-modems-all.xlsx or legacy-modems.xlsx' in detail
+                and 'no legacy-modems' in detail and 'legacy-modems.xlsx' in detail
                 and 'XL01600_4GR4' in open(keep).read()))
     hdr = tempfile.mktemp(suffix='.csv')
     open(hdr, 'w').write('Gateway Name (Modem),status\nXL00001_4GR4,up\nXL01600_4GR4,up\n')
@@ -258,8 +258,8 @@ def selftest_selection():
     with zipfile.ZipFile(os.path.join(d0, 'legacy-modems-all.xlsx'), 'w') as z:
         z.writestr('xl/worksheets/sheet1.xml',
                    '<worksheet %s><sheetData>%s</sheetData></worksheet>' % (ns, all_rows))
-    got, how, detail = refresh_fleet_list(dir_cfg, today=today)
-    out.append(('app sheet: the -all workbook is preferred over the plain one',
+    got, how, detail = refresh_fleet_list(dict(dir_cfg, fleet_sheet_name_all='legacy-modems-all.xlsx'), today=today)
+    out.append(('app sheet: the -all workbook is preferred over the plain one when it is named in the config',
                 how == 'built' and 'legacy-modems-all.xlsx' in detail
                 and 'XL01750_4GR4' in open(keep).read()))
     os.remove(os.path.join(d0, 'legacy-modems-all.xlsx'))
@@ -633,8 +633,8 @@ def resolve_fleet_sheet(cfg, today=None):
     # window before the plain one is used, so a full sheet beats a thin one.
     names = [n.strip() for n in str(cfg.get('fleet_sheet_names') or '').split(',') if n.strip()]
     if not names:
-        names = [(cfg.get('fleet_sheet_name_all') or 'legacy-modems-all.xlsx').strip(),
-                 (cfg.get('fleet_sheet_name') or 'legacy-modems.xlsx').strip()]
+        all_name = (cfg.get('fleet_sheet_name_all') or '').strip()
+        names = ([all_name] if all_name else []) + [(cfg.get('fleet_sheet_name') or 'legacy-modems.xlsx').strip()]
     days = int(cfg.get('fleet_sheet_lookback_days') or 30)
     base = datetime.date.today() if today is None else today
     for name in names:

@@ -30,6 +30,6 @@
   "fleet_source_file": "fleet-sheet-latest.csv",
   "fleet_sheet_dir": "/data/legacy",
   "fleet_sheet_name": "legacy-modems.xlsx",
-  "fleet_sheet_name_all": "legacy-modems-all.xlsx",
+  "fleet_sheet_name_all": "",
   "fleet_sheet_lookback_days": 30
 }
