@@ -1397,6 +1397,36 @@ def scan_ids_for(cfg, args):
     return ['%s%0*d%s' % (pre, digits, i, suf) for i in range(first, last + 1)]
 
 
+def run_probe(cfg, store, args):
+    """One gateway, one meter-list read: print exactly what the device replies, so a missing meter list can be
+    seen instead of guessed. Read-only: a read/config carrying an empty meter list, nothing written."""
+    gwid = (getattr(args, 'only_gateways', '') or '').split(',')[0].strip()
+    if not gwid:
+        print('probe needs --only-gateways <gwid>', file=sys.stderr)
+        return 2
+    run_id = open_run(store, 'probe', resume=False)
+    job = Job(cfg, store, run_id)
+    try:
+        job.connect()
+    except Exception as e:
+        print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+        return 2
+    try:
+        body, rtt = job.request(gwid, 'config', build_meter_list_read(gwid), 15)
+        print('probe %s: reply after %.2fs' % (gwid, rtt), flush=True)
+        print('raw: %s' % (json.dumps(body, ensure_ascii=False)[:1500] if body else 'NO REPLY'), flush=True)
+        n = job.read_meter_list(gwid, 1, force=True)
+        print('meter list rows stored: %s' % n, flush=True)
+        rows = store.all('SELECT serial, model FROM device_meters WHERE gwid=? ORDER BY serial LIMIT 10', (gwid,))
+        print('device_meters: %s' % (rows,), flush=True)
+    finally:
+        try:
+            job.client.loop_stop(); job.client.disconnect()
+        except Exception:
+            pass
+    return 0
+
+
 def run_scan(cfg, store, args):
     """Ask every possible gateway id for its info and keep whoever answers, so the fleet list comes from the broker
     itself instead of any sheet. Only the read-only info command is sent: nothing is written to a device.
@@ -1951,7 +1981,7 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan', 'probe'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
@@ -1993,6 +2023,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if args.mode == 'probe':
+        return run_probe(cfg, store, args)
     if args.mode == 'scan':
         return run_scan(cfg, store, args)
     if args.mode == 'discover':

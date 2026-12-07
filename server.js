@@ -2353,6 +2353,21 @@ async function handleCore(req, res) {
         finally { try { if (jdb) jdb.close(); } catch {} }
         return json(res, 200, out);
       }
+      if (p === '/api/night/probe' && method === 'POST') {
+        // one gateway, one meter-list read, with the device's own reply printed back
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 5000);
+        const gw = String(b.gateway || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40);
+        if (!gw) return json(res, 400, { error: 'gateway required' });
+        return json(res, 200, await new Promise((resolve) => {
+          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'probe', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+          let out = '';
+          const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 100_000);
+          child.stdout.on('data', (x) => { out += x.toString(); });
+          child.stderr.on('data', (x) => { out += x.toString(); });
+          child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, gateway: gw, out: out.split('\n').filter(Boolean).slice(-25) }); });
+        }));
+      }
       if (p === '/api/night/fleet-from-scan' && method === 'POST') {
         // the fleet is what the broker answered: take the scan result, add today's new modems, write both the
         // list the runs read and the fleet-sheet record of it
