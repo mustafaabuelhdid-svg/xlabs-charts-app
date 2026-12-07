@@ -1142,18 +1142,10 @@ class Job:
                                      (gwid, str(serial)))
                 model = (row[0] if row else None) or ''
             if not str(model or '').strip():
-                ts = now_ms()
-                self.store.ex('INSERT OR REPLACE INTO meter_checks (run_id, gwid, serial, ts_ms, result, '
-                              'detail, rtt_ms) VALUES (?,?,?,?,?,?,?)',
-                              (self.run_id, gwid, str(serial), ts, 'no_model', NO_MODEL_LABEL, None))
-                self.store.ex('UPDATE meters SET last_result=?, last_result_ms=?, last_detail=?, '
-                              'last_seen_ms=?, last_err=?, last_rqid=?, last_attempt=?, state=?, '
-                              'state_reason=NULL WHERE gwid=? AND serial=?',
-                              ('no_model', ts, NO_MODEL_LABEL, ts, None, None, 0, NO_MODEL_LABEL,
-                               gwid, str(serial)))
-                with self.lock:
-                    self.meters_done += 1
-                return
+                # no model for this meter in the modem's own list or anywhere else. A model is not needed to
+                # ask: the read carries mt:'' and the device answers by serial. Ask anyway and keep the model
+                # unknown; never put a model in that the device did not give.
+                model = ''
         plan = self.timeout_plan('meter')
         result, detail, rtt_ms = 'timeout', '', None
         err, rqid, state = None, None, 'Meter timeout'
