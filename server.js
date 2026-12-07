@@ -209,7 +209,7 @@ const nightIngest = (jsonText) => {
 };
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: '' });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: NIGHT_SLOTS.join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
@@ -249,8 +249,25 @@ const nightCheck = (gwid) => new Promise((resolve) => {
   child.stderr.on('data', (b) => { out += b.toString(); });
   child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, gateway: gw, tail: out.split('\n').filter(Boolean).slice(-30).join('\n') }); });
 });
-// nothing is scheduled any more: the sweep runs only when someone presses the button
-const nightTick = () => { /* no cron, no timer, no 18:00 slot */ };
+// the daily runs twice a day, Cairo time: 17:45 and 20:00, daily mode only. The full sweep is never scheduled;
+// it stays on the Run now button. Each finished run ingests its readout, so the dashboard numbers move with it.
+// The 20:00 run is meant to refresh the meter map from the updated sheet first: that step is on hold until the
+// owner says how the sheet reaches the volume (a path, or a download link), so nothing fetches it yet.
+const NIGHT_SLOTS = ['17:45', '20:00'];
+const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
+const nightTick = () => {
+  try {
+    if (nightState.running) return;
+    const hm = nightCairoHM();
+    if (!NIGHT_SLOTS.includes(hm)) return;
+    const slot = nightCairoDay() + ' ' + hm;
+    nightSlotTable();
+    if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(slot)) return;
+    db.prepare('INSERT INTO night_slots(slot) VALUES(?)').run(slot);
+    const r = nightStart('daily', 'schedule ' + hm);
+    if (r.error) console.error('scheduled daily did not start:', r.error, r.note || '');
+  } catch (e) { console.error('nightTick:', e.message); }
+};
 setTimeout(() => { nightReady(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
 
 const MODEM_BLD = new Map();
