@@ -242,8 +242,16 @@ const nightStart = (mode, byUser) => {
   const out = fs.openSync(logPath, 'a');
   const report = path.join(NIGHT_DIR, 'readout-' + m + '-' + stamp);
   nightTable();
-  const child = require('child_process').spawn('python3', ['xlabs_night_job.py', m, '--report', report], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+  // the row goes in before the job starts so the job can name itself in its readout: the id the API shows and the id in the readout are the same one
   const id = db.prepare("INSERT INTO night_runs(mode, status, by_user, log, heartbeat) VALUES(?,?,?,?,CURRENT_TIMESTAMP)").run(m, 'running', String(byUser || ''), logPath).lastInsertRowid;
+  let child;
+  try {
+    child = require('child_process').spawn('python3', ['xlabs_night_job.py', m, '--report', report], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
+  } catch (e) {
+    try { fs.closeSync(out); } catch {}
+    try { db.prepare("UPDATE night_runs SET status='failed', finished_at=CURRENT_TIMESTAMP, exit_code=-1, note=? WHERE id=?").run('could not start the job: ' + e.message, id); } catch {}
+    return { error: 'spawn_failed', note: e.message };
+  }
   nightState.running = true; nightState.mode = m; nightState.startedAt = new Date().toISOString(); nightState.startedMs = Date.now(); nightState.child = child; nightState.log = logPath; nightState.runId = id;
   child.stdout.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
@@ -256,8 +264,9 @@ const nightStart = (mode, byUser) => {
       try { readout = nightIngest(fs.readFileSync(report + '.json', 'utf8')); } catch (e) { note = 'readout not ingested: ' + e.message; }
     } else note = code === 2 ? 'configuration problem (broker or paho-mqtt)' : 'exit ' + code;
     try { fs.closeSync(out); } catch {}
+    // a field run has no daily readout to ingest, so its success is its exit code, not the presence of a readout
     try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=?, heartbeat=NULL WHERE id=?')
-      .run(code === 0 && readout ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
+      .run(code === 0 && (m === 'field' || readout) ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
     nightState.running = false; nightState.mode = ''; nightState.child = null; nightState.runId = null;
   });
   return { ok: true, id, mode: m, log: logPath };
@@ -2111,6 +2120,21 @@ async function handleCore(req, res) {
         if (r.error === 'busy') return json(res, 409, { error: 'busy', running: r.running, started_at: r.started_at, message: 'في مسح شغال دلوقتي، استنى يخلص' });
         if (r.error) return json(res, 400, { error: r.error, note: r.note || '' });
         return json(res, 200, r);
+      }
+      if (p === '/api/night/readout' && method === 'GET') {
+        // the readout file a run wrote, read back from the file it left beside its log; admin only, nothing changes
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        nightTable();
+        const wantId = Number(url.searchParams.get('id') || 0);
+        const row = wantId
+          ? db.prepare('SELECT * FROM night_runs WHERE id=?').get(wantId)
+          : db.prepare('SELECT * FROM night_runs WHERE mode=? ORDER BY id DESC LIMIT 1').get(String(url.searchParams.get('mode') || 'daily'));
+        if (!row) return json(res, 404, { error: 'not found' });
+        const base = row.log ? path.basename(row.log).replace(/\.log$/, '') : '';
+        let text = '';
+        try { text = fs.readFileSync(path.join(NIGHT_DIR, 'readout-' + base + '.json'), 'utf8'); } catch {}
+        if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
+        return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
       }
       if (p === '/api/night/log' && method === 'GET') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });

@@ -1238,7 +1238,7 @@ def run_field(cfg, store, args):
     if gws:
         store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
                    [(g, 'unknown') for g in gws])
-    run_id = open_run(store, 'field')
+    run_id = open_run(store, 'field', resume=False)
     job = Job(cfg, store, run_id)
     job.deadline_ms = targets.get('deadline_ms')
     attempts = int(cfg['attempts'])
@@ -1264,11 +1264,23 @@ def run_field(cfg, store, args):
             pass
     asked_gw = store.one('SELECT count(*) FROM gateway_checks WHERE run_id=?', (run_id,))[0]
     asked_m = store.one('SELECT count(*) FROM meter_checks WHERE run_id=?', (run_id,))[0]
+    answered_gw = store.one("SELECT count(*) FROM gateway_checks WHERE run_id=? AND result='answered'",
+                            (run_id,))[0]
     answered_m = store.one("SELECT count(*) FROM meter_checks WHERE run_id=? AND result='answered'",
                            (run_id,))[0]
+    # what did not answer, grouped by the device's own words, so a run reports its failures and their kinds
+    m_fail = {str(k): n for k, n in store.all(
+        "SELECT COALESCE(NULLIF(TRIM(detail), ''), result) AS k, count(*) FROM meter_checks "
+        "WHERE run_id=? AND result<>'answered' GROUP BY k ORDER BY 2 DESC", (run_id,))}
+    g_fail = {str(k): n for k, n in store.all(
+        "SELECT COALESCE(NULLIF(TRIM(detail), ''), result) AS k, count(*) FROM gateway_checks "
+        "WHERE run_id=? AND result<>'answered' GROUP BY k ORDER BY 2 DESC", (run_id,))}
     rep = {'mode': 'field', 'generated_at': stamp(),
+           'run_id': run_id, 'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None),
            'targets_gateways': len(gws), 'targets_meters': len(mtrs),
-           'asked_gateways': asked_gw, 'asked_meters': asked_m, 'answered_meters': answered_m,
+           'asked_gateways': asked_gw, 'asked_meters': asked_m,
+           'answered_gateways': answered_gw, 'answered_meters': answered_m,
+           'meter_failures': m_fail, 'gateway_failures': g_fail,
            'still_problem': max(0, asked_m - answered_m),
            'window_start_ms': targets.get('window_start_ms'), 'deadline_ms': job.deadline_ms,
            'stopped': job.abort_reason or 'finished the list',
@@ -1277,8 +1289,8 @@ def run_field(cfg, store, args):
     if args.report:
         with open(args.report + '.json', 'w', encoding='utf-8') as f:
             json.dump(rep, f, ensure_ascii=False, indent=1)
-    print('field done: %d/%d modems asked, %d/%d meters asked, %d answered, stopped: %s (%.1f minutes)'
-          % (asked_gw, len(gws), asked_m, len(mtrs), answered_m, rep['stopped'], rep['minutes']),
+    print('field done (run %d): %d/%d modems asked, %d/%d meters asked, %d answered, stopped: %s (%.1f minutes)'
+          % (run_id, asked_gw, len(gws), asked_m, len(mtrs), answered_m, rep['stopped'], rep['minutes']),
           flush=True)
     return 0
 
@@ -1369,11 +1381,20 @@ def print_readout(rep, path=None):
 # main
 # ---------------------------------------------------------------------------
 
-def open_run(store, mode):
-    row = store.one("SELECT id FROM runs WHERE mode=? AND status='open' ORDER BY id DESC LIMIT 1", (mode,))
-    if row:
-        print('resuming run %d (%s)' % (row[0], mode), flush=True)
-        return row[0]
+def open_run(store, mode, resume=True):
+    """Daily and full runs resume a run a crash left open, so a restart carries on where it stopped.
+    A field run never does: its once-per-target rule is scoped to one run, so every field run starts
+    with an empty run id and touches every target again (a run left open by a killed process is closed first)."""
+    if resume:
+        row = store.one("SELECT id FROM runs WHERE mode=? AND status='open' ORDER BY id DESC LIMIT 1", (mode,))
+        if row:
+            print('resuming run %d (%s)' % (row[0], mode), flush=True)
+            return row[0]
+    else:
+        for (stale_id,) in store.all("SELECT id FROM runs WHERE mode=? AND status='open'", (mode,)):
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', stale_id))
+            print('closed run %d (%s), left open by a process that stopped; this run starts fresh'
+                  % (stale_id, mode), flush=True)
     cur = store.ex('INSERT INTO runs (mode, started_ms) VALUES (?,?)', (mode, now_ms()))
     print('started run %d (%s)' % (cur.lastrowid, mode), flush=True)
     return cur.lastrowid
