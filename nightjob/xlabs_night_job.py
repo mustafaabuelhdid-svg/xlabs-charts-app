@@ -127,6 +127,65 @@ def check_publish(topic, payload, prefix='xlabs/gw'):
     return True
 
 
+def selftest_selection():
+    """Prove the nightly selection: no meter of an offline modem is ever read, handshake set aside."""
+    import tempfile
+    out = []
+    db = tempfile.mktemp(suffix='.db')
+    store = Store(db)
+    cfg = dict(DEFAULTS)
+    store.many('INSERT INTO gateways (gwid, status) VALUES (?,?)',
+               [('XL00001_4GR4', 'online'), ('XL00002_4GR4', 'offline')])
+    store.many('INSERT INTO meters (gwid, serial, model, last_result, last_err, state) VALUES (?,?,?,?,?,?)',
+               [('XL00001_4GR4', '111', 'LUN-LSM10', 'answered', None, 'Online'),
+                ('XL00001_4GR4', '222', 'LUN-LSM10', 'error', 'Handshake request timeout',
+                 'Handshake request timeout'),
+                ('XL00001_4GR4', '333', 'LUN-LSM10', None, None, None),
+                ('XL00002_4GR4', '444', 'LUN-LSM10', None, None, None)])
+    job = Job(cfg, store, 1)
+    job.mark_offline_gateway_meters(['XL00002_4GR4'], 1)
+    row = store.one('SELECT last_result, state, state_reason FROM meters WHERE serial=?', ('444',))
+    out.append(('offline modem meter is a problem, no read sent',
+                row == ('modem_offline', 'No reason', 'modem is offline')))
+    out.append(('nightly leaves a never-read meter alone', problem_meters(store) == []))
+    out.append(('nightly with never-read allowed picks the unread meter',
+                [r[1] for r in problem_meters(store, include_never_read=True)] == ['333']))
+    full = sorted(r[1] for r in problem_meters(store, include_handshake=True, include_never_read=True))
+    out.append(('full run includes the handshake meter, not the offline modem one',
+                full == ['222', '333']))
+    out.append(('handshake dropped unless asked',
+                [r[1] for r in problem_meters(store, include_handshake=True)] == ['222']))
+    out.append(('handshake detection', is_handshake('Handshake request timeout')
+                and not is_handshake('Readout request timeout') and not is_handshake(None)))
+    f = tempfile.mktemp(suffix='.txt')
+    open(f, 'w').write('# today\nXL00003_4GR4 555\n\nXL00004_4GR4\nXL00005_4GR4,666 LUN-LSM40\n')
+    items = read_new_items(f)
+    out.append(('new items parse: gwid+serial, gwid alone, comma and model',
+                items == [('XL00003_4GR4', '555', None), ('XL00004_4GR4', None, None),
+                          ('XL00005_4GR4', '666', 'LUN-LSM40')]))
+    out.append(('missing new items file is skipped', read_new_items('/nonexistent/new_items.txt') == []))
+    rep = readout(store, cfg)
+    out.append(('readout: offline modem list has the modem meter with its reason',
+                rep['meters_offline_modem_list_count'] == 1
+                and rep['meters_offline_modem_list'][0]['reason'] == 'modem is offline'
+                and rep['meters_offline_modem_list'][0]['state'] == 'No reason'))
+    out.append(('readout: gateway side is the offline modem meter, no device error',
+                rep['meters_offline_gateway_side_list_count'] == 1
+                and rep['meters_offline_gateway_side_list'][0]['serial'] == '444'
+                and rep['meters_offline_gateway_side_list'][0]['err'] is None))
+    out.append(('readout: meter fault list keeps the handshake text, never-read is separate',
+                [(x['serial'], x['err']) for x in rep['meter_fault_list']]
+                == [('222', 'Handshake request timeout')]
+                and rep['meters_never_read'] == 1))
+    store.db.close()
+    for q in (db, f):
+        try:
+            os.remove(q)
+        except OSError:
+            pass
+    return out
+
+
 def selftest():
     """Prove the guard refuses everything that is not a read. No network."""
     gw = 'XL00001_4GR4'
@@ -176,6 +235,8 @@ def selftest():
     results.append(('topic outside the prefix refused',
                     not allowed(build_info(gw), 'cmd', topic='xlabs/gw2/%s/cmd' % gw)))
 
+    results.extend(selftest_selection())
+
     for name, good in results:
         print('%-44s %s' % (name, 'ok' if good else 'FAILED'))
     failed = [n for n, good in results if not good]
@@ -206,9 +267,14 @@ CREATE TABLE IF NOT EXISTS meters (
     model TEXT,
     first_seen_ms INTEGER,
     last_seen_ms INTEGER,
-    last_result TEXT,                          -- answered / timeout / error / odd_reply
+    last_result TEXT,                          -- answered / timeout / error / odd_reply / modem_offline
     last_result_ms INTEGER,
     last_detail TEXT,
+    last_err TEXT,                             -- the device's own error text, verbatim
+    last_rqid INTEGER,
+    last_attempt INTEGER,
+    state TEXT,                                -- what the dashboard shows: Online / Meter timeout / the device error / No reason
+    state_reason TEXT,                         -- set only when the state is not a device reading
     PRIMARY KEY (gwid, serial)
 );
 CREATE TABLE IF NOT EXISTS runs (
@@ -265,7 +331,15 @@ class Store:
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.db.commit()
+
+    def _migrate(self):
+        have = {r[1] for r in self.db.execute('PRAGMA table_info(meters)')}
+        for col, typ in (('last_err', 'TEXT'), ('last_rqid', 'INTEGER'), ('last_attempt', 'INTEGER'),
+                         ('state', 'TEXT'), ('state_reason', 'TEXT')):
+            if col not in have:
+                self.db.execute('ALTER TABLE meters ADD COLUMN %s %s' % (col, typ))
 
     def ex(self, sql, args=()):
         with self.lock:
@@ -298,6 +372,8 @@ DEFAULTS = {
     'password': '',
     'topic_prefix': 'xlabs/gw',
     'gateways_file': 'gateways.txt',
+    'new_items_file': 'new_items.txt',
+    'meter_map_file': 'meter_map.csv',
     'state_db': 'xlabs_night_job_state.db',
     'seed_file': 'xlabs_night_job_seed.json',
     'attempts': 3,
@@ -317,7 +393,7 @@ def load_config(path):
             cfg.update(json.load(f))
     cfg['username'] = os.environ.get('MQTT_USER') or cfg.get('username') or ''
     cfg['password'] = os.environ.get('MQTT_PASS') or cfg.get('password') or ''
-    for key in ('gateways_file', 'state_db', 'seed_file'):
+    for key in ('gateways_file', 'state_db', 'seed_file', 'meter_map_file', 'new_items_file'):
         if cfg.get(key) and not os.path.isabs(cfg[key]):
             cfg[key] = os.path.join(SCRIPT_DIR, cfg[key])
     return cfg
@@ -388,7 +464,6 @@ class Job:
         self.replies = {}
         self.reply_lock = threading.Lock()
         self.connected = threading.Event()
-        self.connect_error = None
         self.client = None
         self.pub_ok = 0
         self.pub_fail = 0
@@ -417,18 +492,10 @@ class Job:
         self.client = c
         if not self.connected.wait(20):
             raise RuntimeError('the broker did not confirm the connection')
-        if self.connect_error:
-            raise RuntimeError(self.connect_error)
         return c
 
     def _on_connect(self, c, u, flags, rc, properties=None):
-        code = getattr(rc, 'value', rc)
-        if code != 0:
-            # say why the broker refused us, so the log is not just "it did not confirm"
-            why = {1: 'wrong protocol version', 2: 'client id rejected', 3: 'broker unavailable',
-                   4: 'bad user name or password', 5: 'not authorised'}.get(code, 'refused')
-            self.connect_error = 'the broker refused the connection (code %s: %s)' % (code, why)
-            self.connected.set()
+        if getattr(rc, 'value', rc) != 0:
             return
         c.subscribe('%s/+/rsp' % self.prefix, qos=1)
         c.subscribe('%s/+/readings' % self.prefix, qos=1)
@@ -588,11 +655,14 @@ class Job:
             return
         plan = self.timeout_plan('meter')
         result, detail, rtt_ms = 'timeout', '', None
+        err, rqid, state = None, None, 'Meter timeout'
         for attempt in range(1, attempts + 1):
             if self.abort_reason:
                 return
             timeout = plan[min(attempt - 1, len(plan) - 1)]
-            body, rtt = self.request(gwid, 'cmd', build_meter_read(gwid, serial, model), timeout)
+            payload = build_meter_read(gwid, serial, model)
+            rqid = payload.get('rqid')
+            body, rtt = self.request(gwid, 'cmd', payload, timeout)
             if not body:
                 result = 'timeout'
                 detail = 'no reply to attempt %d of %d' % (attempt, attempts)
@@ -603,20 +673,40 @@ class Job:
                 d = {}
             rtt_ms = int(rtt * 1000)
             if d.get('st') == 'ok':
-                result, detail = 'answered', ''
+                result, detail, state = 'answered', '', 'Online'
+                err = None
                 break
             if d.get('st') == 'error':
-                result, detail = 'error', (d.get('err') or 'error')
+                err = d.get('err') or 'error'
+                result, detail, state = 'error', err, err
+                rqid = d.get('rqid', rqid)
                 continue
-            result, detail = 'odd_reply', body[:160]
+            result, detail, state = 'odd_reply', body[:160], 'Unexpected reply'
         ts = now_ms()
         self.store.ex('INSERT OR REPLACE INTO meter_checks (run_id, gwid, serial, ts_ms, result, detail, '
                       'rtt_ms) VALUES (?,?,?,?,?,?,?)',
                       (self.run_id, gwid, str(serial), ts, result, detail, rtt_ms))
-        self.store.ex('UPDATE meters SET last_result=?, last_result_ms=?, last_detail=?, last_seen_ms=? '
-                      'WHERE gwid=? AND serial=?', (result, ts, detail, ts, gwid, str(serial)))
+        self.store.ex('UPDATE meters SET last_result=?, last_result_ms=?, last_detail=?, last_seen_ms=?, '
+                      'last_err=?, last_rqid=?, last_attempt=?, state=?, state_reason=NULL '
+                      'WHERE gwid=? AND serial=?',
+                      (result, ts, detail, ts, err, rqid, attempt, state, gwid, str(serial)))
         with self.lock:
             self.meters_done += 1
+
+    def mark_offline_gateway_meters(self, gwids, run_id):
+        """Every meter of a modem that is offline is a problem by definition: no read is sent."""
+        n = 0
+        for gwid in gwids:
+            rows = self.store.all('SELECT serial FROM meters WHERE gwid=?', (gwid,))
+            for (serial,) in rows:
+                self.store.ex('UPDATE meters SET last_result=?, state=?, state_reason=?, '
+                              'last_result_ms=?, last_detail=? WHERE gwid=? AND serial=?',
+                              ('modem_offline', 'No reason', 'modem is offline', now_ms(),
+                               'modem is offline', gwid, str(serial)))
+                n += 1
+        print('offline modems: %d meters recorded as problems, reason "modem is offline", no read sent'
+              % n, flush=True)
+        return n
 
     # ---- phases ----
     def run_gateway_phase(self, gwids, attempts, want_meter_list, label):
@@ -696,10 +786,30 @@ def meters_of(store, gwids=None):
     return out
 
 
-def problem_meters(store, gwids=None):
-    """Meters whose last result was not a good reading, plus meters never read yet."""
-    sql = ("SELECT gwid, serial, model FROM meters WHERE last_result IS NULL "
-           "OR last_result <> 'answered'")
+HANDSHAKE = 'handshake'
+
+
+def is_handshake(detail):
+    return bool(detail) and HANDSHAKE in str(detail).lower()
+
+
+def problem_meters(store, gwids=None, include_handshake=False, include_never_read=False):
+    """Meters that came back as problems.
+
+    Meters of an offline modem are not here: they were never read and cannot be.
+    Handshake failures are set aside unless include_handshake is set (the full run).
+    A meter never read at all is not a problem that came back, so the nightly run leaves
+    it alone unless include_never_read is set (the full run reads every meter anyway).
+    """
+    if include_never_read:
+        sql = ("SELECT gwid, serial, model FROM meters WHERE (last_result IS NULL "
+               "OR (last_result <> 'answered' AND last_result <> 'modem_offline'))")
+    else:
+        sql = ("SELECT gwid, serial, model FROM meters WHERE (last_result IS NOT NULL "
+               "AND last_result <> 'answered' AND last_result <> 'modem_offline')")
+    if not include_handshake:
+        sql += " AND (last_err IS NULL OR lower(last_err) NOT LIKE '%%handshake%%')"
+
     rows = store.all(sql + ' ORDER BY gwid, serial')
     if gwids is None:
         return rows
@@ -707,16 +817,61 @@ def problem_meters(store, gwids=None):
     return [r for r in rows if r[0] in keep]
 
 
+def read_new_items(path):
+    """The day's new meters and modems, one per line: `gwid serial` or `gwid` alone.
+
+    A gwid alone means a new modem: its meter list is read, then its meters.
+    Blank lines and # comments are ignored. A missing file is not an error.
+    """
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.replace(',', ' ').replace('\t', ' ').split()
+            gwid = parts[0]
+            serial = parts[1] if len(parts) > 1 else None
+            model = ' '.join(parts[2:]) or None
+            out.append((gwid, serial, model))
+    return out
+
+
+def load_meter_map(store, path):
+    """Meter lists we hold from outside the broker (the meter sheet), one per line:
+    `gwid,serial[,model]`. Only fills meters we have no row for; never overwrites a reading.
+    A missing file is not an error."""
+    if not path or not os.path.exists(path):
+        return 0
+    rows = []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = [x.strip() for x in line.split(',')]
+            if len(parts) < 2 or not parts[0] or not parts[1]:
+                continue
+            rows.append((parts[0], parts[1], parts[2] if len(parts) > 2 and parts[2] else None))
+    if rows:
+        store.many('INSERT OR IGNORE INTO meters (gwid, serial, model) VALUES (?,?,?)', rows)
+    return len(rows)
+
+
 def readout(store, cfg):
     counts = dict(store.all('SELECT status, count(*) FROM gateways GROUP BY status'))
     fleet = len(read_fleet(cfg.get('gateways_file'))) or store.one('SELECT count(*) FROM gateways')[0]
-    meters = store.all('SELECT gwid, serial, model, last_result FROM meters')
-    online = [(g, str(s)) for g, s, m, r in meters if r == 'answered']
+    meters = store.all('SELECT gwid, serial, model, last_result, last_err, last_rqid, state, '
+                       'state_reason FROM meters')
+    online = [(g, str(s)) for g, s, m, r, e, q, st, sr in meters if r == 'answered']
     online_by_gw = {}
     for gwid, serial in online:
         online_by_gw[gwid] = online_by_gw.get(gwid, 0) + 1
-    never_read = [(g, str(s)) for g, s, m, r in meters if r is None]
-    offline = [(g, str(s), m) for g, s, m, r in meters if r is not None and r != 'answered']
+    never_read = [(g, str(s)) for g, s, m, r, e, q, st, sr in meters if r is None]
+    offline = [(g, str(s), m, e, q, st, sr) for g, s, m, r, e, q, st, sr in meters
+               if r is not None and r != 'answered']
     meter_side = [x for x in offline if online_by_gw.get(x[0], 0) > 0]
     gateway_side = [x for x in offline if online_by_gw.get(x[0], 0) == 0]
     no_list = [g for g, st in gateway_rows(store, ('online',))
@@ -736,8 +891,25 @@ def readout(store, cfg):
         'meters_offline_meter_side_gateways': len({x[0] for x in meter_side}),
         'meters_offline_gateway_side': len(gateway_side),
         'meters_offline_gateway_side_gateways': len({x[0] for x in gateway_side}),
-        'meter_fault_list': [{'gwid': g, 'serial': s, 'model': m} for g, s, m in sorted(meter_side)],
+        'meter_fault_list': [{'gwid': g, 'serial': s, 'model': m, 'err': e, 'rqid': q,
+                              'state': st or 'Meter timeout'}
+                             for g, s, m, e, q, st, sr in sorted(meter_side)],
         'gateway_fault_list': sorted({x[0] for x in gateway_side}),
+        'meters_offline_gateway_side_list': [
+            {'gwid': g, 'serial': s, 'model': m, 'err': e, 'rqid': q,
+             'state': 'No reason', 'reason': 'modem is offline'}
+            for g, s, m, e, q, st, sr in sorted(gateway_side)],
+        'meters_offline_gateway_side_list_count': len(gateway_side),
+        'meters_offline_modem_list': [
+            {'gwid': g, 'serial': s, 'model': m, 'err': None, 'rqid': None,
+             'state': 'No reason', 'reason': 'modem is offline'}
+            for g, s, m, e, q, st, sr in sorted(gateway_side) if sr == 'modem is offline'],
+        'meters_offline_modem_list_count': len(
+            [1 for x in gateway_side if x[6] == 'modem is offline']),
+        'meters_offline_modem_list_note': (
+            'Meters of the offline modems, taken from each modem\'s stored meter list or from the '
+            'meter sheet. Reason "modem is offline", state "No reason": the meter itself was never '
+            'asked, because its modem did not answer.'),
     }
 
 
@@ -790,6 +962,8 @@ def main(argv=None):
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
+    ap.add_argument('--plan', action='store_true',
+                    help='print exactly what this run would touch, then stop. No connection, no publish.')
     args = ap.parse_args(argv)
 
     if args.mode == 'selftest':
@@ -815,6 +989,10 @@ def main(argv=None):
         print('seeded state from %s: %d gateways, %d meters' % (cfg['seed_file'], seeded_gw, seeded_m),
               flush=True)
 
+    mapped = load_meter_map(store, cfg.get('meter_map_file'))
+    if mapped:
+        print('meter map from %s: %d meter rows offered' % (cfg['meter_map_file'], mapped), flush=True)
+
     fleet = read_fleet(cfg.get('gateways_file'))
     if fleet:
         store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
@@ -823,6 +1001,41 @@ def main(argv=None):
     if only:
         store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
                    [(g, 'unknown') for g in only])
+
+    if args.plan:
+        offline = [g for g, st in gateway_rows(store, ('offline',))]
+        offline = [g for g in offline if not only or g in set(only)]
+        full = args.mode == 'full'
+        prob = problem_meters(store, only, include_handshake=full, include_never_read=full)
+        allp = problem_meters(store, only, include_handshake=True, include_never_read=full)
+        hs = [r for r in allp if r not in prob]
+        new = read_new_items(cfg.get('new_items_file'))
+        if only:
+            new = [x for x in new if x[0] in set(only)]
+        off_meters = sum(store.one('SELECT count(*) FROM meters WHERE gwid=?', (g,))[0]
+                         for g in offline)
+        print('plan for mode %s - nothing is published in plan mode' % args.mode, flush=True)
+        if args.mode == 'full':
+            print('  1. ask every one of the %d modems online/offline'
+                  % store.one('SELECT count(*) FROM gateways')[0], flush=True)
+            print('  2. read the meter list of every online modem that has none', flush=True)
+            print('  3. read every meter once: %d meters'
+                  % store.one('SELECT count(*) FROM meters')[0], flush=True)
+            print('  4. three retries on %d problem meters, handshake included' % len(prob), flush=True)
+        else:
+            print('  1. ask the %d offline modems online/offline' % len(offline), flush=True)
+            print('  2. their %d meters recorded as problems, reason "modem is offline", '
+                  'state "No reason", no read sent' % off_meters, flush=True)
+            print('  3. %d new meters/modems from %s' % (len(new), cfg.get('new_items_file')), flush=True)
+            print('  4. three retries on %d problem meters' % len(prob), flush=True)
+            print('  set aside, not touched tonight: %d handshake failures' % len(hs), flush=True)
+            print('  not touched at all: every meter of every online modem '
+                  '(that is the Run now button)', flush=True)
+        for gwid, serial, model in prob[:10]:
+            print('    problem: %s %s %s' % (gwid, serial, model or ''), flush=True)
+        if len(prob) > 10:
+            print('    ... and %d more' % (len(prob) - 10), flush=True)
+        return 0
 
     run_id = open_run(store, args.mode)
     job = Job(cfg, store, run_id)
@@ -845,15 +1058,34 @@ def main(argv=None):
                                   attempts, True, 'phase 2, online gateways with no meter list')
             job.run_meter_phase(meters_of(store, only), 1, 'phase 3, every meter, one read each')
         else:
-            job.run_gateway_phase(keep([g for g, st in gateway_rows(store, ('offline',))]),
-                                  attempts, True, 'phase 1, offline gateways')
-            job.run_gateway_phase(keep([g for g, st in gateway_rows(store, ('online',))
-                                        if store.one('SELECT count(*) FROM meters WHERE gwid=?',
-                                                     (g,))[0] == 0]),
-                                  attempts, True, 'phase 2, online gateways with no meter list')
+            # nightly, in the fixed order: offline modems, their meters as problems,
+            # the day's new meters, then three retries on what is left. Never every meter.
+            offline_before = [g for g, st in gateway_rows(store, ('offline',))]
+            job.run_gateway_phase(keep(offline_before), attempts, True,
+                                  'phase 1, offline modems')
+            still_off = [g for g, st in gateway_rows(store, ('offline',))]
+            job.mark_offline_gateway_meters(keep(still_off), run_id)
 
-        label = 'phase 4, problem meters' if args.mode == 'full' else 'phase 3, problem meters'
-        job.run_meter_phase(problem_meters(store, only), attempts, label)
+            new = read_new_items(cfg.get('new_items_file'))
+            if only:
+                new = [x for x in new if x[0] in set(only)]
+            if new:
+                print('phase 2, %d new meters/modems added today' % len(new), flush=True)
+                store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
+                           [(g, 'unknown') for g in {x[0] for x in new}])
+                job.run_gateway_phase([g for g in {x[0] for x in new if x[1] is None}], attempts,
+                                      True, 'phase 2a, new modems, meter list')
+                job.run_meter_phase([x for x in new if x[1] is not None], 1,
+                                    'phase 2b, new meters, one read each')
+            else:
+                print('phase 2 skipped: no %s with new meters today'
+                      % cfg.get('new_items_file'), flush=True)
+
+        full = args.mode == 'full'
+        label = 'phase 4, problem meters, handshake included' if full \
+            else 'phase 3, problem meters, three retries'
+        job.run_meter_phase(problem_meters(store, only, include_handshake=full,
+                                           include_never_read=full), attempts, label)
 
         if job.abort_reason:
             print('stopped early: %s' % job.abort_reason, flush=True)

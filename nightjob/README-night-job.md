@@ -13,6 +13,8 @@ your own server; nothing here depends on anyone's laptop.
 | `gateways.txt` | the fleet list, one gateway id per line (1,446 ids) |
 | `xlabs_night_job_seed.json` | what we know today: every gateway's state and every meter's last result (1,446 gateways, 7,849 meters), so the first daily run is useful instead of blind |
 | `xlabs_night_job_state.db` | created on first run. All state lives here |
+| `meter_map.csv` | meter lists we hold from the sheet, `gwid,serial,model` one per line (7,602 rows, 1,257 gateways). Fills in meters for modems we have never seen online. Optional |
+| `new_items.txt` | the day's new meters and modems, dropped in by hand. Optional, see below |
 
 Put all of them in one directory. The script reads and writes only that directory.
 
@@ -23,8 +25,9 @@ python3 -m pip install -r xlabs_night_job_requirements.txt
 python3 xlabs_night_job.py selftest
 ```
 
-`selftest` needs no network and no broker. It prints 20 checks and fails loudly if anything
-other than a read could ever be published.
+`selftest` needs no network and no broker. It prints 31 checks and fails loudly if anything
+other than a read could ever be published, or if the nightly run would ever read a meter that
+it is not supposed to touch.
 
 ## Configure
 
@@ -51,21 +54,46 @@ the same time; meters on one gateway are always read one after another.
 ## Modes
 
 ```
-python3 xlabs_night_job.py daily      # the 18:00 run
-python3 xlabs_night_job.py full       # a full sweep, only when someone presses the button
-python3 xlabs_night_job.py readout    # print the four numbers from stored state, no network
+python3 xlabs_night_job.py daily      # the nightly run
+python3 xlabs_night_job.py full       # every meter of every online modem, only on the button
+python3 xlabs_night_job.py daily --plan    # say exactly what tonight would touch, no connection
+python3 xlabs_night_job.py readout    # print the numbers from stored state, no network
 python3 xlabs_night_job.py selftest   # prove the read-only guard, no network
 ```
 
-`daily` does exactly this, in this order:
+`daily` does exactly this, in this order, and nothing else:
 
-1. every gateway currently known offline, 3 tries each
-2. every online gateway that still has no meter list, 3 tries each
-3. every meter currently known to be a problem, 3 tries each
-4. the four numbers
+1. ask every modem currently known offline whether it is online now, 3 tries each
+2. every meter of a modem that is still offline goes in as a problem, reason
+   `modem is offline`, state `No reason`. No read is sent to it, because the modem is not there
+3. the day's new meters and modems from `new_items.txt`, one read each
+4. three retries on the meters that came back as problems last time. A meter that reads is
+   online again. Handshake failures are set aside and not retried
+5. the numbers
 
-`full` adds a sweep of every gateway in `gateways.txt` and one read of every meter, then
-retries whatever failed, then prints the same four numbers.
+`daily` never reads the meters of a healthy online modem. It does not ask a healthy modem
+anything at all. `--plan` prints that list without connecting to the broker, so anyone can see
+the night's work before it runs.
+
+`full` is the Run now button: it asks every modem in `gateways.txt`, reads the meter list of
+every online modem that has none, reads every meter once, then retries every problem with the
+handshake failures included. That is the only path that touches the whole fleet.
+
+### The day's new meters: `new_items.txt`
+
+One per line, plain text, next to the script. The file is read at the start of each `daily` run
+and then left alone; the job never edits or deletes it, so empty it yourself when the day's
+list is done, or leave it and the same meters are read again the next night (harmless, one
+read each).
+
+```
+XL01448_4GR4 77788899        # a new meter on a known modem: one read
+XL01448_4GR4                 # a new modem: its meter list is read, then its meters
+XL01448_4GR4 77788899 LUN-LSM10   # model is optional, it is passed through in the read
+```
+
+Commas work as well as spaces. Blank lines and lines starting with `#` are ignored. If the
+file is absent the step is skipped, so a night with nothing new needs no file.
 
 Exit code is 0 when the run finished, 2 on a configuration problem (no broker, no paho-mqtt),
 and 1 only if the selftest fails. A run that the broker interrupts stops itself, leaves its
@@ -113,3 +141,18 @@ from what is already known rather than from nothing.
 
 A meter the fleet reports on its readings topic is added to the state automatically, even if it
 was missing from that gateway's meter list. That is how new meters show up without a full sweep.
+
+## What a meter's state says
+
+The dashboard gets one state per meter, and the state is never invented:
+
+| state | when |
+| --- | --- |
+| `Online` | the meter answered the read with `st: ok` |
+| `Meter timeout` | nothing came back at all, three times |
+| the device's own words | the modem answered with `st: error`; the text is copied verbatim, and only these four have ever been seen: `Handshake request timeout`, `Readout request timeout`, `Failed to decode identification response`, `Readout response parse error` |
+| `No reason` | the meter was never asked, because its modem is offline. The reason on the row is `modem is offline` |
+
+`Handshake request timeout` is a modem that could not finish talking to the meter. It is kept
+apart from `Meter timeout` (silence), it is not retried on a schedule, and it is retried only
+by the Run now button. Api Status and Disabled from the sheet are never used as a device reason.

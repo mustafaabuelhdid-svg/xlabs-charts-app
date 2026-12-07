@@ -1089,7 +1089,7 @@ async function viewLegacyDash() {
         state.nightMsg = ''; const poll = () => setTimeout(async () => { render(); if (window.__nightRunning) poll(); }, 5000); poll();
       } }, label);
     return h('div', { class: 'card w-full' },
-      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('يومي 18:00 القاهرة', 'daily 18:00 Cairo'))),
+      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('مفيش جدولة · بالزرار بس', 'not scheduled · button only'))),
       h('div', { class: 'cardbody' },
         !night.python ? h('p', { class: 'notice' }, L('بايثون مش موجود في الصورة، فالمسح مش هيشتغل.', 'python3 is not in the image, so the job cannot run.')) : null,
         run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + (run.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))

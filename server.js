@@ -173,7 +173,7 @@ const legacyReadSurvey = (name) => {
 // ---- the packaged night job: a read-only survey script run as a subprocess, never imported ----
 const NIGHT_SRC = path.join(__dirname, 'nightjob');
 const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
-const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'xlabs_night_job_seed.json'];
+const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'xlabs_night_job_seed.json', 'meter_map.csv'];
 const nightReady = () => {
   try {
     fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });
@@ -181,7 +181,7 @@ const nightReady = () => {
     // otherwise a fixed script would never reach a volume that already has the old copy
     for (const f of NIGHT_FILES) {
       const d = path.join(NIGHT_DIR, f); const src = path.join(NIGHT_SRC, f);
-      const refresh = f === 'xlabs_night_job.py';
+      const refresh = f === 'xlabs_night_job.py' || f === 'meter_map.csv';
       if (!fs.existsSync(d)) fs.copyFileSync(src, d);
       else if (refresh) {
         try { const a = fs.readFileSync(src); const b = fs.readFileSync(d); if (!a.equals(b)) fs.copyFileSync(src, d); } catch {}
@@ -209,7 +209,7 @@ const nightIngest = (jsonText) => {
 };
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: 'daily 18:00 Africa/Cairo' });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: '' });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
@@ -237,17 +237,8 @@ const nightStart = (mode, byUser) => {
   });
   return { ok: true, id, mode: m, log: logPath };
 };
-// the daily 18:00 Cairo run; a run-now press is never blocked by it beyond the one-run-at-a-time rule
-const nightTick = () => {
-  try {
-    if (nightCairoHM() !== '18:00') return;
-    const last = nightLastRun('daily');
-    const lastDay = last && last.started_at ? String(last.started_at).slice(0, 10) : '';
-    if (lastDay === nightCairoDay()) return;
-    if (nightState.running) return;
-    nightStart('daily', 'schedule');
-  } catch {}
-};
+// nothing is scheduled any more: the sweep runs only when someone presses the button
+const nightTick = () => { /* no cron, no timer, no 18:00 slot */ };
 setTimeout(() => { nightReady(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
 
 const MODEM_BLD = new Map();
