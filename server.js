@@ -249,39 +249,58 @@ const nightCheck = (gwid) => new Promise((resolve) => {
   child.stderr.on('data', (b) => { out += b.toString(); });
   child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, gateway: gw, tail: out.split('\n').filter(Boolean).slice(-30).join('\n') }); });
 });
-// Rebuild the night job's fleet list and seed from the survey files the app already holds, so a cleared state
-// rebuilds on the real current fleet instead of an old export.
+// Rebuild the night job's fleet list and seed from the survey the app holds: every gateway with the meter list
+// the modem itself reported, plus the meter sheet for the offline modems whose list was never read.
 const nightRebuildSeed = () => {
   fs.mkdirSync(NIGHT_DIR, { recursive: true });
   const gws = legacyReadSurvey('night-survey-gateways.json') || {};
   const fin = legacyReadSurvey('night-survey-final-readout.json') || {};
+  const list = Array.isArray(gws.gateways) ? gws.gateways : [];
   const gwids = []; const seenGw = new Set();
-  const pushGw = (gwid, status) => { const g = String(gwid || '').trim(); if (!g || seenGw.has(g)) return; seenGw.add(g); gwids.push({ gwid: g, status: String(status || 'unknown') }); };
-  for (const g of (Array.isArray(gws.gateways) ? gws.gateways : [])) pushGw(g.gwid, g.status);
-  for (const g of (Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list : [])) pushGw(g, 'offline');
+  for (const g of list) {
+    const gw = String(g.gwid || '').trim();
+    if (!gw || seenGw.has(gw)) continue;
+    seenGw.add(gw); gwids.push({ gwid: gw, status: String(g.status || 'unknown') });
+  }
   const meters = new Map();
+  const key = (gw, se) => gw + '|' + se;
   const addM = (gwid, serial, model, result, detail, state, reason) => {
     const g = String(gwid || '').trim(); const s = String(serial == null ? '' : serial).trim();
     if (!g || !s) return;
-    const cur = meters.get(s);
-    meters.set(s, { gwid: g, serial: s, model: model || (cur && cur.model) || null, last_result: result,
+    meters.set(key(g, s), { gwid: g, serial: s, model: model || null, last_result: result,
       last_detail: detail || '', state: state || null, state_reason: reason || null });
   };
+  for (const g of list) {
+    const gw = String(g.gwid || '').trim(); const offline = String(g.status || '') === 'offline';
+    for (const m of (Array.isArray(g.meters) ? g.meters : [])) {
+      if (offline) addM(gw, m.serial, m.model, 'timeout', '', 'No reason', 'modem is offline');
+      else addM(gw, m.serial, m.model, 'answered', '');
+    }
+  }
+  // the meter sheet fills the offline modems whose meter list was never read; it is not used to invent a list for
+  // an online modem, because those are unknown, not clean
+  const offlineGw = new Set(gwids.filter((g) => g.status === 'offline').map((g) => g.gwid));
   try {
     const csv = fs.readFileSync(path.join(NIGHT_SRC, 'meter_map.csv'), 'utf8').split('\n');
-    for (const line of csv.slice(1)) { const c = line.split(','); if (c.length >= 2 && c[0] && !c[0].startsWith('#')) addM(c[0], c[1], c[2], 'answered', ''); }
+    for (const line of csv.slice(1)) {
+      const c = line.split(','); if (c.length < 2 || !c[0] || c[0].startsWith('#')) continue;
+      if (offlineGw.has(c[0])) addM(c[0], c[1], c[2], 'timeout', '', 'No reason', 'modem is offline');
+    }
   } catch {}
+  // the survey's own fault lists decide what is a problem; the meter lists above never do
   for (const m of (Array.isArray(fin.meter_fault_list) ? fin.meter_fault_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', m.err || '', 'Meter timeout', null);
   for (const m of (Array.isArray(fin.meters_offline_gateway_side_list) ? fin.meters_offline_gateway_side_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', m.err || '', 'No reason', null);
   for (const m of (Array.isArray(fin.meters_offline_modem_list) ? fin.meters_offline_modem_list : [])) addM(m.gwid, m.serial, m.model, 'timeout', '', 'No reason', 'modem is offline');
-  const seed = { generated_from: 'rebuilt from the meter map plus the survey fault lists at ' + new Date().toISOString(), gateways: gwids, meters: [...meters.values()] };
+  const rows = [...meters.values()];
+  const seed = { generated_from: 'rebuilt from the gateway survey meter lists plus the meter sheet for offline modems, ' + new Date().toISOString(), gateways: gwids, meters: rows };
   const put = (file, text) => { const d = path.join(NIGHT_DIR, file); fs.writeFileSync(d + '.part', text); fs.renameSync(d + '.part', d); };
   put('gateways.txt', gwids.map((g) => g.gwid).join('\n') + '\n');
   put('xlabs_night_job_seed.json', JSON.stringify(seed));
   return { gateways: gwids.length, gateways_online: gwids.filter((g) => g.status === 'online').length,
-    gateways_offline: gwids.filter((g) => g.status === 'offline').length, meters: seed.meters.length,
-    meters_answered: seed.meters.filter((m) => m.last_result === 'answered').length,
-    meters_problem: seed.meters.filter((m) => m.last_result !== 'answered').length };
+    gateways_offline: gwids.filter((g) => g.status === 'offline').length, meters: rows.length,
+    meters_answered: rows.filter((m) => m.last_result === 'answered').length,
+    meters_problem: rows.filter((m) => m.last_result !== 'answered').length,
+    gateways_with_meter_list: list.filter((g) => Array.isArray(g.meters) && g.meters.length).length };
 };
 // Clear the stale state and let the job rebuild it from the rebuilt seed plus the meter map. Admin only.
 const nightReset = () => {
@@ -1532,6 +1551,7 @@ async function handleCore(req, res) {
         return json(res, 200, nightReset());
       }
       if (p === '/api/night/run' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 20_000);
         const mode = String(b.mode || 'daily') === 'full' ? 'full' : 'daily';
         const r = nightStart(mode, user.name || user.email || '');
@@ -1540,6 +1560,7 @@ async function handleCore(req, res) {
         return json(res, 200, r);
       }
       if (p === '/api/night/log' && method === 'GET') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const l = nightLastRun(String(url.searchParams.get('mode') || 'daily'));
         let tail = '';
         try { tail = l && l.log ? fs.readFileSync(l.log, 'utf8').split('\n').slice(-40).join('\n') : ''; } catch {}

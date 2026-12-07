@@ -1059,6 +1059,7 @@ async function viewLegacyDash() {
   // order fixed by the owner: header totals, then the Modems block, then the Meters block with its problem detail
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
   const d = await api('/api/legacy/dash?all=1').catch((e) => ({ error: e.message }));
+  const isAdmin = !!(state.me && state.me.role === 'admin');
   const night = await api('/api/night/status').catch(() => null);
   window.__nightRunning = !!(night && night.running);
   const err = d.error || (!d.available ? L('مفيش ملفات مرفوعة بعد', 'No files uploaded yet') : '');
@@ -1099,10 +1100,12 @@ async function viewLegacyDash() {
               + (last.note ? ' · ' + last.note : '')) : h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('مفيش مسح اتشغل لسه.', 'no run yet.'))),
         ro ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('أرقام آخر مسح: ', 'last run numbers: ') + fmt(ro.modems_online) + '/' + fmt(ro.modems_total) + ' ' + L('مودم أونلاين', 'modems online') + ' · ' + L('عدادات ', 'meters ') + fmt(ro.meters_online) + '/' + fmt(ro.meters_total) + ' · ' + L('أوفلاين ', 'offline ') + fmt(ro.meters_offline) + ' · ' + L('فيها مشكلة ', 'with a problem ') + fmt(ro.meters_offline_meter_side)) : null,
         state.nightMsg ? h('p', { class: 'notice' }, state.nightMsg) : null,
-        h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' },
-          startBtn('daily', L('شغّل دلوقتي', 'Run now'), 'on'),
-          startBtn('full', L('المسح الكامل (تقيل)', 'Full sweep (heavy)'), ''),
-          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))));
+        isAdmin
+          ? h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' },
+              startBtn('daily', L('شغّل دلوقتي', 'Run now'), 'on'),
+              startBtn('full', L('المسح الكامل (تقيل)', 'Full sweep (heavy)'), ''),
+              h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))
+          : h('span', { class: 'muted', style: 'font-size:var(--fs-small)' }, L('أزرار المسح للأدمن بس.', 'the sweep buttons are admin only.'))));
   })();
   return [h('div', { class: 'hero' }, h('h1', {}, 'Dashboard'), h('div', { class: 'sub' }, 'Legacy Modem · ' + L('الإجمالي الكامل', 'full total') + (S ? ' · ' + svMeta : ''))),
     top, nightCard];
