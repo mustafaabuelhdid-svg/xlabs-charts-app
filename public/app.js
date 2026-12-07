@@ -893,6 +893,8 @@ const lfCsv = (name, head, rows) => {
 const lfChips = (items, cur, pick) => h('div', { class: 'lchips' }, items.map(([k, label, n]) => h('button', { type: 'button', class: 'lchip' + (cur === k ? ' on' : ''), onclick: () => pick(k) },
   h('span', {}, label), n == null ? null : h('b', {}, fmt(n)))));
 const lfPill = (st, L) => st === 'online' ? h('span', { class: 'lpill on' }, L('أونلاين', 'Online')) : st === 'offline' ? h('span', { class: 'lpill off' }, L('أوفلاين', 'Offline')) : h('span', { class: 'lpill unk' }, L('لسه مش معروف', 'not known yet'));
+// the final readout names no free-text detail, so a fault reads as what it is: the meter did not answer the survey
+const lfProb = (p, L) => p === 'survey_no_reply' ? L('ماردّش على المسح', 'no reply in the survey') : p;
 const lfSearch = (val, onType, ph) => h('input', { class: 'lsearch', type: 'search', value: val || '', placeholder: ph, oninput: (e) => onType(e.target.value) });
 async function viewLegacyModems() {
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
@@ -939,7 +941,7 @@ async function viewLegacyMeters() {
     h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('الحالة', 'Status')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('الوقت', 'Time')))),
     h('tbody', {}, shown.map((r) => h('tr', {},
       h('td', { dir: 'ltr' }, r.gwid), h('td', {}, bld(r)), h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
-      h('td', {}, lfPill(r.status, L)), h('td', { class: r.problem ? 'lprob' : 'muted' }, r.problem || '—'), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))));
+      h('td', {}, lfPill(r.status, L)), h('td', { class: r.problem ? 'lprob' : 'muted' }, r.problem ? lfProb(r.problem, L) : '—'), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))));
   const hasStatus = rows.some((r) => r.status === 'online' || r.status === 'offline');
   const counts = { online: hasStatus ? rows.filter((r) => r.status === 'online').length : null, offline: hasStatus ? rows.filter((r) => r.status === 'offline').length : null, problem: rows.filter((r) => !!r.problem).length };
   return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters') + ' · ' + fmt(list.length)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
@@ -951,7 +953,7 @@ async function viewLegacyMeters() {
       h('div', { class: 'ltools' },
         list.length > shown.length ? h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltTake = take + 100; state.tabAnim = false; render(); } }, L('اعرض المزيد', 'Show more')) : null,
         h('button', { class: 'btn sm', type: 'button', onclick: () => lfCsv('legacy-meters.csv', [L('المودم', 'Modem'), L('العمارة', 'Building'), L('العداد', 'Meter'), L('الموديل', 'Model'), L('الحالة', 'Status'), L('المشكلة', 'Problem'), L('الوقت', 'Time')],
-          list.map((r) => [r.gwid, r.building || L('غير مذكور', 'not listed'), r.serial, r.model, r.status === 'online' ? L('أونلاين', 'Online') : r.status === 'offline' ? L('أوفلاين', 'Offline') : L('لسه مش معروف', 'not known yet'), r.problem || '', lfTime(r.at)])) }, L('تصدير Excel', 'Export to Excel')))))];
+          list.map((r) => [r.gwid, r.building || L('غير مذكور', 'not listed'), r.serial, r.model, r.status === 'online' ? L('أونلاين', 'Online') : r.status === 'offline' ? L('أوفلاين', 'Offline') : L('لسه مش معروف', 'not known yet'), r.problem ? lfProb(r.problem, L) : '', lfTime(r.at)])) }, L('تصدير Excel', 'Export to Excel')))))];
 }
 /* dashboard under Legacy Modem: totals are real, the online/offline split waits for its source (clear placeholder, no made-up numbers) */
 const dashPh = (what) => h('span', { class: 'muted' }, '—');
@@ -1001,7 +1003,7 @@ async function viewLegacyDash() {
         h('td', { dir: 'ltr' }, r.gwid),
         h('td', {}, r.building ? h('span', {}, r.building, r.more_buildings ? h('span', { class: 'muted' }, ' +' + r.more_buildings) : null) : h('span', { class: 'muted' }, L('غير مذكور', 'not listed'))),
         h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
-        h('td', { class: 'lprob' }, r.problem), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))))
+        h('td', { class: 'lprob' }, lfProb(r.problem, L)), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))))
       : h('p', { class: 'notice' }, L('مفيش عدادات فيها مشكلة في المسح الحالي.', 'No meters with a problem in the current survey.')),
     probs.length > probShown.length ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-end' },
       h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltFilter = 'problem'; state.ltTake = 50; state.tab = 'legacy-meters'; state.tabAnim = true; render(); } },
@@ -1012,7 +1014,7 @@ async function viewLegacyDash() {
       err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis four' },
         tile(L('عدد العدادات', 'Total meters'), S ? num(S.meters) : unknown(), S ? L('عدادات مربوطة بمودمات في المسح', 'meters linked to modems in the survey') : ''),
         tile(L('أونلاين', 'Online'), S ? num(S.meters_online) : unknown(), S ? L('عداد ردّ على المسح', 'meter answered the survey') : ''),
-        tile(L('أوفلاين', 'Offline'), S ? num(S.meters_offline) : unknown(), S ? L('عداد ماردّش', 'meter did not answer') : ''),
+        tile(L('أوفلاين', 'Offline'), S ? num(S.meters_offline) : unknown(), S ? (S.meters_offline_dead != null ? L('منهم ' + fmt(S.meters_offline_dead) + ' عدادات على ' + fmt(S.dead_gateways) + ' مودم ميت', fmt(S.meters_offline_dead) + ' of them are meters on ' + fmt(S.dead_gateways) + ' dead modems') : L('عداد ماردّش', 'meter did not answer')) : ''),
         tile(L('عدادات فيها مشكلة', 'Meters with problems'), S ? num(S.meters_problem) : unknown(), S ? L('على مودمات المسح', 'across the surveyed modems') : '')),
       pieBox(S ? [{ label: L('أونلاين', 'Online'), value: S.meters_online }, { label: L('أوفلاين', 'Offline'), value: S.meters_offline }] : null),
       probTable,

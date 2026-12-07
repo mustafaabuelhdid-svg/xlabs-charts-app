@@ -193,8 +193,17 @@ const legacyMeterRows = (plan) => {
   const bmap = plan.days.length ? legacyModemBuildings(plan) : new Map();
   const models = new Map();
   for (const w of (p1 && p1.worst_meters) || []) if (w && w.serial) models.set(String(w.serial), w);
+  // the final readout is the owner's last word on which meters are really bad: 202 meter-side faults, the rest of the offline meters sit on dead modems
+  const fin = legacyReadSurvey('night-survey-final-readout.json');
+  const finalList = fin && Array.isArray(fin.meter_fault_list) ? fin.meter_fault_list : null;
+  const deadGw = new Set(fin && Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list.map(String) : []);
   const bad = new Map(); const badRows = [];
-  if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) {
+  if (finalList) for (const x of finalList) {
+    const bs = [...(bmap.get(String(x.gwid)) || [])];
+    bad.set(String(x.gwid) + '|' + String(x.serial), 'survey_no_reply');
+    badRows.push({ gwid: String(x.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1),
+      serial: String(x.serial || ''), model: String(x.model || ''), problem: 'survey_no_reply', at: '' });
+  } else if (dl && Array.isArray(dl.still_bad)) for (const x of dl.still_bad) {
     const w = models.get(String(x.serial)) || {};
     const prob = String(x.detail || w.detail || x.result || '');
     bad.set(String(x.gwid) + '|' + String(x.serial), prob);
@@ -210,7 +219,7 @@ const legacyMeterRows = (plan) => {
       const serial = String(m.serial || m.meter || '');
       const bk = String(g.gwid) + '|' + serial;
       const prob = bad.has(bk) ? bad.get(bk) : '';
-      const st = bad.has(bk) ? 'offline' : gwOffline ? 'offline' : 'online';
+      const st = bad.has(bk) ? 'offline' : (gwOffline || deadGw.has(String(g.gwid))) ? 'offline' : 'online';
       rows.push({ gwid: String(g.gwid || ''), building: bs[0] || '', more_buildings: Math.max(0, bs.length - 1), serial,
         model: String(m.model || (models.get(serial) || {}).model || ''), status: st, problem: prob,
         at: String(m.device_at || m.ts || '') });
@@ -218,7 +227,11 @@ const legacyMeterRows = (plan) => {
   }
   const badByGw = new Map();
   for (const x of (dl && Array.isArray(dl.still_bad)) ? dl.still_bad : []) badByGw.set(String(x.gwid), (badByGw.get(String(x.gwid)) || 0) + 1);
-  const totals = dl ? { total: Number(dl.total) || rows.length, online: dl.final_answered == null ? null : Number(dl.final_answered),
+  const totals = finalList ? { total: Number(fin.meters_total) || rows.length, online: fin.meters_online == null ? null : Number(fin.meters_online),
+    offline: fin.meters_offline == null ? null : Number(fin.meters_offline), problem: finalList.length,
+    gw_problem: dl && dl.gateways_still_bad != null ? Number(dl.gateways_still_bad) : null,
+    offline_dead: Number(fin.meters_offline_gateway_side) || 0, dead_gateways: Number(fin.meters_offline_gateway_side_gateways) || 0 }
+    : dl ? { total: Number(dl.total) || rows.length, online: dl.final_answered == null ? null : Number(dl.final_answered),
     offline: (Number(dl.total) || 0) - (Number(dl.final_answered) || 0), problem: Array.isArray(dl.still_bad) ? dl.still_bad.length : null,
     gw_problem: dl.gateways_still_bad == null ? null : Number(dl.gateways_still_bad) } : null;
   return { rows, badRows, totals, badByGw, at: rep ? String(rep.generated_at || '') : '' };
@@ -1175,7 +1188,7 @@ async function handleCore(req, res) {
         let j; try { j = JSON.parse(buf.toString('utf8')); } catch { return json(res, 400, { error: 'not json' }); }
         if (!j || typeof j !== 'object') return json(res, 400, { error: 'not an object' });
         const partRaw = String(url.searchParams.get('part') || 'report');
-        const PART_FILE = { report: 'night-survey.json', gateways: 'night-survey-gateways.json', meters: 'night-survey-meter-pass1.json', 'meters-delta': 'night-survey-meter-pass2-delta.json' };
+        const PART_FILE = { report: 'night-survey.json', gateways: 'night-survey-gateways.json', meters: 'night-survey-meter-pass1.json', 'meters-delta': 'night-survey-meter-pass2-delta.json', final: 'night-survey-final-readout.json' };
         const part = PART_FILE[partRaw] ? partRaw : 'report';
         const dest = path.join(LEGACY_DIR, PART_FILE[part]);
         fs.writeFileSync(dest + '.part', buf); fs.renameSync(dest + '.part', dest);
@@ -1304,6 +1317,8 @@ async function handleCore(req, res) {
           meters_problem: mr.totals ? mr.totals.problem : num(survey.meters_problem !== undefined ? survey.meters_problem : survey.meters_in_error),
           meters_online_list: Array.isArray(survey.meters_online_list) ? survey.meters_online_list.slice(0, 500) : null,
           meters_offline_list: Array.isArray(survey.meters_offline_list) ? survey.meters_offline_list.slice(0, 500) : null,
+          meters_offline_dead: mr.totals ? (mr.totals.offline_dead == null ? null : mr.totals.offline_dead) : null,
+          dead_gateways: mr.totals ? (mr.totals.dead_gateways == null ? null : mr.totals.dead_gateways) : null,
           meters_in_error: num(survey.meters_in_error) || 0, gw_with_errors: Number(survey.gateways_with_meter_errors) || 0,
           offline_list: Array.isArray(survey.offline) ? survey.offline.slice(0, 300).map((x) => ({ gwid: String(x.gwid || ''), meters: x.meters_known ? (Number(x.meters) || 0) : null, note: String(x.note || '') })) : [],
         } : null;
