@@ -722,6 +722,20 @@ def resolve_fleet_sheet(cfg, today=None):
                                                            '' if days == 1 else 's')
 
 
+def build_fleet_ids_exact(ids, out_path, source_label='scan'):
+    """Write the list exactly as given: the fleet is what the broker answered, plus whatever was added since.
+    No synthetic 1..N block, so nothing that never answers is asked again."""
+    ordered = sorted({str(i).strip().upper() for i in ids if str(i).strip()},
+                     key=lambda i: (_num(i), i))
+    tmp = out_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write('# xLabs fleet ids: %s.\n' % source_label)
+        for i in ordered:
+            f.write(i + '\n')
+    os.replace(tmp, out_path)
+    return len(ordered)
+
+
 def refresh_fleet_list(cfg, timeout=30, today=None):
     """Rebuild the id list from the current Daily Report sheet at the start of a run.
 
@@ -732,6 +746,30 @@ def refresh_fleet_list(cfg, timeout=30, today=None):
     loud. A stale list is never silent."""
     out_path = cfg['gateways_file']
     range_max = int(cfg.get('fleet_range_max') or 1450)
+    # the fleet comes from what the broker answered, not from a sheet
+    if str(cfg.get('fleet_mode') or '') == 'scan':
+        ids = []
+        scan_file = cfg.get('fleet_scan_file') or 'fleet-scanned.txt'
+        if os.path.exists(scan_file):
+            with open(scan_file, encoding='utf-8') as f:
+                ids += [l.strip() for l in f if l.strip() and not l.startswith('#')]
+        if not ids:
+            return None, 'fallback', 'no scan result at %s yet' % scan_file
+        import datetime
+        nday = (today or datetime.date.today()).strftime('%Y-%m-%d')
+        ndir = (cfg.get('fleet_new_modems_dir') or '').strip()
+        if ndir:
+            nfp = os.path.join(ndir, nday, cfg.get('fleet_new_modems_name') or 'new-modems.csv')
+            try:
+                ids += sheet_gateway_names(nfp)
+            except Exception:
+                pass
+        floor = max(1, range_max // 2)
+        if len(ids) < floor:
+            return None, 'fallback', 'scan list has only %d ids, under the %d a real fleet has' % (len(ids), floor)
+        n = build_fleet_ids_exact(ids, out_path, source_label='the broker scan + new modems of %s' % nday)
+        return n, 'built', 'from the scan: %d answered ids, %d after adding new modems, %d in the list' % (
+            len(ids) - 0, len(ids), n)
     url = (cfg.get('fleet_source_url') or '').strip()
     src = None
     how = ''

@@ -2353,10 +2353,36 @@ async function handleCore(req, res) {
         finally { try { if (jdb) jdb.close(); } catch {} }
         return json(res, 200, out);
       }
+      if (p === '/api/night/fleet-from-scan' && method === 'POST') {
+        // the fleet is what the broker answered: take the scan result, add today's new modems, write both the
+        // list the runs read and the fleet-sheet record of it
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const dir = path.join(NIGHT_DIR, 'fleet'); fs.mkdirSync(dir, { recursive: true });
+        const scanFile = path.join(NIGHT_DIR, 'fleet-scanned.txt');
+        let scanned = [];
+        try { scanned = fs.readFileSync(scanFile, 'utf8').split('\n').map((x) => x.trim().toUpperCase()).filter(Boolean); } catch {}
+        if (!scanned.length) return json(res, 409, { error: 'no scan result yet', file: scanFile });
+        const day = nightCairoDay(); const news = [];
+        try {
+          const rows = parseCsv(fs.readFileSync(path.join(LEGACY_DIR, day, 'new-modems.csv'), 'utf8'));
+          const head = (rows[0] || []).map((h) => String(h).trim().toLowerCase());
+          const gi = Math.max(0, head.indexOf('gateway name'));
+          for (const r of rows.slice(1)) { const g = String(r[gi] || '').trim().toUpperCase(); if (g) news.push(g); }
+        } catch {}
+        const set = new Set([...scanned, ...news]);
+        const ids = [...set].sort((a, b) => (Number((a.split('_')[0].replace(/[^0-9]/g, '') || 0)) - Number((b.split('_')[0].replace(/[^0-9]/g, '') || 0))) || a.localeCompare(b));
+        const listPath = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        const body = '# xLabs fleet ids: what the broker answered, plus the modems added on ' + day + '.\n' + ids.join('\n') + '\n';
+        fs.writeFileSync(listPath + '.part', body); fs.renameSync(listPath + '.part', listPath);
+        const sheetPath = path.join(dir, 'fleet-sheet.csv');
+        fs.writeFileSync(sheetPath + '.part', 'Gateway Name\n' + ids.join('\n') + '\n'); fs.renameSync(sheetPath + '.part', sheetPath);
+        return json(res, 200, { ok: true, scanned: scanned.length, new_modems: new Set(news).size, added_by_new: ids.length - new Set(scanned).size,
+          ids: ids.length, list: listPath, sheet: sheetPath });
+      }
       if (p === '/api/night/fleet-sheet' && method === 'GET') {
         // the file the fleet list is built from, kept apart from anything the daily upload writes
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
-        const fp = path.join(NIGHT_DIR, 'fleet', 'fleet-sheet.xlsx');
+        const fp = [path.join(NIGHT_DIR, 'fleet', 'fleet-sheet.xlsx'), path.join(NIGHT_DIR, 'fleet', 'fleet-sheet.csv')].find((x) => fs.existsSync(x)) || path.join(NIGHT_DIR, 'fleet', 'fleet-sheet.xlsx');
         try {
           const st = fs.statSync(fp);
           const sha = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');

@@ -34,5 +34,7 @@
  "fleet_sheet_lookback_days": 30,
  "field_targets_file": "field-targets.json",
  "meter_list_attempts": 1,
- "fleet_new_modems_dir": "/data/legacy"
+ "fleet_new_modems_dir": "/data/legacy",
+ "fleet_mode": "scan",
+ "fleet_scan_file": "fleet-scanned.txt"
 }
