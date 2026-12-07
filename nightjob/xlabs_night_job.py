@@ -1435,7 +1435,7 @@ def run_probe(cfg, store, args):
         n = job.read_meter_list(gwid, 1, force=True)
         serial = (os.environ.get('PROBE_SERIAL') or '').strip()
         if serial:
-            body2, rtt2 = job.request(gwid, 'read', build_meter_read(gwid, serial, ''), 15)
+            body2, rtt2 = job.request(gwid, 'cmd', build_meter_read(gwid, serial, ''), 15)
             print('meter read %s/%s: reply after %.2fs' % (gwid, serial, rtt2), flush=True)
             print('raw meter: %s' % (json.dumps(body2, ensure_ascii=False)[:1200] if body2 else 'NO REPLY'), flush=True)
         print('meter list rows stored: %s' % n, flush=True)
