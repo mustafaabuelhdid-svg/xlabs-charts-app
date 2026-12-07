@@ -962,12 +962,10 @@ const lfMetersCard = (d, open, onPage, L) => {
   const card = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, L('العدادات', 'Meters')), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
+      // two states only, as the owner asked: a meter answers, or it is a problem. No online/offline split for meters.
       !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
-        { label: L('الكل', 'Total meters'), value: S.meters, noslice: true },
         { label: L('أونلاين', 'Online meters'), value: S.meters_online },
-        { label: L('فيها مشكلة', 'Meters with issues'), value: S.meters_problem, warm: true },
-        { label: L('أوفلاين على مودمات مش بترد', 'Offline on modems that answer no meter'), value: S.meters_offline_dead || 0 },
-        { label: L('عدادات مودماتها أوفلاين', 'Meters whose modem is offline'), value: S.meters_offline_modem || 0 }], false, S.meters, null, L),
+        { label: L('فيها مشكلة', 'Meters with a problem'), value: Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0)), warm: true }], false, S.meters, null, L),
       probTable,
       h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
   const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
