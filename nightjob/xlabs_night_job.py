@@ -1389,6 +1389,28 @@ def scan_ids_for(cfg, args):
     return ['%s%0*d%s' % (pre, digits, i, suf) for i in range(first, last + 1)]
 
 
+def run_summary(cfg, store, args):
+    """Read-only tally of one run: how many modems and meters ended in each result, with the reasons grouped.
+    Nothing is published and nothing is written; this only reads what the run recorded."""
+    run_id = int(os.environ.get('SUMMARY_RUN') or 0)
+    if not run_id:
+        row = store.one('SELECT id FROM runs ORDER BY id DESC LIMIT 1')
+        run_id = row[0] if row else 0
+    run = store.one('SELECT id, mode, status, started_at, finished_at, exit_code FROM runs WHERE id=?', (run_id,))
+    g = store.all('SELECT result, count(*) FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC', (run_id,))
+    gd = store.all("SELECT result, substr(coalesce(detail,''),1,70), count(*) FROM gateway_checks "
+                   'WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
+    m = store.all('SELECT result, count(*) FROM meter_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC', (run_id,))
+    md = store.all("SELECT result, substr(coalesce(detail,''),1,70), count(*) FROM meter_checks "
+                   'WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
+    ms = store.all('SELECT count(*), count(DISTINCT gwid) FROM meter_checks WHERE run_id=?', (run_id,))
+    print(json.dumps({'run': run, 'gateways_by_result': g, 'gateway_reasons': gd,
+                      'meters_by_result': m, 'meter_reasons': md,
+                      'meters_asked': ms[0][0] if ms else 0,
+                      'meter_gateways': ms[0][1] if ms else 0}, ensure_ascii=False))
+    return 0
+
+
 def run_probe(cfg, store, args):
     """One gateway, one meter-list read: print exactly what the device replies, so a missing meter list can be
     seen instead of guessed. Read-only: a read/config carrying an empty meter list, nothing written."""
@@ -1977,7 +1999,7 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan', 'probe'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan', 'probe', 'summary'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
@@ -2019,6 +2041,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if args.mode == 'summary':
+        return run_summary(cfg, store, args)
     if args.mode == 'probe':
         return run_probe(cfg, store, args)
     if args.mode == 'scan':

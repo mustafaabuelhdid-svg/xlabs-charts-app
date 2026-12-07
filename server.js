@@ -2353,6 +2353,19 @@ async function handleCore(req, res) {
         finally { try { if (jdb) jdb.close(); } catch {} }
         return json(res, 200, out);
       }
+      if (p === '/api/night/summary' && method === 'GET') {
+        // read-only tally of one run: what each modem and meter ended as, reasons grouped
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const runId = String(new URL(req.url, 'http://x').searchParams.get('run') || '').replace(/[^0-9]/g, '');
+        return json(res, 200, await new Promise((resolve) => {
+          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'summary'], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { SUMMARY_RUN: runId }) });
+          let out = '';
+          const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 30_000);
+          child.stdout.on('data', (x) => { out += x.toString(); });
+          child.stderr.on('data', (x) => { out += x.toString(); });
+          child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, raw: out.slice(0, 4000) }); });
+        }));
+      }
       if (p === '/api/night/probe' && method === 'POST') {
         // one gateway, one meter-list read, with the device's own reply printed back
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
