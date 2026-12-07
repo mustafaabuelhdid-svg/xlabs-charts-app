@@ -177,7 +177,16 @@ const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs
 const nightReady = () => {
   try {
     fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });
-    for (const f of NIGHT_FILES) { const d = path.join(NIGHT_DIR, f); if (!fs.existsSync(d)) fs.copyFileSync(path.join(NIGHT_SRC, f), d); }
+    // the volume keeps the state and the fleet list; the script itself is refreshed whenever the image carries a new one,
+    // otherwise a fixed script would never reach a volume that already has the old copy
+    for (const f of NIGHT_FILES) {
+      const d = path.join(NIGHT_DIR, f); const src = path.join(NIGHT_SRC, f);
+      const refresh = f === 'xlabs_night_job.py';
+      if (!fs.existsSync(d)) fs.copyFileSync(src, d);
+      else if (refresh) {
+        try { const a = fs.readFileSync(src); const b = fs.readFileSync(d); if (!a.equals(b)) fs.copyFileSync(src, d); } catch {}
+      }
+    }
     return true;
   } catch (e) { console.error('nightjob setup failed:', e.message); return false; }
 };
