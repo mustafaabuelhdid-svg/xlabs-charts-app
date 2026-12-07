@@ -961,6 +961,8 @@ async function viewLegacyDash() {
   // order fixed by the owner: header totals, then the Modems block, then the Meters block with its problem detail
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
   const d = await api('/api/legacy/dash?all=1').catch((e) => ({ error: e.message }));
+  const night = await api('/api/night/status').catch(() => null);
+  window.__nightRunning = !!(night && night.running);
   const err = d.error || (!d.available ? L('مفيش ملفات مرفوعة بعد', 'No files uploaded yet') : '');
   const S = d.survey || null;
   const open = state.ldashOpen || '';
@@ -1007,7 +1009,7 @@ async function viewLegacyDash() {
     probs.length > probShown.length ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-end' },
       h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltFilter = 'problem'; state.ltTake = 50; state.tab = 'legacy-meters'; state.tabAnim = true; render(); } },
         L('شوف الـ' + fmt(probs.length) + ' كلهم في صفحة العدادات', 'See all ' + fmt(probs.length) + ' on the meters page'))) : null);
-  const meterBlock = h('div', { class: 'card w-full' },
+  const meterCard = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, 'Meters'), h('span', { class: 'meta' }, svMeta)),
     h('div', { class: 'cardbody' },
       err ? h('p', { class: 'notice' }, err) : h('div', { class: 'dashkpis four' },
@@ -1023,8 +1025,37 @@ async function viewLegacyDash() {
     h('div', { class: 'cardbody' }, S && S.meters_online != null && S.meters_offline != null
       ? h('div', { class: 'dashkpis' }, tile(L('أونلاين', 'Online'), fmt(S.meters_online), ''), tile(L('أوفلاين', 'Offline'), fmt(S.meters_offline), ''))
       : h('p', { class: 'notice' }, L('فحص العدادات على مستوى العداد لسه شغال، فلما يوصل بندخل أرقام أونلاين/أوفلاين هنا. لحد ساعتها الحقلين دول «لسه مش معروف» مش صفر.', 'The meter-level pass is still running; when its results arrive the online/offline numbers land here. Until then both fields read "not known yet", not zero.'))));
+  const nightCard = (() => {
+    if (!night) return null;
+    const run = night.running ? { mode: night.mode, started_at: night.started_at } : null;
+    const last = night.daily && night.full ? (String(night.daily.started_at || '') > String(night.full.started_at || '') ? night.daily : night.full) : (night.daily || night.full);
+    let ro = null; try { ro = last && last.readout ? JSON.parse(last.readout) : null; } catch {}
+    const startBtn = (mode, label, cls) => h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), type: 'button', disabled: !!night.running || !night.python,
+      onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true; b.textContent = L('بيبدأ…', 'starting…');
+        const r = await fetch('/api/night/run', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) })
+          .then(async (x) => ({ ok: x.ok, j: await x.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} }));
+        if (!r.ok) { state.nightMsg = r.j.message || r.j.error || L('حصل خطأ', 'something went wrong'); render(); return; }
+        state.nightMsg = ''; const poll = () => setTimeout(async () => { render(); if (window.__nightRunning) poll(); }, 5000); poll();
+      } }, label);
+    return h('div', { class: 'card w-full' },
+      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('يومي 18:00 القاهرة', 'daily 18:00 Cairo'))),
+      h('div', { class: 'cardbody' },
+        !night.python ? h('p', { class: 'notice' }, L('بايثون مش موجود في الصورة، فالمسح مش هيشتغل.', 'python3 is not in the image, so the job cannot run.')) : null,
+        run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + (run.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))
+          : (last ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' },
+              (last.status === 'done' ? L('آخر مسح ناجح: ', 'last successful run: ') : L('آخر مسح فشل: ', 'last run failed: '))
+              + (last.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ' · ' + String(last.finished_at || last.started_at || '').slice(0, 16)
+              + (last.note ? ' · ' + last.note : '')) : h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('مفيش مسح اتشغل لسه.', 'no run yet.'))),
+        ro ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('أرقام آخر مسح: ', 'last run numbers: ') + fmt(ro.modems_online) + '/' + fmt(ro.modems_total) + ' ' + L('مودم أونلاين', 'modems online') + ' · ' + L('عدادات ', 'meters ') + fmt(ro.meters_online) + '/' + fmt(ro.meters_total) + ' · ' + L('أوفلاين ', 'offline ') + fmt(ro.meters_offline) + ' · ' + L('فيها مشكلة ', 'with a problem ') + fmt(ro.meters_offline_meter_side)) : null,
+        state.nightMsg ? h('p', { class: 'notice' }, state.nightMsg) : null,
+        h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' },
+          startBtn('daily', L('شغّل دلوقتي', 'Run now'), 'on'),
+          startBtn('full', L('المسح الكامل (تقيل)', 'Full sweep (heavy)'), ''),
+          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))));
+  })();
   return [h('div', { class: 'hero' }, h('h1', {}, 'Dashboard'), h('div', { class: 'sub' }, 'Legacy Modem · ' + L('الإجمالي الكامل', 'full total') + (S ? ' · ' + svMeta : ''))),
-    top, modemBlock, meterBlock, detCard];
+    top, modemBlock, meterCard, nightCard, detCard];
 }
 async function viewLegacy() {
   const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));

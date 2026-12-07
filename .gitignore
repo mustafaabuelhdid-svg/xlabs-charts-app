@@ -3,3 +3,9 @@ data
 *.db
 .env
 seed/details/
+
+nightjob/*.db
+nightjob/*.db-shm
+nightjob/*.db-wal
+nightjob/logs/
+nightjob/readout-*

@@ -1,0 +1,861 @@
+#!/usr/bin/env python3
+"""xlabs_night_job.py - read-only nightly check of an xLabs gateway fleet.
+
+Modes, in the order the owner set
+---------------------------------
+  daily   (this is what the 18:00 schedule runs)
+    1. every gateway currently known offline, 3 tries each
+    2. every online gateway that still has no meter list, 3 tries each
+    3. every meter currently known to be a problem, 3 tries each
+    4. the readout: modems online, meters online, meters offline,
+       meters offline that have a problem
+
+  full    (only ever started by hand, never on a schedule)
+    1. every gateway in the fleet list, 3 tries each
+    2. every online gateway that still has no meter list, 3 tries each
+    3. every meter, one read each
+    4. every meter that just failed, 3 tries each
+    5. the same readout
+
+  readout   print the four numbers from the stored state, no network
+  selftest  prove the read-only guard, no network
+
+Read-only, enforced inside this file
+------------------------------------
+Exactly three things can ever be published:
+
+    cmd "info"  to  <prefix>/<gwid>/cmd
+    cmd "read"  to  <prefix>/<gwid>/cmd      carrying msr and mt (one meter)
+    cmd "read"  to  <prefix>/<gwid>/config   carrying {"meters": []} (meter list)
+
+Everything else is refused before it reaches the broker: any other command
+name (config write, open, close, ota, restart, anything), any other topic,
+any payload key outside the allowed set, a read that carries a real meter
+list, or a gwid that does not match the topic. `--selftest` proves it.
+
+The only subscriptions are <prefix>/+/rsp and <prefix>/+/readings, both of
+which are replies the fleet sends anyway.
+
+Layout: one script, one config file, one state database and one seed file,
+all next to each other. Nothing outside that directory is touched.
+
+Requires Python 3.8+ and paho-mqtt.
+"""
+
+import argparse
+import json
+import os
+import random
+import sqlite3
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+try:
+    import paho.mqtt.client as mqtt
+except ImportError:  # only needed for the live modes
+    mqtt = None
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CONFIG = os.path.join(SCRIPT_DIR, 'xlabs_night_job_config.json')
+
+
+# ---------------------------------------------------------------------------
+# the read-only guard
+# ---------------------------------------------------------------------------
+
+ALLOWED_CALLS = {('info', 'cmd'), ('read', 'cmd'), ('read', 'config')}
+
+ALLOWED_KEYS = {
+    ('info', 'cmd'): {'v', 'sid', 'gwid', 'rqid', 'cmd', 'ts'},
+    ('read', 'cmd'): {'v', 'sid', 'gwid', 'rqid', 'cmd', 'ts', 'msr', 'mt'},
+    ('read', 'config'): {'v', 'sid', 'gwid', 'rqid', 'cmd', 'ts', 'config'},
+}
+
+
+class ReadOnlyViolation(RuntimeError):
+    pass
+
+
+def _envelope(cmd, gwid):
+    return {'v': 1,
+            'sid': random.randint(1, 2147483647),
+            'gwid': gwid,
+            'rqid': random.randint(1, 2000000000),
+            'cmd': cmd,
+            'ts': time.strftime('%Y-%m-%dT%H:%M:%S')}
+
+
+def build_info(gwid):
+    return _envelope('info', gwid)
+
+
+def build_meter_read(gwid, serial, model):
+    p = _envelope('read', gwid)
+    p['msr'] = int(serial) if str(serial).isdigit() else serial
+    p['mt'] = model or ''
+    return p
+
+
+def build_meter_list_read(gwid):
+    p = _envelope('read', gwid)
+    p['config'] = {'meters': []}
+    return p
+
+
+def check_publish(topic, payload, prefix='xlabs/gw'):
+    """The single gate every publish passes through. Raises on anything else."""
+    cmd = payload.get('cmd')
+    parts = topic.split('/')
+    pfx = prefix.split('/')
+    if len(parts) != 4 or parts[0] != pfx[0] or parts[1] != pfx[1]:
+        raise ReadOnlyViolation('refused: topic %r is outside the read-only set' % (topic,))
+    leaf = parts[3]
+    if (cmd, leaf) not in ALLOWED_CALLS:
+        raise ReadOnlyViolation('refused: %r on %r is not a read' % (cmd, leaf))
+    extra = set(payload) - ALLOWED_KEYS[(cmd, leaf)]
+    if extra:
+        raise ReadOnlyViolation('refused: unexpected payload keys %s' % sorted(extra))
+    if str(payload.get('gwid')) != parts[2]:
+        raise ReadOnlyViolation('refused: gwid in payload does not match the topic')
+    if (cmd, leaf) == ('read', 'config') and payload.get('config') != {'meters': []}:
+        raise ReadOnlyViolation('refused: read carries a configuration write')
+    if (cmd, leaf) == ('read', 'cmd') and 'msr' not in payload:
+        raise ReadOnlyViolation('refused: a meter read must name its meter')
+    return True
+
+
+def selftest():
+    """Prove the guard refuses everything that is not a read. No network."""
+    gw = 'XL00001_4GR4'
+    results = []
+
+    def allowed(payload, leaf, topic=None):
+        topic = topic or 'xlabs/gw/%s/%s' % (gw, leaf)
+        try:
+            check_publish(topic, payload)
+            return True
+        except ReadOnlyViolation:
+            return False
+
+    def base(cmd, **extra):
+        d = {'v': 1, 'sid': 1, 'gwid': gw, 'rqid': 2, 'cmd': cmd,
+             'ts': time.strftime('%Y-%m-%dT%H:%M:%S')}
+        d.update(extra)
+        return d
+
+    results.append(('info on cmd is allowed', allowed(build_info(gw), 'cmd')))
+    results.append(('meter read on cmd is allowed',
+                    allowed(build_meter_read(gw, '10387851', 'LUN-LSM10'), 'cmd')))
+    results.append(('meter list read on config is allowed',
+                    allowed(build_meter_list_read(gw), 'config')))
+
+    bad = [
+        ('config write refused', 'config', base('config')),
+        ('open refused', 'cmd', base('open')),
+        ('close refused', 'cmd', base('close')),
+        ('ota refused', 'cmd', base('ota')),
+        ('restart refused', 'cmd', base('restart')),
+        ('info on config refused', 'config', build_info(gw)),
+        ('meter list read on cmd refused', 'cmd', build_meter_list_read(gw)),
+        ('meter read on config refused', 'config', build_meter_read(gw, '1', 'm')),
+        ('reply topic refused', 'rsp', base('info')),
+        ('readings topic refused', 'readings', build_meter_read(gw, '1', 'm')),
+        ('ota topic refused', 'ota', base('ota')),
+        ('unknown leaf refused', 'cfg', build_info(gw)),
+        ('extra payload key refused', 'cmd', base('info', meters=[{'serial': 1}])),
+        ('read carrying a meter list refused', 'config',
+         base('read', config={'meters': [{'serial': 1234}]})),
+        ('meter read without msr refused', 'cmd', base('read', mt='LUN-LSM10')),
+        ('gwid mismatch refused', 'cmd', dict(build_info(gw), gwid='XL99999_4GR4')),
+    ]
+    for name, leaf, payload in bad:
+        results.append((name, not allowed(payload, leaf)))
+    results.append(('topic outside the prefix refused',
+                    not allowed(build_info(gw), 'cmd', topic='xlabs/gw2/%s/cmd' % gw)))
+
+    for name, good in results:
+        print('%-44s %s' % (name, 'ok' if good else 'FAILED'))
+    failed = [n for n, good in results if not good]
+    if failed:
+        print('\nselftest FAILED: %s' % ', '.join(failed))
+        return 1
+    print('\nselftest passed: %d checks, the read-only guard holds' % len(results))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# state
+# ---------------------------------------------------------------------------
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS gateways (
+    gwid TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'unknown',   -- online / offline / unknown
+    info_json TEXT,
+    reply_ms INTEGER,
+    checked_ms INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    note TEXT
+);
+CREATE TABLE IF NOT EXISTS meters (
+    gwid TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    model TEXT,
+    first_seen_ms INTEGER,
+    last_seen_ms INTEGER,
+    last_result TEXT,                          -- answered / timeout / error / odd_reply
+    last_result_ms INTEGER,
+    last_detail TEXT,
+    PRIMARY KEY (gwid, serial)
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode TEXT NOT NULL,
+    started_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    status TEXT NOT NULL DEFAULT 'open'
+);
+CREATE TABLE IF NOT EXISTS gateway_checks (
+    run_id INTEGER NOT NULL,
+    gwid TEXT NOT NULL,
+    ts_ms INTEGER,
+    result TEXT,
+    detail TEXT,
+    rtt_ms INTEGER,
+    PRIMARY KEY (run_id, gwid)
+);
+CREATE TABLE IF NOT EXISTS meter_checks (
+    run_id INTEGER NOT NULL,
+    gwid TEXT NOT NULL,
+    serial TEXT NOT NULL,
+    ts_ms INTEGER,
+    result TEXT,
+    detail TEXT,
+    rtt_ms INTEGER,
+    PRIMARY KEY (run_id, gwid, serial)
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts_ms INTEGER NOT NULL,
+    gwid TEXT,
+    serial TEXT,
+    kind TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_meters_result ON meters (last_result);
+"""
+
+
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def stamp(ms=None):
+    return datetime.fromtimestamp((ms or now_ms()) / 1000.0).isoformat(timespec='seconds')
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=30)
+        self.db.execute('PRAGMA journal_mode=WAL')
+        self.db.execute('PRAGMA synchronous=NORMAL')
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def ex(self, sql, args=()):
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            self.db.commit()
+            return cur
+
+    def many(self, sql, rows):
+        with self.lock:
+            self.db.executemany(sql, rows)
+            self.db.commit()
+
+    def one(self, sql, args=()):
+        with self.lock:
+            return self.db.execute(sql, args).fetchone()
+
+    def all(self, sql, args=()):
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# config, fleet list, seed
+# ---------------------------------------------------------------------------
+
+DEFAULTS = {
+    'broker': '',
+    'port': 1883,
+    'username': '',
+    'password': '',
+    'topic_prefix': 'xlabs/gw',
+    'gateways_file': 'gateways.txt',
+    'state_db': 'xlabs_night_job_state.db',
+    'seed_file': 'xlabs_night_job_seed.json',
+    'attempts': 3,
+    'timeouts_seconds': [8, 12, 20],
+    'meter_timeouts_seconds': [12, 12, 12],
+    'concurrency': 20,
+    'max_publish_fail_rate': 0.10,
+    'max_disconnects': 3,
+    'client_id_prefix': 'xlabs-night-job',
+}
+
+
+def load_config(path):
+    cfg = dict(DEFAULTS)
+    if path and os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            cfg.update(json.load(f))
+    cfg['username'] = os.environ.get('MQTT_USER') or cfg.get('username') or ''
+    cfg['password'] = os.environ.get('MQTT_PASS') or cfg.get('password') or ''
+    for key in ('gateways_file', 'state_db', 'seed_file'):
+        if cfg.get(key) and not os.path.isabs(cfg[key]):
+            cfg[key] = os.path.join(SCRIPT_DIR, cfg[key])
+    return cfg
+
+
+def read_fleet(path):
+    """Gateway ids, one per line. Also accepts XL00001-XL01000 ranges and bare numbers."""
+    ids, seen = [], set()
+    if not path or not os.path.exists(path):
+        return ids
+    with open(path, encoding='utf-8-sig') as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line.upper().startswith('XL'):
+                if line not in seen:
+                    seen.add(line)
+                    ids.append(line)
+                continue
+            for part in line.replace(',', ' ').split():
+                if '-' in part and part.count('-') == 1:
+                    a, b = part.split('-')
+                    if a.isdigit() and b.isdigit():
+                        for n in range(int(a), int(b) + 1):
+                            gw = 'XL%05d' % n
+                            if gw not in seen:
+                                seen.add(gw)
+                                ids.append(gw)
+                    continue
+                if part.isdigit():
+                    gw = 'XL%05d' % int(part)
+                    if gw not in seen:
+                        seen.add(gw)
+                        ids.append(gw)
+    return ids
+
+
+def seed_state(store, cfg):
+    """Load the seed file into an empty state database so the first daily run works."""
+    path = cfg.get('seed_file')
+    if not path or not os.path.exists(path):
+        return 0, 0
+    if store.one('SELECT count(*) FROM meters')[0] or store.one('SELECT count(*) FROM gateways')[0]:
+        return 0, 0
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    ts = now_ms()
+    store.many('INSERT OR REPLACE INTO gateways (gwid, status, checked_ms, note) VALUES (?,?,?,?)',
+               [(g['gwid'], g.get('status', 'unknown'), ts, 'from seed') for g in data.get('gateways', [])])
+    store.many('INSERT OR REPLACE INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms, '
+               'last_result, last_result_ms, last_detail) VALUES (?,?,?,?,?,?,?,?)',
+               [(m['gwid'], str(m['serial']), m.get('model'), ts, ts,
+                 m.get('last_result'), ts, m.get('last_detail')) for m in data.get('meters', [])])
+    return len(data.get('gateways', [])), len(data.get('meters', []))
+
+
+# ---------------------------------------------------------------------------
+# the job
+# ---------------------------------------------------------------------------
+
+class Job:
+    def __init__(self, cfg, store, run_id):
+        self.cfg = cfg
+        self.store = store
+        self.run_id = run_id
+        self.prefix = cfg['topic_prefix']
+        self.replies = {}
+        self.reply_lock = threading.Lock()
+        self.connected = threading.Event()
+        self.client = None
+        self.pub_ok = 0
+        self.pub_fail = 0
+        self.disconnects = 0
+        self.abort_reason = None
+        self.lock = threading.Lock()
+        self.gateways_done = 0
+        self.meters_done = 0
+
+    # ---- connection ----
+    def connect(self):
+        cid = '%s-%06d' % (self.cfg.get('client_id_prefix', 'xlabs-night-job'),
+                           random.randint(0, 999999))
+        try:
+            c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid,
+                            clean_session=True, protocol=mqtt.MQTTv311)
+        except (AttributeError, TypeError):
+            c = mqtt.Client(client_id=cid, clean_session=True, protocol=mqtt.MQTTv311)
+        if self.cfg.get('username'):
+            c.username_pw_set(self.cfg['username'], self.cfg['password'])
+        c.on_connect = self._on_connect
+        c.on_message = self._on_message
+        c.on_disconnect = self._on_disconnect
+        c.connect(self.cfg['broker'], int(self.cfg.get('port', 1883)), keepalive=60)
+        c.loop_start()
+        self.client = c
+        if not self.connected.wait(20):
+            raise RuntimeError('the broker did not confirm the connection')
+        return c
+
+    def _on_connect(self, c, u, flags, rc, properties=None):
+        if getattr(rc, 'value', rc) != 0:
+            return
+        c.subscribe('%s/+/rsp' % self.prefix, qos=1)
+        c.subscribe('%s/+/readings' % self.prefix, qos=1)
+        self.connected.set()
+
+    def _on_disconnect(self, c, u, *args):
+        # paho 2.x calls (client, userdata, flags, reason_code, properties); 1.x calls (client, userdata, rc)
+        self.connected.clear()
+        rc = args[-2] if len(args) >= 2 else (args[0] if args else 0)
+        if getattr(rc, 'value', rc) != 0:
+            self.disconnects += 1
+
+    def _on_message(self, c, u, msg):
+        parts = msg.topic.split('/')
+        if len(parts) < 4:
+            return
+        gwid, leaf = parts[2], parts[3]
+        body = msg.payload.decode('utf-8', 'replace')
+        try:
+            d = json.loads(body)
+        except Exception:
+            return
+        if leaf == 'rsp':
+            with self.reply_lock:
+                ev = self.replies.get((gwid, d.get('rqid')))
+            if ev is not None:
+                ev[0] = body
+                ev[1].set()
+            return
+        if leaf != 'readings':
+            return
+        # passive readings are evidence of life, never a command
+        ts = now_ms()
+        self.store.ex(
+            'INSERT INTO gateways (gwid, status, checked_ms) VALUES (?,?,?) '
+            "ON CONFLICT(gwid) DO UPDATE SET status=CASE WHEN gateways.status='unknown' "
+            "THEN 'online' ELSE gateways.status END", (gwid, 'online', ts))
+        serial, model = d.get('msr'), d.get('mt')
+        if serial in (None, 0, ''):
+            return
+        self.store.ex(
+            'INSERT INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms) VALUES (?,?,?,?,?) '
+            'ON CONFLICT(gwid, serial) DO UPDATE SET last_seen_ms=excluded.last_seen_ms, '
+            'model=COALESCE(excluded.model, meters.model)', (gwid, str(serial), model, ts, ts))
+
+    # ---- publishing, always through the guard ----
+    def publish(self, topic, payload):
+        check_publish(topic, payload, self.prefix)
+        body = json.dumps(payload, separators=(',', ':'))
+        info = self.client.publish(topic, body, qos=1)
+        try:
+            info.wait_for_publish(timeout=8)
+        except Exception:
+            pass
+        ok = bool(info.is_published())
+        with self.lock:
+            if ok:
+                self.pub_ok += 1
+            else:
+                self.pub_fail += 1
+            total = self.pub_ok + self.pub_fail
+            if total >= 25 and self.pub_fail / total > self.cfg['max_publish_fail_rate']:
+                self.abort_reason = 'publish failure rate %.0f%%' % (100.0 * self.pub_fail / total)
+            if self.disconnects > self.cfg['max_disconnects']:
+                self.abort_reason = 'the broker disconnected us %d times' % self.disconnects
+        return ok
+
+    def request(self, gwid, leaf, payload, timeout_s):
+        key = (gwid, payload['rqid'])
+        ev = [None, threading.Event()]
+        with self.reply_lock:
+            self.replies[key] = ev
+        try:
+            t0 = time.time()
+            if not self.publish('%s/%s/%s' % (self.prefix, gwid, leaf), payload):
+                return None, None
+            if not ev[1].wait(timeout_s):
+                return None, None
+            return ev[0], time.time() - t0
+        finally:
+            with self.reply_lock:
+                self.replies.pop(key, None)
+
+    def timeout_plan(self, kind='gateway'):
+        if kind == 'meter':
+            plan = list(self.cfg.get('meter_timeouts_seconds') or [12])
+        else:
+            plan = list(self.cfg.get('timeouts_seconds') or [12])
+        return plan or [12]
+
+    # ---- one gateway ----
+    def check_gateway(self, gwid, attempts, want_meter_list):
+        if self.abort_reason:
+            return
+        plan = self.timeout_plan()
+        result, detail, rtt_ms = 'timeout', '', None
+        answered = False
+        for attempt in range(1, attempts + 1):
+            if self.abort_reason:
+                return
+            timeout = plan[min(attempt - 1, len(plan) - 1)]
+            body, rtt = self.request(gwid, 'cmd', build_info(gwid), timeout)
+            self.store.ex('UPDATE gateways SET attempts=? WHERE gwid=?', (attempt, gwid))
+            if body:
+                answered = True
+                result = 'online'
+                detail = 'info reply on attempt %d' % attempt
+                rtt_ms = int(rtt * 1000)
+                self.store.ex('UPDATE gateways SET status=?, info_json=?, reply_ms=?, checked_ms=?, '
+                              'note=? WHERE gwid=?', ('online', body, rtt_ms, now_ms(), detail, gwid))
+                break
+            detail = 'no reply to attempt %d of %d' % (attempt, attempts)
+        if not answered:
+            result = 'offline'
+            self.store.ex('UPDATE gateways SET status=?, checked_ms=?, note=? WHERE gwid=?',
+                          ('offline', now_ms(), detail, gwid))
+        self.store.ex('INSERT OR REPLACE INTO gateway_checks (run_id, gwid, ts_ms, result, detail, rtt_ms) '
+                      'VALUES (?,?,?,?,?,?)', (self.run_id, gwid, now_ms(), result, detail, rtt_ms))
+        with self.lock:
+            self.gateways_done += 1
+        if answered and want_meter_list:
+            self.read_meter_list(gwid, attempts)
+
+    def read_meter_list(self, gwid, attempts):
+        if self.store.one('SELECT count(*) FROM meters WHERE gwid=?', (gwid,))[0]:
+            return
+        plan = self.timeout_plan()
+        for attempt in range(1, attempts + 1):
+            if self.abort_reason:
+                return
+            timeout = plan[min(attempt - 1, len(plan) - 1)]
+            body, rtt = self.request(gwid, 'config', build_meter_list_read(gwid), timeout)
+            if not body:
+                continue
+            try:
+                cfg = json.loads(body).get('config') or {}
+            except Exception:
+                continue
+            ts = now_ms()
+            rows = [(gwid, str(m['serial']), m.get('model'), ts, ts)
+                    for m in (cfg.get('meters') or []) if m.get('serial') not in (None, 0)]
+            if rows:
+                self.store.many('INSERT INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms) '
+                                'VALUES (?,?,?,?,?) ON CONFLICT(gwid, serial) DO UPDATE SET '
+                                'model=COALESCE(excluded.model, meters.model)', rows)
+            self.store.ex('INSERT INTO events (ts_ms, gwid, kind, detail) VALUES (?,?,?,?)',
+                          (ts, gwid, 'meter_list', '%d meters' % len(rows)))
+            return
+
+    # ---- one meter ----
+    def check_meter(self, gwid, serial, model, attempts):
+        if self.abort_reason:
+            return
+        plan = self.timeout_plan('meter')
+        result, detail, rtt_ms = 'timeout', '', None
+        for attempt in range(1, attempts + 1):
+            if self.abort_reason:
+                return
+            timeout = plan[min(attempt - 1, len(plan) - 1)]
+            body, rtt = self.request(gwid, 'cmd', build_meter_read(gwid, serial, model), timeout)
+            if not body:
+                result = 'timeout'
+                detail = 'no reply to attempt %d of %d' % (attempt, attempts)
+                continue
+            try:
+                d = json.loads(body)
+            except Exception:
+                d = {}
+            rtt_ms = int(rtt * 1000)
+            if d.get('st') == 'ok':
+                result, detail = 'answered', ''
+                break
+            if d.get('st') == 'error':
+                result, detail = 'error', (d.get('err') or 'error')
+                continue
+            result, detail = 'odd_reply', body[:160]
+        ts = now_ms()
+        self.store.ex('INSERT OR REPLACE INTO meter_checks (run_id, gwid, serial, ts_ms, result, detail, '
+                      'rtt_ms) VALUES (?,?,?,?,?,?,?)',
+                      (self.run_id, gwid, str(serial), ts, result, detail, rtt_ms))
+        self.store.ex('UPDATE meters SET last_result=?, last_result_ms=?, last_detail=?, last_seen_ms=? '
+                      'WHERE gwid=? AND serial=?', (result, ts, detail, ts, gwid, str(serial)))
+        with self.lock:
+            self.meters_done += 1
+
+    # ---- phases ----
+    def run_gateway_phase(self, gwids, attempts, want_meter_list, label):
+        todo = [g for g in gwids
+                if not self.store.one('SELECT 1 FROM gateway_checks WHERE run_id=? AND gwid=?',
+                                      (self.run_id, g))]
+        print('%s: %d gateways, %d already done this run, %d to go'
+              % (label, len(gwids), len(gwids) - len(todo), len(todo)), flush=True)
+        if not todo:
+            return
+        queue, qlock = list(todo), threading.Lock()
+        before = self.gateways_done
+
+        def worker():
+            while not self.abort_reason:
+                with qlock:
+                    if not queue:
+                        return
+                    gwid = queue.pop(0)
+                self.check_gateway(gwid, attempts, want_meter_list)
+
+        with ThreadPoolExecutor(max_workers=int(self.cfg['concurrency'])) as pool:
+            list(pool.map(lambda _: worker(), range(int(self.cfg['concurrency']))))
+        print('%s: done, %d gateways checked' % (label, self.gateways_done - before), flush=True)
+
+    def run_meter_phase(self, items, attempts, label):
+        per_gw = {}
+        for gwid, serial, model in items:
+            if self.store.one('SELECT 1 FROM meter_checks WHERE run_id=? AND gwid=? AND serial=?',
+                              (self.run_id, gwid, str(serial))):
+                continue
+            per_gw.setdefault(gwid, []).append((serial, model))
+        total = sum(len(v) for v in per_gw.values())
+        print('%s: %d meters on %d gateways to go' % (label, total, len(per_gw)), flush=True)
+        if not total:
+            return
+        queue, qlock = list(per_gw.items()), threading.Lock()
+        before = self.meters_done
+
+        def worker():
+            while not self.abort_reason:
+                with qlock:
+                    if not queue:
+                        return
+                    gwid, meters = queue.pop(0)
+                for serial, model in meters:
+                    if self.abort_reason:
+                        return
+                    self.check_meter(gwid, serial, model, attempts)
+
+        with ThreadPoolExecutor(max_workers=int(self.cfg['concurrency'])) as pool:
+            list(pool.map(lambda _: worker(), range(int(self.cfg['concurrency']))))
+        print('%s: done, %d meters checked' % (label, self.meters_done - before), flush=True)
+
+
+# ---------------------------------------------------------------------------
+# selection and readout
+# ---------------------------------------------------------------------------
+
+def gateway_rows(store, statuses=None):
+    sql = 'SELECT gwid, status FROM gateways'
+    args = ()
+    if statuses:
+        sql += ' WHERE status IN (%s)' % ','.join('?' * len(statuses))
+        args = tuple(statuses)
+    return store.all(sql + ' ORDER BY gwid', args)
+
+
+def meters_of(store, gwids=None):
+    if gwids is None:
+        return store.all('SELECT gwid, serial, model FROM meters ORDER BY gwid, serial')
+    out = []
+    for i in range(0, len(gwids), 500):
+        chunk = gwids[i:i + 500]
+        out.extend(store.all('SELECT gwid, serial, model FROM meters WHERE gwid IN (%s) '
+                             'ORDER BY gwid, serial' % ','.join('?' * len(chunk)), tuple(chunk)))
+    return out
+
+
+def problem_meters(store, gwids=None):
+    """Meters whose last result was not a good reading, plus meters never read yet."""
+    sql = ("SELECT gwid, serial, model FROM meters WHERE last_result IS NULL "
+           "OR last_result <> 'answered'")
+    rows = store.all(sql + ' ORDER BY gwid, serial')
+    if gwids is None:
+        return rows
+    keep = set(gwids)
+    return [r for r in rows if r[0] in keep]
+
+
+def readout(store, cfg):
+    counts = dict(store.all('SELECT status, count(*) FROM gateways GROUP BY status'))
+    fleet = len(read_fleet(cfg.get('gateways_file'))) or store.one('SELECT count(*) FROM gateways')[0]
+    meters = store.all('SELECT gwid, serial, model, last_result FROM meters')
+    online = [(g, str(s)) for g, s, m, r in meters if r == 'answered']
+    online_by_gw = {}
+    for gwid, serial in online:
+        online_by_gw[gwid] = online_by_gw.get(gwid, 0) + 1
+    offline = [(g, str(s), m) for g, s, m, r in meters if r != 'answered']
+    meter_side = [x for x in offline if online_by_gw.get(x[0], 0) > 0]
+    gateway_side = [x for x in offline if online_by_gw.get(x[0], 0) == 0]
+    no_list = [g for g, st in gateway_rows(store, ('online',))
+               if store.one('SELECT count(*) FROM meters WHERE gwid=?', (g,))[0] == 0]
+    return {
+        'generated_at': stamp(),
+        'modems_total': fleet,
+        'modems_online': counts.get('online', 0),
+        'modems_offline': counts.get('offline', 0),
+        'modems_unknown': counts.get('unknown', 0),
+        'online_gateways_without_meter_list': len(no_list),
+        'meters_total': len(meters),
+        'meters_online': len(online),
+        'meters_offline': len(offline),
+        'meters_offline_meter_side': len(meter_side),
+        'meters_offline_meter_side_gateways': len({x[0] for x in meter_side}),
+        'meters_offline_gateway_side': len(gateway_side),
+        'meters_offline_gateway_side_gateways': len({x[0] for x in gateway_side}),
+        'meter_fault_list': [{'gwid': g, 'serial': s, 'model': m} for g, s, m in sorted(meter_side)],
+        'gateway_fault_list': sorted({x[0] for x in gateway_side}),
+    }
+
+
+def print_readout(rep, path=None):
+    lines = [
+        'xLabs fleet readout, %s' % rep['generated_at'],
+        '',
+        '1. Modems online: %d of %d  (%d offline, %d not yet checked)'
+        % (rep['modems_online'], rep['modems_total'], rep['modems_offline'], rep['modems_unknown']),
+        '2. Meters online: %d of %d' % (rep['meters_online'], rep['meters_total']),
+        '3. Meters offline: %d' % rep['meters_offline'],
+        '4. Meters offline that have a problem: %d' % rep['meters_offline_meter_side'],
+        '   %d of the offline meters sit on %d gateways that do answer their other meters, so the fault is the meter.'
+        % (rep['meters_offline_meter_side'], rep['meters_offline_meter_side_gateways']),
+        '   The other %d sit on %d gateways that answer no meter at all, so the fault is the modem or its bus.'
+        % (rep['meters_offline_gateway_side'], rep['meters_offline_gateway_side_gateways']),
+    ]
+    if rep['online_gateways_without_meter_list']:
+        lines.append('   %d online gateways still have no meter list, so their meters are unknown, not clean.'
+                     % rep['online_gateways_without_meter_list'])
+    text = '\n'.join(lines)
+    print(text, flush=True)
+    if path:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text + '\n')
+        with open(path + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, indent=2)
+        print('readout written to %s and %s.json' % (path, path), flush=True)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def open_run(store, mode):
+    row = store.one("SELECT id FROM runs WHERE mode=? AND status='open' ORDER BY id DESC LIMIT 1", (mode,))
+    if row:
+        print('resuming run %d (%s)' % (row[0], mode), flush=True)
+        return row[0]
+    cur = store.ex('INSERT INTO runs (mode, started_ms) VALUES (?,?)', (mode, now_ms()))
+    print('started run %d (%s)' % (cur.lastrowid, mode), flush=True)
+    return cur.lastrowid
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
+    ap.add_argument('mode', nargs='?', default='daily', choices=['daily', 'full', 'readout', 'selftest'])
+    ap.add_argument('--config', default=DEFAULT_CONFIG)
+    ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
+    ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
+    args = ap.parse_args(argv)
+
+    if args.mode == 'selftest':
+        return selftest()
+
+    cfg = load_config(args.config)
+    store = Store(cfg['state_db'])
+
+    if args.mode == 'readout':
+        print_readout(readout(store, cfg), args.report)
+        return 0
+
+    if not cfg.get('broker'):
+        print('no broker set in %s' % args.config, file=sys.stderr)
+        return 2
+    if mqtt is None:
+        print('paho-mqtt is not installed (pip install -r xlabs_night_job_requirements.txt)',
+              file=sys.stderr)
+        return 2
+
+    seeded_gw, seeded_m = seed_state(store, cfg)
+    if seeded_gw or seeded_m:
+        print('seeded state from %s: %d gateways, %d meters' % (cfg['seed_file'], seeded_gw, seeded_m),
+              flush=True)
+
+    fleet = read_fleet(cfg.get('gateways_file'))
+    if fleet:
+        store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
+                   [(g, 'unknown') for g in fleet])
+    only = [g.strip() for g in args.only_gateways.split(',') if g.strip()] or None
+    if only:
+        store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)',
+                   [(g, 'unknown') for g in only])
+
+    run_id = open_run(store, args.mode)
+    job = Job(cfg, store, run_id)
+    attempts = int(cfg['attempts'])
+    started = time.time()
+
+    def keep(gwids):
+        return [g for g in gwids if g in set(only)] if only else gwids
+
+    try:
+        job.connect()
+        print('connected to %s' % cfg['broker'], flush=True)
+
+        if args.mode == 'full':
+            job.run_gateway_phase(keep([g for g, st in gateway_rows(store)]), attempts, True,
+                                  'phase 1, every gateway')
+            job.run_gateway_phase(keep([g for g, st in gateway_rows(store, ('online',))
+                                        if store.one('SELECT count(*) FROM meters WHERE gwid=?',
+                                                     (g,))[0] == 0]),
+                                  attempts, True, 'phase 2, online gateways with no meter list')
+            job.run_meter_phase(meters_of(store, only), 1, 'phase 3, every meter, one read each')
+        else:
+            job.run_gateway_phase(keep([g for g, st in gateway_rows(store, ('offline',))]),
+                                  attempts, True, 'phase 1, offline gateways')
+            job.run_gateway_phase(keep([g for g, st in gateway_rows(store, ('online',))
+                                        if store.one('SELECT count(*) FROM meters WHERE gwid=?',
+                                                     (g,))[0] == 0]),
+                                  attempts, True, 'phase 2, online gateways with no meter list')
+
+        label = 'phase 4, problem meters' if args.mode == 'full' else 'phase 3, problem meters'
+        job.run_meter_phase(problem_meters(store, only), attempts, label)
+
+        if job.abort_reason:
+            print('stopped early: %s' % job.abort_reason, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', run_id))
+        else:
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+
+    print('\npublished %d messages, %d failed, %d disconnects, %.1f minutes'
+          % (job.pub_ok, job.pub_fail, job.disconnects, (time.time() - started) / 60.0), flush=True)
+    print_readout(readout(store, cfg), args.report)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

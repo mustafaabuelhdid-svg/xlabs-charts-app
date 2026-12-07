@@ -1,0 +1,25 @@
+{
+  "broker": "mqtt.xlabstechnology.com",
+  "port": 1883,
+  "username": "",
+  "password": "",
+  "topic_prefix": "xlabs/gw",
+  "gateways_file": "gateways.txt",
+  "state_db": "xlabs_night_job_state.db",
+  "seed_file": "xlabs_night_job_seed.json",
+  "attempts": 3,
+  "timeouts_seconds": [
+    8,
+    12,
+    20
+  ],
+  "concurrency": 20,
+  "max_publish_fail_rate": 0.1,
+  "max_disconnects": 3,
+  "client_id_prefix": "xlabs-night-job",
+  "meter_timeouts_seconds": [
+    12,
+    12,
+    12
+  ]
+}

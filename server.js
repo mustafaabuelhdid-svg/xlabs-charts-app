@@ -169,6 +169,78 @@ const legacyReadSurvey = (name) => {
   try { const st = fs.statSync(p); const key = name + ':' + st.size + ':' + st.mtimeMs; if (SURVEY_MEM.has(key)) return SURVEY_MEM.get(key);
     const v = JSON.parse(fs.readFileSync(p, 'utf8')); SURVEY_MEM.clear(); SURVEY_MEM.set(key, v); return v; } catch { return null; }
 };
+
+// ---- the packaged night job: a read-only survey script run as a subprocess, never imported ----
+const NIGHT_SRC = path.join(__dirname, 'nightjob');
+const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
+const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'xlabs_night_job_seed.json'];
+const nightReady = () => {
+  try {
+    fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });
+    for (const f of NIGHT_FILES) { const d = path.join(NIGHT_DIR, f); if (!fs.existsSync(d)) fs.copyFileSync(path.join(NIGHT_SRC, f), d); }
+    return true;
+  } catch (e) { console.error('nightjob setup failed:', e.message); return false; }
+};
+let nightTableReady = false;
+const nightTable = () => { if (nightTableReady) return; db.exec("CREATE TABLE IF NOT EXISTS night_runs(id INTEGER PRIMARY KEY, mode TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT DEFAULT CURRENT_TIMESTAMP, finished_at TEXT, exit_code INTEGER, readout TEXT, log TEXT, by_user TEXT, note TEXT)"); nightTableReady = true; };
+const nightState = { running: false, mode: '', startedAt: '', startedMs: 0, child: null, log: '' };
+let nightPy = false;
+try { nightPy = require('child_process').spawnSync('python3', ['--version']).status === 0; } catch { nightPy = false; }
+const nightLastRun = (mode) => { try { nightTable(); return db.prepare('SELECT * FROM night_runs WHERE mode=? ORDER BY id DESC LIMIT 1').get(mode) || null; } catch { return null; } };
+const nightCairoDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const nightCairoHM = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+// the readout json is the same shape the final-survey part uses, so the dashboard numbers come from one place
+const nightIngest = (jsonText) => {
+  const j = JSON.parse(jsonText);
+  if (!j || typeof j !== 'object' || j.modems_total == null || !Array.isArray(j.meter_fault_list)) throw new Error('readout shape is not the final survey shape');
+  const dest = path.join(LEGACY_DIR, 'night-survey-final-readout.json');
+  fs.writeFileSync(dest + '.part', jsonText); fs.renameSync(dest + '.part', dest);
+  SURVEY_MEM.clear(); MODEM_BLD.clear(); MODEM_CNT.clear();
+  return j;
+};
+const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
+  started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), schedule: 'daily 18:00 Africa/Cairo' });
+const nightStart = (mode, byUser) => {
+  if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
+  if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
+  if (!nightReady()) return { error: 'setup_failed' };
+  const m = mode === 'full' ? 'full' : 'daily';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const logPath = path.join(NIGHT_DIR, 'logs', m + '-' + stamp + '.log');
+  const out = fs.openSync(logPath, 'a');
+  const report = path.join(NIGHT_DIR, 'readout-' + m + '-' + stamp);
+  nightTable();
+  const child = require('child_process').spawn('python3', ['xlabs_night_job.py', m, '--report', report], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+  const id = db.prepare("INSERT INTO night_runs(mode, status, by_user, log) VALUES(?,?,?,?)").run(m, 'running', String(byUser || ''), logPath).lastInsertRowid;
+  nightState.running = true; nightState.mode = m; nightState.startedAt = new Date().toISOString(); nightState.startedMs = Date.now(); nightState.child = child; nightState.log = logPath;
+  child.stdout.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
+  child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
+  child.on('close', (code) => {
+    let readout = null; let note = '';
+    if (code === 0) {
+      try { readout = nightIngest(fs.readFileSync(report + '.json', 'utf8')); } catch (e) { note = 'readout not ingested: ' + e.message; }
+    } else note = code === 2 ? 'configuration problem (broker or paho-mqtt)' : 'exit ' + code;
+    try { fs.closeSync(out); } catch {}
+    try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=? WHERE id=?')
+      .run(code === 0 && readout ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
+    nightState.running = false; nightState.mode = ''; nightState.child = null;
+  });
+  return { ok: true, id, mode: m, log: logPath };
+};
+// the daily 18:00 Cairo run; a run-now press is never blocked by it beyond the one-run-at-a-time rule
+const nightTick = () => {
+  try {
+    if (nightCairoHM() !== '18:00') return;
+    const last = nightLastRun('daily');
+    const lastDay = last && last.started_at ? String(last.started_at).slice(0, 10) : '';
+    if (lastDay === nightCairoDay()) return;
+    if (nightState.running) return;
+    nightStart('daily', 'schedule');
+  } catch {}
+};
+setTimeout(() => { nightReady(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
+
 const MODEM_BLD = new Map();
 const legacySheetStamp = (days, key) => days.map((d) => { try { const st = fs.statSync(path.join(legacyDir(d), LEGACY_FILES[key])); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join(',');
 const legacyModemBuildings = (plan) => {
@@ -1339,6 +1411,21 @@ async function handleCore(req, res) {
           by_project: [...byProj.entries()].map(([k, v]) => ({ project: k, meters: v })).sort((a, b) => b.meters - a.meters),
           modems_list: list.slice(0, 500),
         });
+      }
+      if (p === '/api/night/status' && method === 'GET') return json(res, 200, nightStatus());
+      if (p === '/api/night/run' && method === 'POST') {
+        const b = await readBody(req, 20_000);
+        const mode = String(b.mode || 'daily') === 'full' ? 'full' : 'daily';
+        const r = nightStart(mode, user.name || user.email || '');
+        if (r.error === 'busy') return json(res, 409, { error: 'busy', running: r.running, started_at: r.started_at, message: 'في مسح شغال دلوقتي، استنى يخلص' });
+        if (r.error) return json(res, 400, { error: r.error, note: r.note || '' });
+        return json(res, 200, r);
+      }
+      if (p === '/api/night/log' && method === 'GET') {
+        const l = nightLastRun(String(url.searchParams.get('mode') || 'daily'));
+        let tail = '';
+        try { tail = l && l.log ? fs.readFileSync(l.log, 'utf8').split('\n').slice(-40).join('\n') : ''; } catch {}
+        return json(res, 200, { run: l, tail });
       }
       if (p === '/api/legacy/range' && method === 'GET') {
         const day = legacyDay(url.searchParams.get('date'));
