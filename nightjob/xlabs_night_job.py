@@ -442,6 +442,13 @@ CREATE TABLE IF NOT EXISTS device_meters (
     run_id INTEGER,
     PRIMARY KEY (gwid, serial)
 );
+CREATE TABLE IF NOT EXISTS scan_ids (
+    gwid TEXT PRIMARY KEY,
+    last_ms INTEGER,
+    last_run INTEGER,
+    answered INTEGER,
+    detail TEXT
+);
 CREATE TABLE IF NOT EXISTS broker_seen (
     gwid TEXT PRIMARY KEY,
     first_ms INTEGER,
@@ -548,6 +555,8 @@ DEFAULTS = {
     'topic_prefix': 'xlabs/gw',
     'gateways_file': 'gateways.txt',
     'broker_seen_file': 'broker-seen.json',
+    'scan_progress_file': 'scan-progress.json',
+    'scan_fleet_file': 'fleet-scanned.txt',
     'new_items_file': 'new_items.txt',
     'meter_map_file': '',
     'fleet_source_url': '',
@@ -1313,6 +1322,126 @@ def read_field_targets(path):
             'window_start_ms': data.get('window_start_ms')}
 
 
+def scan_ids_for(cfg, args):
+    """The id shape the broker actually uses: prefix + zero-padded number + suffix, the same shape every id in the
+    fleet list and the one gateway the broker showed outside it both have."""
+    pre = getattr(args, 'scan_prefix', '') or cfg.get('scan_prefix') or 'XL'
+    suf = getattr(args, 'scan_suffix', None)
+    if suf is None:
+        suf = cfg.get('scan_suffix', '_4GR4')
+    digits = int(getattr(args, 'scan_digits', 0) or cfg.get('scan_digits') or 5)
+    first = int(getattr(args, 'scan_from', 0) or cfg.get('scan_from') or 1)
+    last = int(getattr(args, 'scan_to', 0) or cfg.get('scan_to') or 2000)
+    return ['%s%0*d%s' % (pre, digits, i, suf) for i in range(first, last + 1)]
+
+
+def run_scan(cfg, store, args):
+    """Ask every possible gateway id for its info and keep whoever answers, so the fleet list comes from the broker
+    itself instead of any sheet. Only the read-only info command is sent: nothing is written to a device.
+    Batched and resumable: an id scanned today is skipped, so the whole range can be covered in batches."""
+    all_ids = scan_ids_for(cfg, args)
+    day_start = int(args.day_start_ms or 0)
+    scanned = {g for (g,) in store.all('SELECT gwid FROM scan_ids WHERE last_ms>=?', (day_start,))}
+    todo = [g for g in all_ids if g not in scanned]
+    batch = todo[:int(args.batch or 0) or len(todo)]
+    known = int(store.one('SELECT count(*) FROM scan_ids WHERE answered=1')[0] or 0)
+    print('gateway scan: ids %d, already scanned today %d, left %d, this batch %d, known answered %d'
+          % (len(all_ids), len(scanned), len(todo), len(batch), known), flush=True)
+    if not batch:
+        print('gateway scan: every id in the range has been scanned today', flush=True)
+        return 0
+    run_id = open_run(store, 'scan', resume=False)
+    job = Job(cfg, store, run_id)
+    job.deadline_ms = int(args.deadline_ms) if args.deadline_ms else None
+    started = time.time()
+    progress_path = cfg.get('scan_progress_file') or 'scan-progress.json'
+    state = {'asked': 0, 'answered': 0}
+    lock = threading.Lock()
+
+    def write_progress(st):
+        rep = {'at': stamp(), 'run_id': run_id, 'state': st, 'ids': len(all_ids),
+               'already_scanned_today': len(scanned), 'left_before_batch': len(todo), 'batch': len(batch),
+               'asked': state['asked'], 'answered': state['answered'],
+               'deadline_ms': job.deadline_ms,
+               'minutes': round((time.time() - started) / 60.0, 1)}
+        try:
+            with open(progress_path + '.part', 'w', encoding='utf-8') as f:
+                json.dump(rep, f, ensure_ascii=False, indent=1)
+            os.replace(progress_path + '.part', progress_path)
+        except Exception:
+            pass
+
+    write_progress('running')
+    try:
+        try:
+            job.connect()
+        except Exception as e:
+            print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', run_id))
+            write_progress('failed')
+            return 2
+        store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)', [(g, 'unknown') for g in batch])
+        queue, qlock = list(batch), threading.Lock()
+
+        def one(gwid):
+            if job.abort_reason or job.past_deadline():
+                return
+            job.check_gateway(gwid, 1, False)
+            row = store.one('SELECT status FROM gateways WHERE gwid=?', (gwid,))
+            ok = 1 if row and row[0] == 'online' else 0
+            store.ex('INSERT INTO scan_ids (gwid, last_ms, last_run, answered, detail) VALUES (?,?,?,?,?) '
+                     'ON CONFLICT(gwid) DO UPDATE SET last_ms=excluded.last_ms, last_run=excluded.last_run, '
+                     'answered=excluded.answered, detail=excluded.detail',
+                     (gwid, now_ms(), run_id, ok, 'info reply' if ok else 'no reply'))
+            with lock:
+                state['asked'] += 1
+                state['answered'] += ok
+                if state['asked'] % 50 == 0:
+                    write_progress('running')
+
+        def worker():
+            while not job.abort_reason and not job.past_deadline():
+                with qlock:
+                    if not queue:
+                        return
+                    gwid = queue.pop(0)
+                one(gwid)
+
+        n_workers = min(int(cfg['concurrency']), len(batch))
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(lambda _: worker(), range(n_workers)))
+        store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                 (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+    answered = [g for (g,) in store.all('SELECT gwid FROM scan_ids WHERE answered=1 ORDER BY gwid')]
+    fleet_out = cfg.get('scan_fleet_file') or 'fleet-scanned.txt'
+    try:
+        with open(fleet_out + '.part', 'w', encoding='utf-8') as f:
+            f.write('\n'.join(answered) + '\n')
+        os.replace(fleet_out + '.part', fleet_out)
+    except Exception:
+        pass
+    rep = {'mode': 'scan', 'generated_at': stamp(), 'run_id': run_id,
+           'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None),
+           'ids': len(all_ids), 'already_scanned_today': len(scanned), 'batch': len(batch),
+           'asked': state['asked'], 'answered': state['answered'],
+           'answered_total': len(answered), 'fleet_file': fleet_out,
+           'stopped': job.abort_reason or 'finished the batch',
+           'minutes': round((time.time() - started) / 60.0, 1)}
+    if args.report:
+        with open(args.report + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+    write_progress('done')
+    print('gateway scan done (run %d): asked %d, answered %d, %d answered ids known in total, stopped: %s (%.1f minutes)'
+          % (run_id, state['asked'], state['answered'], len(answered), rep['stopped'], rep['minutes']), flush=True)
+    return 0
+
+
 def run_discover(cfg, store, args):
     """Listen on the broker and record which gateways actually publish, so the modem list can come from the
     broker itself instead of any sheet. Read-only: this mode never publishes a single message."""
@@ -1760,12 +1889,17 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
     ap.add_argument('--plan', action='store_true',
                     help='print exactly what this run would touch, then stop. No connection, no publish.')
+    ap.add_argument('--scan-from', type=int, default=0, help='first id number the scan asks about')
+    ap.add_argument('--scan-to', type=int, default=0, help='last id number the scan asks about')
+    ap.add_argument('--scan-prefix', default='', help='id prefix, XL by default')
+    ap.add_argument('--scan-suffix', default=None, help='id suffix, _4GR4 by default')
+    ap.add_argument('--scan-digits', type=int, default=0, help='zero padding of the id number, 5 by default')
     ap.add_argument('--listen-seconds', type=int, default=600,
                     help='how long the discover mode listens on the broker')
     ap.add_argument('--batch', type=int, default=0,
@@ -1797,6 +1931,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if args.mode == 'scan':
+        return run_scan(cfg, store, args)
     if args.mode == 'discover':
         return run_discover(cfg, store, args)
     if args.mode == 'pull':
