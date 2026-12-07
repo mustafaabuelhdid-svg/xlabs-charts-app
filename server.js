@@ -2272,7 +2272,15 @@ async function handleCore(req, res) {
         const num = (g) => Number((String(g).split('_')[0].replace(/[^0-9]/g, '') || '0')) || 0;
         const above = ids.filter((g) => num(g) > 1450);
         let mtime = null; try { mtime = fs.statSync(fp).mtime.toISOString(); } catch {}
-        return json(res, 200, { count: ids.length, above_1450: above.length, first: ids.slice(0, 2), last: ids.slice(-3), mtime });
+        // the ids the broker answered in the last scan, set against this list
+        let scanned = [];
+        try { scanned = fs.readFileSync(path.join(NIGHT_DIR, 'fleet-scanned.txt'), 'utf8').split('\n').map((x) => x.trim()).filter(Boolean); } catch {}
+        const inList = new Set(ids); const seenSet = new Set(scanned);
+        const brokerOnly = scanned.filter((g) => !inList.has(g));
+        const listOnly = ids.filter((g) => !seenSet.has(g));
+        return json(res, 200, { count: ids.length, above_1450: above.length, first: ids.slice(0, 2), last: ids.slice(-3), mtime,
+          scanned: scanned.length, broker_only: brokerOnly.length, broker_only_sample: brokerOnly.slice(0, 40),
+          in_list_not_scanned: listOnly.length });
       }
       if (p === '/api/night/scan' && method === 'GET') {
         // how far the id scan got and how many ids answered so far
