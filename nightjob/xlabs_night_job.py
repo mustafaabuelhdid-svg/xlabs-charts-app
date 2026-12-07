@@ -1093,6 +1093,11 @@ class Job:
                                      (gwid, str(serial)))
                 model = (row[0] if row else None) or ''
             if not str(model or '').strip():
+                # a meter the run was handed with no model: the modem's own list, read this run, is the model
+                row = self.store.one('SELECT model FROM device_meters WHERE gwid=? AND serial=?',
+                                     (gwid, str(serial)))
+                model = (row[0] if row else None) or ''
+            if not str(model or '').strip():
                 ts = now_ms()
                 self.store.ex('INSERT OR REPLACE INTO meter_checks (run_id, gwid, serial, ts_ms, result, '
                               'detail, rtt_ms) VALUES (?,?,?,?,?,?,?)',
