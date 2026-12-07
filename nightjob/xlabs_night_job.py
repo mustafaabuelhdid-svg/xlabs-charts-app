@@ -442,6 +442,13 @@ CREATE TABLE IF NOT EXISTS device_meters (
     run_id INTEGER,
     PRIMARY KEY (gwid, serial)
 );
+CREATE TABLE IF NOT EXISTS broker_seen (
+    gwid TEXT PRIMARY KEY,
+    first_ms INTEGER,
+    last_ms INTEGER,
+    msgs INTEGER,
+    leaf TEXT
+);
 CREATE TABLE IF NOT EXISTS device_pull (
     gwid TEXT PRIMARY KEY,
     last_ms INTEGER,
@@ -540,6 +547,7 @@ DEFAULTS = {
     'password': '',
     'topic_prefix': 'xlabs/gw',
     'gateways_file': 'gateways.txt',
+    'broker_seen_file': 'broker-seen.json',
     'new_items_file': 'new_items.txt',
     'meter_map_file': '',
     'fleet_source_url': '',
@@ -1305,6 +1313,87 @@ def read_field_targets(path):
             'window_start_ms': data.get('window_start_ms')}
 
 
+def run_discover(cfg, store, args):
+    """Listen on the broker and record which gateways actually publish, so the modem list can come from the
+    broker itself instead of any sheet. Read-only: this mode never publishes a single message."""
+    prefix = cfg.get('topic_prefix', 'xlabs/gw')
+    secs = int(getattr(args, 'listen_seconds', 0) or 600)
+    fleet = read_fleet(cfg.get('gateways_file'))
+    seen = {}
+    state = {'connected': False, 'rc': None}
+
+    def on_connect(c, u, flags, rc, properties=None):
+        state['rc'] = getattr(rc, 'value', rc)
+        if state['rc'] == 0:
+            c.subscribe('%s/+/readings' % prefix, qos=0)
+            c.subscribe('%s/+/rsp' % prefix, qos=0)
+            state['connected'] = True
+
+    def on_message(c, u, msg):
+        parts = msg.topic.split('/')
+        if len(parts) < 4:
+            return
+        gwid, leaf = parts[2], parts[3]
+        ts = now_ms()
+        rec = seen.get(gwid)
+        if rec is None:
+            seen[gwid] = [ts, ts, 1, leaf]
+        else:
+            rec[1] = ts
+            rec[2] += 1
+
+    cid = '%s-disc-%06d' % (cfg.get('client_id_prefix', 'xlabs-night-job'), random.randint(0, 999999))
+    try:
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid, clean_session=True,
+                        protocol=mqtt.MQTTv311)
+    except (AttributeError, TypeError):
+        c = mqtt.Client(client_id=cid, clean_session=True, protocol=mqtt.MQTTv311)
+    if cfg.get('username'):
+        c.username_pw_set(cfg['username'], cfg['password'])
+    c.on_connect = on_connect
+    c.on_message = on_message
+    c.connect(cfg['broker'], int(cfg.get('port', 1883)), keepalive=60)
+    c.loop_start()
+    started = time.time()
+    while time.time() - started < secs:
+        time.sleep(1)
+        if state['rc'] not in (0, None):
+            break
+    c.loop_stop()
+    try:
+        c.disconnect()
+    except Exception:
+        pass
+    if state['rc'] not in (0, None):
+        print('the broker refused the connection (rc=%s): check MQTT_USER and MQTT_PASS'
+              % state['rc'], file=sys.stderr, flush=True)
+        return 2
+    store.many('INSERT INTO broker_seen (gwid, first_ms, last_ms, msgs, leaf) VALUES (?,?,?,?,?) '
+               'ON CONFLICT(gwid) DO UPDATE SET last_ms=excluded.last_ms, msgs=broker_seen.msgs+excluded.msgs',
+               [(g, r[0], r[1], r[2], r[3]) for g, r in seen.items()])
+    gws = sorted(seen)
+    fleet_set = set(fleet)
+    in_fleet = [g for g in gws if g in fleet_set]
+    outside = [g for g in gws if g not in fleet_set]
+    missing = [g for g in fleet if g not in seen]
+    rep = {'mode': 'discover', 'generated_at': stamp(), 'minutes': round((time.time() - started) / 60.0, 1),
+           'listened_seconds': secs, 'broker': cfg.get('broker'), 'prefix': prefix,
+           'fleet': len(fleet), 'seen': len(gws), 'seen_in_fleet': len(in_fleet),
+           'seen_not_in_fleet': len(outside), 'fleet_never_seen': len(missing),
+           'messages': sum(r[2] for r in seen.values()),
+           'not_in_fleet': outside[:200], 'never_seen': missing[:200]}
+    out = cfg.get('broker_seen_file') or 'broker-seen.json'
+    try:
+        with open(out + '.part', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+        os.replace(out + '.part', out)
+    except Exception:
+        pass
+    print('broker listen %d s: %d gateways seen, %d of them in the fleet list, %d outside it, %d fleet ids never seen'
+          % (secs, len(gws), len(in_fleet), len(outside), len(missing)), flush=True)
+    return 0
+
+
 def run_pull(cfg, store, args):
     """Read every modem's own meter list and keep what the device reports: serial, model, the gateway and the time.
     Batched and resumable: a gateway already read today is skipped, so the whole fleet can be covered in batches
@@ -1671,12 +1760,14 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
     ap.add_argument('--plan', action='store_true',
                     help='print exactly what this run would touch, then stop. No connection, no publish.')
+    ap.add_argument('--listen-seconds', type=int, default=600,
+                    help='how long the discover mode listens on the broker')
     ap.add_argument('--batch', type=int, default=0,
                     help='pull: how many gateways this batch reads (0 = every gateway not yet read today)')
     ap.add_argument('--day-start-ms', type=int, default=0,
@@ -1706,6 +1797,8 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    if args.mode == 'discover':
+        return run_discover(cfg, store, args)
     if args.mode == 'pull':
         return run_pull(cfg, store, args)
     if args.mode == 'field':

@@ -227,6 +227,7 @@ const nightIngest = (jsonText) => {
   return j;
 };
 const NIGHT_PULL_BATCH = 200;
+const NIGHT_LISTEN_SECONDS = 600;
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
   python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), pull: nightLastRun('pull'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
@@ -237,7 +238,7 @@ const nightStart = (mode, byUser) => {
   if (live) return { error: 'busy', running: live.mode, started_at: live.started_at, run_id: live.id, lock: 'heartbeat' };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
   if (!nightReady()) return { error: 'setup_failed' };
-  const m = mode === 'full' ? 'full' : mode === 'field' ? 'field' : mode === 'pull' ? 'pull' : 'daily';
+  const m = mode === 'full' ? 'full' : mode === 'field' ? 'field' : mode === 'pull' ? 'pull' : mode === 'discover' ? 'discover' : 'daily';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const logPath = path.join(NIGHT_DIR, 'logs', m + '-' + stamp + '.log');
   const out = fs.openSync(logPath, 'a');
@@ -249,6 +250,7 @@ const nightStart = (mode, byUser) => {
   try {
     const jobArgs = ['xlabs_night_job.py', m, '--report', report];
     // a device pull runs in batches inside the day: a gateway read today is skipped, and nothing new starts at the window edge
+    if (m === 'discover') jobArgs.push('--listen-seconds', String(NIGHT_LISTEN_SECONDS));
     if (m === 'pull') jobArgs.push('--batch', String(NIGHT_PULL_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(cairoWallMs(nightCairoDay(), NIGHT_FIELD_END)));
     child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
   } catch (e) {
@@ -2216,6 +2218,13 @@ async function handleCore(req, res) {
         try { text = fs.readFileSync(path.join(NIGHT_DIR, 'readout-' + base + '.json'), 'utf8'); } catch {}
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
+      }
+      if (p === '/api/night/broker-seen' && method === 'GET') {
+        // which gateways the broker itself showed us, next to the fleet list we work from
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        let seen = null;
+        try { seen = JSON.parse(fs.readFileSync(path.join(NIGHT_DIR, 'broker-seen.json'), 'utf8')); } catch {}
+        return json(res, 200, { run: nightLastRun('discover'), seen });
       }
       if (p === '/api/night/pull' && method === 'GET') {
         // what the device pull has read so far: the live progress file plus the last pull run
