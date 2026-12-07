@@ -898,10 +898,12 @@ const lfPill = (st, L) => st === 'online' ? h('span', { class: 'lpill on' }, L('
 // any other wording (handshake, decode) is shown exactly as the device sent it
 const lfProb = (p, L, r) => {
   const res = String((r && r.result) || '').toLowerCase();
-  if (p === 'gateway_no_reply') return L('المودم ماردّش · العداد نفسه ماردّش', 'the modem did not reply; the meter itself did not reply');
-  if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return L('ماردّش', 'no reply');
-  const det = (r && r.detail) || '';
-  return det || p;
+  const det = String((r && r.detail) || '').trim();
+  if (p === 'gateway_no_reply' || p === 'modem_offline') return 'No meter';
+  if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return det && !/timeout|no reply/i.test(det) ? det : 'Meter timeout';
+  if (/handshake/i.test(det)) return 'Handshake';
+  if (det) return det;
+  return 'Meter timeout';
 };
 const lfSearch = (val, onType, ph) => h('input', { class: 'lsearch', type: 'search', value: val || '', placeholder: ph, oninput: (e) => onType(e.target.value) });
 /* one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page.
@@ -998,7 +1000,8 @@ async function viewLegacyModems() {
       h('td', {}, r.review ? h('span', { class: 'lpill rev' }, L('يحتاج مراجعة', 'Needs review')) : h('span', { class: 'lpill ok' }, L('سليم', 'OK'))))))));
   const counts = { online: rows.filter((r) => r.status === 'online' && !r.no_meter_list).length, offline: rows.filter((r) => r.status === 'offline').length,
     noml: rows.filter((r) => !!r.no_meter_list).length, meters: rows.filter((r) => (r.meters || 0) > 0).length, review: rows.filter((r) => !!r.review).length };
-  return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems') + ' · ' + fmt(list.length)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
+  const totModems = dd && dd.survey && dd.survey.total != null ? dd.survey.total : list.length;
+  return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems') + ' · ' + fmt(totModems)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
     lfModemsCard(dd, L),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
       lfSearch(state.lmSearch, (v) => { state.lmSearch = v; state.lmTake = 50; state.tabAnim = false; render(); }, L('ابحث برقم المودم أو العداد أو العمارة أو المشكلة', 'Search by modem, meter, building or problem')),
@@ -1029,7 +1032,8 @@ async function viewLegacyMeters() {
       h('td', {}, lfPill(r.status, L)), h('td', { class: r.problem ? 'lprob' : 'muted' }, r.problem ? lfProb(r.problem, L, r) : '—'), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))));
   const hasStatus = rows.some((r) => r.status === 'online' || r.status === 'offline');
   const counts = { online: hasStatus ? rows.filter((r) => r.status === 'online').length : null, offline: hasStatus ? rows.filter((r) => r.status === 'offline').length : null, problem: rows.filter((r) => r.kind === 'meter').length };
-  return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters') + ' · ' + fmt(list.length)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
+  const totMeters = dd && dd.survey && dd.survey.meters != null ? dd.survey.meters : list.length;
+  return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters') + ' · ' + fmt(totMeters)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : '')),
     ...lfMetersCard(dd, state.ldashOpen, true, L),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
       lfSearch(state.ltSearch, (v) => { state.ltSearch = v; state.ltTake = 50; state.tabAnim = false; render(); }, L('ابحث برقم المودم أو العداد أو العمارة أو المشكلة', 'Search by modem, meter, building or problem')),
