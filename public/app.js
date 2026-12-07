@@ -981,7 +981,7 @@ async function viewLegacyDash() {
   const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
   // one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page
-  const blockPair = (title, rows, withMeters, denom) => {
+  const blockPair = (title, rows, withMeters, denom, note) => {
     const slices = rows.filter((r) => !r.noslice);
     const tot = denom || slices.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
     const cols = withMeters ? [L('الحالة', 'State'), L('العدد', 'Count'), L('عدادات', 'Meters'), L('النسبة', 'Share')]
@@ -992,7 +992,7 @@ async function viewLegacyDash() {
       h('td', { class: 'num' }, ((Number(r.value) / tot) * 100).toFixed(1) + '%')));
     const table = h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))), h('tbody', {}, body)));
     const pie = pieBox(slices.map((r) => ({ label: r.label, value: r.value })));
-    return h('div', { class: 'legpair' }, table, h('div', { class: 'legpieside' }, pie));
+    return h('div', { class: 'legpair' }, h('div', {}, table, note ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-start' }, note) : null), h('div', { class: 'legpieside' }, pie));
   };
   const pieBox = (rows) => {
     if (!rows || !rows.every((r) => r.value != null)) return h('div', { class: 'dashpie' },
@@ -1000,9 +1000,11 @@ async function viewLegacyDash() {
     const out = chartPie({ rows, config: { type: 'pie', width: 'full' } });
     return h('div', { class: 'dashpie' }, out.body.lastChild);
   };
-  const top = h('div', { class: 'dashtop' },
-    tile(L('إجمالي المودمات', 'Total modems'), S ? fmt(S.total) : unknown(), ''),
-    tile(L('إجمالي العدادات', 'Total meters'), S ? num(S.meters) : unknown(), ''));
+  const top = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('الإجمالي', 'Totals')), h('span', { class: 'meta' }, svMeta)),
+    h('div', { class: 'cardbody' }, err ? h('p', { class: 'notice' }, err)
+      : blockPair('totals', [{ label: L('إجمالي المودمات', 'Total modems'), value: S ? S.total : 0 },
+        { label: L('إجمالي العدادات', 'Total meters'), value: S ? (S.meters || 0) : 0 }], false)));
   const noMl = d.modems && d.modems.unknown_meters != null ? d.modems.unknown_meters : null;
   const onlineClean = S && noMl != null ? Math.max(0, S.online - noMl) : (S ? S.online : null);
   const modemBlock = h('div', { class: 'card w-full' },
@@ -1010,12 +1012,10 @@ async function viewLegacyDash() {
     h('div', { class: 'cardbody' },
       err ? h('p', { class: 'notice' }, err) : (S ? blockPair('modems', [
         { label: L('أونلاين', 'Online'), value: S.online, meters: d.modems ? d.modems.meters_online : null },
-        { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null },
-        { label: L('أونلاين ومالوش عدادات', 'Online, no meter list'), value: (d.modems && d.modems.unknown_meters) || 0, meters: null, warm: true }], true)
-        : h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet'))),
-      h('div', { style: 'margin-top:var(--s-3);display:flex;justify-content:flex-start' },
+        { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null }], true, S.total,
         h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = true; render(); } },
-          L('أونلاين ومالوش عدادات', 'Online, no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')))));
+          L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')))
+        : h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')))));
   const probs = d.meter_problems || [];
   const probShown = probs.slice(0, 25);
   const probTable = h('div', { style: 'margin-top:var(--s-4)' },
