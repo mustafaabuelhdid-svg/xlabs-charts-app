@@ -1839,10 +1839,14 @@ async function handleCore(req, res) {
       // ---- legacy modem page (session) ----
       if (p === '/api/legacy/meta' && method === 'GET') {
         const days = legacyDays(); const day = legacyDay(url.searchParams.get('date')) || days[0] || '';
-        const m = day ? legacyMeta(day) : null; const files = {}; for (const [k, f] of Object.entries(LEGACY_FILES)) { const fp = path.join(legacyDir(day), f); files[k] = day && fs.existsSync(fp) ? fs.statSync(fp).size : 0; }
+        const m = day ? legacyMeta(day) : null; const files = {}; const stats = {};
+        for (const [k, f] of Object.entries(LEGACY_FILES)) { const fp = path.join(legacyDir(day), f);
+          let st = null; try { st = day ? fs.statSync(fp) : null; } catch {}
+          files[k] = st ? st.size : 0;
+          stats[k] = { name: f, bytes: st ? st.size : 0, mtime: st ? st.mtime.toISOString() : null, at: (m && m.files && m.files[k] && m.files[k].at) || null }; }
         const last = db.prepare('SELECT id, at, by_user, status, done_at, note FROM legacy_requests ORDER BY id DESC LIMIT 1').get() || null;
-        if (!day || (!m && !files.workbook)) return json(res, 200, { available: false, date: day, days, files, last_request: last });
-        return json(res, 200, { available: !!files.workbook, date: day, days, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, last_request: last });
+        if (!day || (!m && !files.workbook)) return json(res, 200, { available: false, date: day, days, files, stats, last_request: last });
+        return json(res, 200, { available: !!files.workbook, date: day, days, built_at: (m && m.built_at) || '', sheets: (m && m.sheets) || [], note: (m && m.note) || '', files, stats, last_request: last });
       }
       if (p === '/api/legacy/dates' && method === 'GET') return json(res, 200, { days: legacyDays() });
       // a period covers every build day in it: all four sheets are read from those day files and filtered on their date column
