@@ -228,7 +228,7 @@ const nightIngest = (jsonText) => {
 };
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), schedule: [NIGHT_FIELD_SLOT].concat(NIGHT_SLOTS).join(',') });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   // lock across restarts: a run whose heartbeat is still fresh is live somewhere, so a second run must not start
@@ -386,6 +386,8 @@ const nightReset = () => {
 // owner says how the sheet reaches the volume (a path, or a download link), so nothing fetches it yet.
 // the field sweep runs once a day at 08:00 Cairo and has to stop inside its window: 08:00 to 20:00
 const NIGHT_FIELD_SLOT = '08:00';
+// the field sweep runs every hour on the hour inside the window: 08:00, 09:00 ... 20:00 Cairo
+const NIGHT_FIELD_SLOTS = Array.from({ length: 13 }, (_, i) => String(8 + i).padStart(2, '0') + ':00');
 const NIGHT_FIELD_END = '20:00';
 // Cairo wall clock -> absolute ms, so the job needs no timezone of its own
 const cairoWallMs = (day, hm) => {
@@ -437,8 +439,9 @@ const nightTick = () => {
     if (nightState.running) return;
     if (nightLiveRun()) return; // another process is running the job: the slot skips itself
     const hm = nightCairoHM();
-    const field = hm === NIGHT_FIELD_SLOT;
-    if (!field && !NIGHT_SLOTS.includes(hm)) return;
+    const dailyDue = NIGHT_SLOTS.includes(hm);
+    const field = NIGHT_FIELD_SLOTS.includes(hm) && !dailyDue; // at 20:00 the nightly daily slot keeps the minute
+    if (!field && !dailyDue) return;
     const slot = nightCairoDay() + ' ' + hm + (field ? ' field' : '');
     nightSlotTable();
     if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(slot)) return;
