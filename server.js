@@ -1209,6 +1209,45 @@ const fleetReady = () => {
   db.exec("CREATE TABLE IF NOT EXISTS fleet_meters(run_id INTEGER NOT NULL, gwid TEXT NOT NULL, serial TEXT NOT NULL, model TEXT, state TEXT, err TEXT, PRIMARY KEY(run_id,gwid,serial))");
 };
 const fleetState = () => { try { fleetReady(); const r = db.prepare('SELECT * FROM fleet_runs ORDER BY id DESC LIMIT 1').get(); if (!r) return null; let b = {}; try { b = JSON.parse(r.buckets || '{}'); } catch {} return Object.assign({}, r, { buckets: b }); } catch { return null; } };
+// ---- what the night job counts as a meter ----
+// The job's state table only ever grows (INSERT OR IGNORE from the map every run, no DELETE anywhere), so its own
+// meters_total is the size of that table, not a population: it carries rows from earlier days and meters that are no
+// longer in the fleet. The number that belongs on the screen is the meters of today's fleet survey plus the sheet
+// meters the job's map adds for the modems whose list could not be read, and nothing carried over.
+const nightMapPairs = () => {
+  const out = [];
+  try {
+    for (const line of fs.readFileSync(path.join(NIGHT_SRC, 'meter_map.csv'), 'utf8').split('\n')) {
+      const c = line.trim().split(',');
+      if (c.length < 2 || !c[0] || c[0].startsWith('#')) continue;
+      out.push(c[0] + '|' + c[1]);
+    }
+  } catch {}
+  return out;
+};
+const nightMeterScope = (fl) => {
+  const keys = new Set();
+  for (const r of db.prepare('SELECT gwid, serial FROM fleet_meters WHERE run_id=?').all(fl.id)) keys.add(r.gwid + '|' + r.serial);
+  const survey = keys.size;
+  let added = 0;
+  for (const k of nightMapPairs()) if (!keys.has(k)) { keys.add(k); added++; }
+  return { total: keys.size, survey, added };
+};
+// a finished daily run whose readout belongs to today (Cairo): only then does the night job drive the screen
+const nightDoneToday = () => {
+  try {
+    nightTable();
+    const r = db.prepare("SELECT * FROM night_runs WHERE mode='daily' AND status='done' AND readout IS NOT NULL ORDER BY id DESC LIMIT 1").get();
+    if (!r) return null;
+    const stamp = String(r.finished_at || r.started_at || '').replace(' ', 'T');
+    const when = new Date(stamp + (/Z|[+-]\d\d:?\d\d$/.test(stamp) ? '' : 'Z'));
+    if (isNaN(when.getTime())) return null;
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(when);
+    if (day !== nightCairoDay()) return null;
+    let ro = null; try { ro = JSON.parse(r.readout); } catch { return null; }
+    return { id: r.id, at: r.finished_at || r.started_at, readout: ro };
+  } catch { return null; }
+};
 const fleetIngest = (j) => {
   fleetReady();
   const gws = Array.isArray(j.gateways) ? j.gateways : [];
@@ -1809,8 +1848,25 @@ async function handleCore(req, res) {
               status: r.state === 'online' ? 'online' : 'offline', kind: r.state === 'problem' ? 'meter' : (r.state === 'never_read' ? 'never_read' : ''),
               problem: r.err || (r.state === 'never_read' ? 'لم يُقرأ' : ''), at: fl.at };
           });
+          // the meters the night job's map adds for modems whose list could not be read are real meters we have never
+          // asked, so they are listed as their own never-read rows instead of inflating the online/offline ones
+          const nrdM = nightDoneToday();
+          let addedM = 0;
+          if (nrdM) {
+            const have = new Set(rowsF.map((x) => String(x.gwid) + '|' + String(x.serial)));
+            for (const k of nightMapPairs()) {
+              if (have.has(k)) continue; have.add(k);
+              const [g, se] = k.split('|');
+              const sheet = bldByS.get(String(se)) || {};
+              const nmB = bfb.meters.get(String(se)) || '';
+              rowsF.push({ gwid: g, serial: se, model: '', building: bldJoin(sheet.building || '', nmB), building_number: sheet.building || '',
+                building_name: nmB, unit: ufM.get(String(se)) || '', more_buildings: sheet.more_buildings || 0,
+                status: 'offline', kind: 'never_read', problem: 'لم يُقرأ', at: fl.at });
+              addedM++;
+            }
+          }
           return json(res, 200, { available: rowsF.length > 0, at: fl.at, count: rowsF.length, totals: null, fleet: { at: fl.at },
-            buildings: bstat, meters: rowsF });
+            night: nrdM ? { run_id: nrdM.id, added: addedM } : null, buildings: bstat, meters: rowsF });
         }
         return json(res, 200, { available: mr.rows.length > 0, at: mr.at, count: mr.rows.length, totals: mr.totals, meters: mr.rows });
       }
@@ -1926,6 +1982,21 @@ async function handleCore(req, res) {
             meters_offline: fl.meters_problem + neverN, meters_core: fl.meters_total, meters_in_error: fl.meters_problem, meters_never_read: neverN,
             gateways_with_meter_errors: null, fleet: true });
           out.modems.unknown_meters = nm;
+          // the night job's own meter population for today, when a run has finished today: today's survey plus the
+          // sheet meters its map adds, with the rows carried over from earlier days left out. The online/problem split
+          // stays the survey's, so the cards keep adding up and the fault list below them still matches its count.
+          const nrd = nightDoneToday();
+          if (nrd) {
+            const sc = nightMeterScope(fl);
+            const probN = Number(fl.meters_problem) || 0;
+            const neverScoped = Math.max(0, sc.total - (Number(fl.meters_online) || 0) - probN);
+            out.fleet.meters_total = sc.total; out.fleet.meters_never_read = neverScoped;
+            out.fleet.night = { run_id: nrd.id, at: nrd.readout.generated_at || nrd.at, readout_total: nrd.readout.meters_total, added: sc.added, survey: sc.survey };
+            out.meters.total = sc.total; out.meters.never_read = neverScoped; out.meters.known = sc.total;
+            out.meters.offline = probN + neverScoped;
+            out.survey.meters = sc.total; out.survey.meters_core = sc.total;
+            out.survey.meters_never_read = neverScoped; out.survey.meters_offline = probN + neverScoped;
+          }
         }
         return json(res, 200, out);
       }
