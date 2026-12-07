@@ -2276,6 +2276,44 @@ async function handleCore(req, res) {
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
       }
+      if (p === '/api/night/new-modems' && method === 'GET') {
+        // a report for the modems added today only: who answered, what was read, and what is still a problem
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const day = nightCairoDay();
+        const fp = path.join(LEGACY_DIR, day, 'new-modems.csv');
+        const ids = []; const seen = new Set(); let meterRows = 0;
+        try {
+          const rows = parseCsv(fs.readFileSync(fp, 'utf8'));
+          const head = (rows[0] || []).map((h) => String(h).trim().toLowerCase());
+          const gi = Math.max(0, head.indexOf('gateway name'));
+          for (const r of rows.slice(1)) {
+            const g = String(r[gi] || '').trim().toUpperCase(); if (!g) continue;
+            if (!seen.has(g)) { seen.add(g); ids.push(g); }
+            meterRows++;
+          }
+        } catch (e) { return json(res, 404, { error: 'no new-modems.csv for ' + day, detail: e.message }); }
+        const out = { day, new_modems: ids.length, meters_in_file: meterRows };
+        let jdb = null;
+        try {
+          jdb = new DatabaseSync(path.join(NIGHT_DIR, 'xlabs_night_job_state.db'));
+          const run = jdb.prepare("SELECT id, started_ms, ended_ms, status FROM runs WHERE mode='field' ORDER BY id DESC LIMIT 1").get();
+          if (!run) return json(res, 200, Object.assign(out, { note: 'no field run yet' }));
+          const ph = ids.map(() => '?').join(',');
+          const q = (sql, ...a) => jdb.prepare(sql).get(...a);
+          out.run = run;
+          out.answered = q("SELECT count(*) c FROM gateway_checks WHERE run_id=? AND result='online' AND gwid IN (" + ph + ")", run.id, ...ids).c;
+          out.no_reply = q("SELECT count(*) c FROM gateway_checks WHERE run_id=? AND result<>'online' AND gwid IN (" + ph + ")", run.id, ...ids).c;
+          out.not_checked = ids.length - (out.answered + out.no_reply);
+          out.meters_read = q("SELECT count(*) c FROM meter_checks WHERE run_id=? AND result='answered' AND gwid IN (" + ph + ")", run.id, ...ids).c;
+          out.meters_asked = q("SELECT count(*) c FROM meter_checks WHERE run_id=? AND gwid IN (" + ph + ")", run.id, ...ids).c;
+          out.problems = jdb.prepare("SELECT COALESCE(NULLIF(TRIM(m.last_err), ''), c.result) AS reason, count(*) AS meters "
+            + "FROM meter_checks c LEFT JOIN meters m ON m.gwid=c.gwid AND m.serial=c.serial "
+            + "WHERE c.run_id=? AND c.result<>'answered' AND c.gwid IN (" + ph + ") GROUP BY 1 ORDER BY 2 DESC").all(run.id, ...ids);
+          out.sample_answered = jdb.prepare("SELECT gwid FROM gateway_checks WHERE run_id=? AND result='online' AND gwid IN (" + ph + ") ORDER BY gwid LIMIT 10").all(run.id, ...ids).map((r) => r.gwid);
+        } catch (e) { out.error = e.message; }
+        finally { try { if (jdb) jdb.close(); } catch {} }
+        return json(res, 200, out);
+      }
       if (p === '/api/night/fleet' && method === 'GET') {
         // the id list the runs work from, read back as it stands on disk
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
