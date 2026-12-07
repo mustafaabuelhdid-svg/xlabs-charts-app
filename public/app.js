@@ -923,6 +923,8 @@ const lfProb = (p, L, r) => {
   if (p === 'gateway_no_reply' || p === 'modem_offline') return 'No meter';
   // the device's own words are shown as stored; a bare status word still reads as a meter timeout
   if (det && !/^(timeout|no reply|no response|timeout after 3 tries)$/i.test(det)) return det;
+  // a stored reason sentence (the device's own words, or "not read yet") is shown as it is
+  if (p && /\s/.test(p) && !/^(meter timeout|no meter)$/i.test(p)) return p;
   if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return 'Meter timeout';
   if (/handshake/i.test(det)) return 'Handshake';
   return 'Meter timeout';
