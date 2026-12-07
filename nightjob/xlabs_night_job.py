@@ -1396,7 +1396,9 @@ def run_summary(cfg, store, args):
     if not run_id:
         row = store.one('SELECT id FROM runs ORDER BY id DESC LIMIT 1')
         run_id = row[0] if row else 0
-    run = store.one('SELECT id, mode, status, started_at, finished_at, exit_code FROM runs WHERE id=?', (run_id,))
+    rcols = [c[1] for c in store.all('PRAGMA table_info(runs)')]
+    rrow = store.all('SELECT * FROM runs WHERE id=?', (run_id,))
+    run = dict(zip(rcols, rrow[0])) if rrow else None
     g = store.all('SELECT result, count(*) FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC', (run_id,))
     gd = store.all("SELECT result, substr(coalesce(detail,''),1,70), count(*) FROM gateway_checks "
                    'WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 15', (run_id,))
