@@ -1424,6 +1424,10 @@ def run_probe(cfg, store, args):
             job.client.loop_stop(); job.client.disconnect()
         except Exception:
             pass
+        try:
+            close_run(store, run_id, 'probe done')
+        except Exception:
+            pass
     return 0
 
 
