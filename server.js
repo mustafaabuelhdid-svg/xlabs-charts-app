@@ -742,6 +742,17 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='elec_reasons_v2'").get()) {
 addCol("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'ar'");
 addCol("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''");
 const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
+// per-section visibility: Dashboard, Daily Report, Modems, Meters, Pull log, Users, Database. Admin always has all.
+const SECTIONS = ['dash', 'daily', 'modems', 'meters', 'pulls', 'users', 'db'];
+const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
+const hasSection = (u, k) => !!u && (u.role === 'admin' || permsOf(u).includes(k));
+// the endpoints behind each section: a section a user does not have returns 403 for him
+const SECTION_ROUTES = [
+  ['/api/legacy/dash', 'dash'], ['/api/legacy/modems', 'modems'], ['/api/legacy/meters', 'meters'],
+  ['/api/legacy/meta', 'daily'], ['/api/legacy/range-info', 'daily'], ['/api/legacy/range', 'daily'],
+  ['/api/legacy/download', 'daily'], ['/api/pulls', 'pulls'], ['/api/pull-requests', 'pulls'],
+  ['/api/users', 'users'], ['/api/ingest-key', 'users'], ['/api/db/', 'db']];
+const sectionOfPath = (p) => { for (const [pre, sec] of SECTION_ROUTES) if (p === pre || p.startsWith(pre)) return sec; return ''; };
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
   const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(project) || {}).d; if (!d) return { day: null, totals: [0, 0, 0, 0] };
@@ -1449,6 +1460,7 @@ async function handleCore(req, res) {
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });
+      { const sec = sectionOfPath(p); if (sec && !hasSection(user, sec)) return json(res, 403, { error: 'section not open for this account' }); }
       // ---- legacy modem page (session) ----
       if (p === '/api/legacy/meta' && method === 'GET') {
         const days = legacyDays(); const day = legacyDay(url.searchParams.get('date')) || days[0] || '';
@@ -2066,7 +2078,7 @@ async function handleCore(req, res) {
           audit(user.email, 'user-rename', 'user', tlabel, { name: tgt0.name }, { name: nm });
         }
         if (b.lang !== undefined) { if (!['ar', 'en'].includes(b.lang)) return json(res, 400, { error: 'لغة غلط' }); db.prepare('UPDATE users SET lang=? WHERE id=?').run(b.lang, id); }
-        if (b.perms !== undefined) { const ok = ['db']; const v = (Array.isArray(b.perms) ? b.perms : []).filter((x) => ok.includes(x)); db.prepare('UPDATE users SET perms=? WHERE id=?').run(v.join(','), id); audit(user.email, 'user-perms', 'user', tlabel, { perms: tgt0.perms || '' }, { perms: v.join(',') }); }
+        if (b.perms !== undefined) { const ok = SECTIONS; const v = (Array.isArray(b.perms) ? b.perms : []).filter((x) => ok.includes(x)); db.prepare('UPDATE users SET perms=? WHERE id=?').run(v.join(','), id); audit(user.email, 'user-perms', 'user', tlabel, { perms: tgt0.perms || '' }, { perms: v.join(',') }); }
         if (b.role) { if (id === user.id && b.role !== 'admin') return json(res, 400, { error: 'مينفعش تشيل الأدمن من نفسك' }); db.prepare('UPDATE users SET role=? WHERE id=?').run(b.role === 'admin' ? 'admin' : 'viewer', id); audit(user.email, 'user-role', 'user', tlabel, { role: tgt0.role }, { role: b.role === 'admin' ? 'admin' : 'viewer' }); }
         return json(res, 200, { ok: true });
       }
