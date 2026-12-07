@@ -1207,7 +1207,9 @@ async function viewLegacy() {
     const href = '/api/legacy/download?file=' + s.key + dq + pq;
     return h('div', { class: 'card w-quarter', style: `--i:${i}` },
       h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
-      h('div', { class: 'cardbody' }, sz ? h('a', { class: 'btn sm block', href, download: '' }, 'تنزيل CSV') : h('span', { class: 'muted' }, 'مش مرفوع'),
+      h('div', { class: 'cardbody' }, sz ? h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap' },
+        h('a', { class: 'btn sm', href: href + '&format=xlsx', download: '' }, 'تنزيل Excel'),
+        h('a', { class: 'btn sm', href, download: '' }, 'تنزيل CSV')) : h('span', { class: 'muted' }, 'مش مرفوع'),
         sub ? h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny)' }, sub) : null));
   });
   return [hero, ctl,

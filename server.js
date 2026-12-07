@@ -869,6 +869,29 @@ function historyInfo() {
 const csvCell = (v) => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 // Exported CSVs: English headers, Arabic problem names (unified). No-status rows show as بدون حالة.
 const enProblem = (p) => { const k = String(p ?? '').trim(); return k === '' || k === 'N-A' ? 'بدون حالة' : k; };
+// turn one of the legacy CSVs into a workbook with the same header row, so the Daily Report can offer Excel too
+function csvRows(txt) {
+  const t = String(txt || '').replace(/^\ufeff/, '');
+  const out = []; let row = []; let cell = ''; let q = false;
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (q) { if (ch === '"') { if (t[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\r') { /* skip */ }
+    else if (ch === '\n') { row.push(cell); out.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); out.push(row); }
+  return out.filter((r) => r.length && !(r.length === 1 && r[0] === ''));
+}
+function csvXlsxBuffer(txt, sheetName) {
+  const rows = csvRows(txt);
+  if (!rows.length) return xlsxBuffer([{ name: sheetName, cols: ['A'], rows: [] }]);
+  const head = rows[0].map((h, i) => { const t = String(h || '').trim(); return t || 'col' + (i + 1); });
+  const cols = head.map((h, i) => (head.indexOf(h) === i ? h : h + '_' + (i + 1)));
+  return xlsxBuffer([{ name: sheetName, cols, rows: rows.slice(1).map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] == null ? '' : r[i]]))) }]);
+}
 function reportCsv(r) {
   const rows = [['Report', r.date], [], ['Totals'], ...Object.entries(r.totals || {}), [], ['Problem', 'Meters', 'Charges'], ...(r.types || []).map((t) => [enProblem(t.raw || t.key), t.meters, t.shipments]), [], ['Building', 'Charges', 'Meters', 'Charges with problems'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['Hour', 'Charges', 'Charges with problems'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
   return '\ufeff' + rows.map((r2) => r2.map(csvCell).join(',')).join('\r\n');
@@ -1835,20 +1858,25 @@ async function handleCore(req, res) {
         const day = legacyDay(url.searchParams.get('date')) || legacyLatest() || '';
         const fp = path.join(legacyDir(day), f); if (!day || !fs.existsSync(fp)) return json(res, 404, { error: 'مفيش ملف لليوم ده' });
         const allMode = String(url.searchParams.get('all') || '') === '1';
+        const wantX = String(url.searchParams.get('format') || '') === 'xlsx';
+        const sendSheet = (csv, base) => {
+          if (!wantX) { res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + base + '.csv"', 'Cache-Control': 'no-store' }); return res.end(csv); }
+          res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="' + base + '.xlsx"', 'Cache-Control': 'no-store' });
+          const TITLES = { workbook: 'Full modems workbook', workbook_all: 'Full modems workbook', modified: 'Modified Modems', new: 'New Modems', meter: 'Meter Details', meter_all: 'Meter Details', customer: 'Customer Publish', customer_all: 'Customer Publish', api_pending: 'Create Meter Request' };
+          return res.end(csvXlsxBuffer(csv, String(TITLES[key] || key).slice(0, 31)));
+        };
         const rfrom = legacyDay(url.searchParams.get('from')); const rto = legacyDay(url.searchParams.get('to')) || rfrom;
         if ((allMode || (rfrom && rto && rfrom <= rto)) && key !== 'workbook') {
           const scope = allMode ? { all: true, days: legacyDays(), from: LEGACY_ALL_FROM, to: LEGACY_ALL_TO } : { all: false, days: legacyPeriodDays(rfrom, rto, day), from: rfrom, to: rto };
           const plan = legacySheetPlan(key, scope, day);
           const csv = plan.days.length ? legacySheetCsv(plan.days, plan.key, plan.from, plan.to) : null; if (!csv) return json(res, 404, { error: 'مفيش ملف في الفترة دي' });
-          const nm2 = 'legacy-modems-' + key + '-' + (allMode ? 'all-' + (day || legacyLatest()) : rfrom + '-' + rto).replace(/-/g, '') + '.csv';
-          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="' + nm2 + '"', 'Cache-Control': 'no-store' });
-          return res.end(csv);
+          const nm2 = 'legacy-modems-' + key + '-' + (allMode ? 'all-' + (day || legacyLatest()) : rfrom + '-' + rto).replace(/-/g, '');
+          return sendSheet(csv, nm2);
         }
         const stamp = day.replace(/-/g, ''); const ext = path.extname(f);
-        const name = 'legacy-modems-' + (key === 'workbook' ? 'all' : key) + '-' + stamp + ext;
-        const type = ext === '.xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8';
-        res.writeHead(200, { 'Content-Type': type, 'Content-Disposition': 'attachment; filename="' + name + '"', 'Cache-Control': 'no-store' });
-        return res.end(fs.readFileSync(fp));
+        const name = 'legacy-modems-' + (key === 'workbook' ? 'all' : key) + '-' + stamp;
+        if (ext === '.xlsx') { res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="' + name + '.xlsx"', 'Cache-Control': 'no-store' }); return res.end(fs.readFileSync(fp)); }
+        return sendSheet(fs.readFileSync(fp, 'utf8'), name);
       }
       if (p === '/api/legacy-rebuild' && method === 'POST') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
