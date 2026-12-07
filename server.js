@@ -122,7 +122,7 @@ const rowXml = (cells, n) => '<row r="' + n + '">' + cells.map((v, ci) => {
   return typeof v === 'number' && Number.isFinite(v) ? '<c r="' + ref + '"><v>' + v + '</v></c>' : '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + XLSX_ESC(v) + '</t></is></c>';
 }).join('') + '</row>';
 function* sheetChunks(sheet) {
-  yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (sheet.rtl === false ? '' : ' rightToLeft="1"') + ' workbookViewId="0"/></sheetViews><sheetData>';
+  yield '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (sheet.rtl === true ? ' rightToLeft="1"' : '') + ' workbookViewId="0"/></sheetViews><sheetData>';
   let n = 0; let buf = [];
   if (sheet.cols && sheet.cols.length) { n = 1; buf.push(rowXml(sheet.cols, 1)); }
   for (const r of sheet.rows) { n++; buf.push(rowXml(r, n)); if (buf.length >= 500) { yield buf.join(''); buf = []; } }
@@ -1467,7 +1467,7 @@ function xlsxBuffer(sheets) {
   add('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + sheets.map((s, i) => `<sheet name="${esc(s.name).slice(0, 31)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') + '</sheets></workbook>');
   add('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') + '</Relationships>');
   sheets.forEach((s, i) => { const all = [s.cols, ...s.rows.map((r) => s.cols.map((c) => r[c]))];
-    add(`xl/worksheets/sheet${i + 1}.xml`, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (s.rtl === false ? '' : ' rightToLeft="1"') + ' workbookViewId="0"/></sheetViews><sheetData>' + all.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => v == null || v === '' ? '' : (typeof v === 'number' && Number.isFinite(v) ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('') + '</row>').join('') + '</sheetData></worksheet>'); });
+    add(`xl/worksheets/sheet${i + 1}.xml`, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView' + (s.rtl === true ? ' rightToLeft="1"' : '') + ' workbookViewId="0"/></sheetViews><sheetData>' + all.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => v == null || v === '' ? '' : (typeof v === 'number' && Number.isFinite(v) ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${col(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('') + '</row>').join('') + '</sheetData></worksheet>'); });
   // zip (deflate)
   const crcT = (b) => zlib.crc32(b); const parts = [], cen = []; let off = 0;
   for (const f of files) { const nm = Buffer.from(f.name); const def = zlib.deflateRawSync(f.data); const crc = crcT(f.data);
