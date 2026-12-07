@@ -196,6 +196,15 @@ const nightState = { running: false, mode: '', startedAt: '', startedMs: 0, chil
 let nightPy = false;
 try { nightPy = require('child_process').spawnSync('python3', ['--version']).status === 0; } catch { nightPy = false; }
 const nightLastRun = (mode) => { try { nightTable(); return db.prepare('SELECT * FROM night_runs WHERE mode=? ORDER BY id DESC LIMIT 1').get(mode) || null; } catch { return null; } };
+// A row still marked 'running' when this server starts is not live: its process died with the old container.
+// Mark it interrupted on startup so no screen can claim a run is going when none is.
+const nightMarkStale = () => {
+  try {
+    nightTable();
+    const r = db.prepare("UPDATE night_runs SET status='interrupted', finished_at=COALESCE(finished_at, CURRENT_TIMESTAMP), exit_code=COALESCE(exit_code, -1), note=COALESCE(note, 'interrupted: the server restarted while this run was going, so it recorded no result') WHERE status='running'").run();
+    if (r.changes) console.log('night: marked ' + r.changes + ' stale running run(s) as interrupted');
+  } catch (e) { console.error('night stale mark:', e.message); }
+};
 const nightCairoDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 const nightCairoHM = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
 // the readout json is the same shape the final-survey part uses, so the dashboard numbers come from one place
@@ -374,7 +383,7 @@ const nightTick = () => {
     if (r.error) console.error('scheduled daily did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
-setTimeout(() => { nightReady(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
+setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
 
 const MODEM_BLD = new Map();
 const legacySheetStamp = (days, key) => days.map((d) => { try { const st = fs.statSync(path.join(legacyDir(d), LEGACY_FILES[key])); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join(',');

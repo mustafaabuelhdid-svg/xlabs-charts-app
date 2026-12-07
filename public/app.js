@@ -1242,7 +1242,7 @@ async function viewLegacyDash() {
         !night.python ? h('p', { class: 'notice' }, L('بايثون مش موجود في الصورة، فالمسح مش هيشتغل.', 'python3 is not in the image, so the job cannot run.')) : null,
         run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + (run.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))
           : (last ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' },
-              (last.status === 'done' ? L('آخر مسح ناجح: ', 'last successful run: ') : L('آخر مسح فشل: ', 'last run failed: '))
+              (last.status === 'done' ? L('آخر مسح ناجح: ', 'last successful run: ') : last.status === 'interrupted' ? L('آخر مسح اتقطع (السيرفر اتعمله restart): ', 'last run was interrupted (the server restarted): ') : L('آخر مسح فشل: ', 'last run failed: '))
               + (last.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ' · ' + String(last.finished_at || last.started_at || '').slice(0, 16)
               + (last.note ? ' · ' + last.note : '')) : h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('مفيش مسح اتشغل لسه.', 'no run yet.'))),
         ro ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('أرقام آخر مسح: ', 'last run numbers: ') + fmt(ro.modems_online) + '/' + fmt(ro.modems_total) + ' ' + L('مودم أونلاين', 'modems online') + ' · ' + L('عدادات ', 'meters ') + fmt(ro.meters_online) + '/' + fmt(ro.meters_total) + ' · ' + L('أوفلاين ', 'offline ') + fmt(ro.meters_offline) + ' · ' + L('فيها مشكلة ', 'with a problem ') + fmt(ro.meters_offline_meter_side)) : null,
