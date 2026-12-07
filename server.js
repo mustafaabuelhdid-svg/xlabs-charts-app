@@ -237,6 +237,18 @@ const nightStart = (mode, byUser) => {
   });
   return { ok: true, id, mode: m, log: logPath };
 };
+// a broker check: one gateway, no report file, so nothing is ingested and no numbers move
+const nightCheck = (gwid) => new Promise((resolve) => {
+  if (!nightPy) return resolve({ error: 'no_python' });
+  if (!nightReady()) return resolve({ error: 'setup_failed' });
+  const gw = String(gwid || 'XL00191_4GR4').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40) || 'XL00191_4GR4';
+  const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'daily', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+  let out = '';
+  const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 110_000);
+  child.stdout.on('data', (b) => { out += b.toString(); });
+  child.stderr.on('data', (b) => { out += b.toString(); });
+  child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, gateway: gw, tail: out.split('\n').filter(Boolean).slice(-30).join('\n') }); });
+});
 // nothing is scheduled any more: the sweep runs only when someone presses the button
 const nightTick = () => { /* no cron, no timer, no 18:00 slot */ };
 setTimeout(() => { nightReady(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref(); }, 4000);
@@ -1445,6 +1457,11 @@ async function handleCore(req, res) {
         });
       }
       if (p === '/api/night/status' && method === 'GET') return json(res, 200, nightStatus());
+      if (p === '/api/night/check' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 5000);
+        return json(res, 200, await nightCheck(b.gateway));
+      }
       if (p === '/api/night/run' && method === 'POST') {
         const b = await readBody(req, 20_000);
         const mode = String(b.mode || 'daily') === 'full' ? 'full' : 'daily';
