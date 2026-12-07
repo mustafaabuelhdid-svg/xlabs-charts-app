@@ -2305,8 +2305,8 @@ async function handleCore(req, res) {
         try {
           jdb = new DatabaseSync(path.join(NIGHT_DIR, 'xlabs_night_job_state.db'));
           const run = wantId
-            ? jdb.prepare('SELECT id, mode, status, started_ms, ended_ms, exit_code FROM runs WHERE id=?').get(Number(wantId))
-            : jdb.prepare('SELECT id, mode, status, started_ms, ended_ms, exit_code FROM runs ORDER BY id DESC LIMIT 1').get();
+            ? jdb.prepare('SELECT id, mode, status, started_ms, ended_ms FROM runs WHERE id=?').get(Number(wantId))
+            : jdb.prepare('SELECT id, mode, status, started_ms, ended_ms FROM runs ORDER BY id DESC LIMIT 1').get();
           if (!run) return json(res, 404, { error: 'no such run' });
           const gateways = jdb.prepare('SELECT result, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC').all(run.id);
           const greasons = jdb.prepare("SELECT result, substr(coalesce(detail,''),1,80) AS reason, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 12").all(run.id);
@@ -2393,7 +2393,7 @@ async function handleCore(req, res) {
         const gw = String(b.gateway || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40);
         if (!gw) return json(res, 400, { error: 'gateway required' });
         return json(res, 200, await new Promise((resolve) => {
-          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'probe', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+          const child = require('child_process').spawn('python3', ['xlabs_night_job.py', 'probe', '--only-gateways', gw], { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { PROBE_SERIAL: String(b.serial || '').replace(/[^0-9]/g, '').slice(0, 12) }) });
           let out = '';
           const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 100_000);
           child.stdout.on('data', (x) => { out += x.toString(); });
