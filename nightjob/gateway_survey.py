@@ -196,12 +196,15 @@ def run_worker(args):
     write_state(args.part, state)
     broker = br.Broker(cfg.get('broker'), cfg.get('port'), cfg.get('topic_prefix'),
                        cfg.get('username') or None, cfg.get('password') or None,
-                       client_id='xlabs-survey-%s-%06d' % (os.path.basename(args.part or 'w').replace('.json', ''),
-                                                          int(time.time()) % 1000000))
+                       client_id='%s-survey-%s-%06d' % (cfg.get('client_id_prefix', 'xlabs-night-job'),
+                                                        os.path.basename(args.part or 'w').replace('.json', ''),
+                                                        int(time.time()) % 1000000))
     try:
         broker.connect()
     except Exception as exc:
-        state.update(finished=True, error='the broker did not answer: %s' % exc)
+        rc = getattr(broker, 'connack', None)
+        state.update(finished=True, error='the broker did not answer: %s%s' % (
+            exc, '' if rc is None else ' (rc=%s)' % rc))
         write_state(args.part, state)
         return 3
     work = queue.Queue()
