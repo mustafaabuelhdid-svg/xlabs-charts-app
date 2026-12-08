@@ -2714,6 +2714,57 @@ async function handleCore(req, res) {
         return json(res, 200, { ok: true, scanned: scanned.length, new_modems: new Set(news).size, added_by_new: ids.length - new Set(scanned).size,
           ids: ids.length, list: listPath, sheet: sheetPath });
       }
+      // add modem ids to the fleet as a union: append only, never drop or reorder, with a full backup and a record
+      // that names it, so the change can be put back. Admin only. POST {ids:[...]} of bare numbers or XLxxxxx_4GR4.
+      if (p === '/api/night/fleet-add' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const body = await readBody(req); const raw = Array.isArray(body) ? body : (body && Array.isArray(body.ids) ? body.ids : null);
+        if (!raw || !raw.length) return json(res, 400, { error: 'need ids[]' });
+        const norm = (v) => { const s = String(v == null ? '' : v).trim(); if (/^XL\d{5}_4GR4$/i.test(s)) return s.toUpperCase(); if (/^\d{1,5}$/.test(s)) return 'XL' + String(Number(s)).padStart(5, '0') + '_4GR4'; return ''; };
+        const want = []; const bad = [];
+        for (const v of raw) { const id = norm(v); if (!id) { bad.push(String(v)); continue; } if (!want.includes(id)) want.push(id); }
+        if (bad.length) return json(res, 400, { error: 'not an id', bad: bad.slice(0, 20) });
+        const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        let text = ''; try { text = fs.readFileSync(fp, 'utf8'); } catch (e) { return json(res, 404, { error: 'no fleet list yet', detail: e.message }); }
+        const count = (t) => t.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#')).length;
+        const have = new Set(text.split('\n').map((x) => x.trim().toUpperCase()).filter((x) => x && !x.startsWith('#')));
+        const addIds = want.filter((id) => !have.has(id)); const skip = want.filter((id) => have.has(id));
+        if (!addIds.length) return json(res, 200, { ok: true, before: count(text), added: 0, skipped: skip.length, after: count(text), backup: null, record: null, added_ids: [] });
+        const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\..*$/, '');
+        const dir = path.join(NIGHT_DIR, 'fleet'); fs.mkdirSync(dir, { recursive: true });
+        const bak = path.join(dir, 'fleet-ids.before-add-' + stamp + '.txt');
+        fs.writeFileSync(bak + '.part', text); fs.renameSync(bak + '.part', bak);
+        const next = (text && !text.endsWith('\n') ? text + '\n' : text) + addIds.join('\n') + '\n';
+        fs.writeFileSync(fp + '.part', next); fs.renameSync(fp + '.part', fp);
+        const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+        const rec = { at: new Date().toISOString(), by: user.email || user.name || 'admin', before: count(text), after: count(next),
+          added: addIds, skipped: skip, before_sha256: sha(text), after_sha256: sha(next), backup: bak };
+        const recPath = path.join(dir, 'fleet-add-' + stamp + '.json');
+        fs.writeFileSync(recPath + '.part', JSON.stringify(rec, null, 1) + '\n'); fs.renameSync(recPath + '.part', recPath);
+        audit(user.email || 'admin', 'fleet-add', 'nightjob', 'fleet-ids.txt', { count: rec.before }, { count: rec.after, added: addIds.length });
+        return json(res, 200, { ok: true, before: rec.before, added: addIds.length, skipped: skip.length, after: rec.after, backup: bak, record: recPath, added_ids: addIds });
+      }
+      // put the fleet list back from a backup fleet-add made (or from the record that names it). The file being replaced
+      // is backed up first, so the revert is itself reversible. Admin only. POST {backup:"<file name>"} or {record:"..."}.
+      if (p === '/api/night/fleet-revert' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const body = await readBody(req); const want = path.basename(String((body && (body.backup || body.record)) || '').trim());
+        if (!want) return json(res, 400, { error: 'need backup (the file name fleet-add returned)' });
+        const dir = path.join(NIGHT_DIR, 'fleet'); let src = path.join(dir, want);
+        if (/^fleet-add-[\w.-]+\.json$/.test(want)) { try { const j = JSON.parse(fs.readFileSync(src, 'utf8')); if (j && j.backup) src = j.backup; } catch { return json(res, 400, { error: 'cannot read that record' }); } }
+        else if (!/^fleet-ids\.before-add-[\w.-]+\.txt$/.test(want)) return json(res, 400, { error: 'unknown backup name' });
+        if (!fs.existsSync(src)) return json(res, 404, { error: 'backup not found', backup: src });
+        const count = (t) => t.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#')).length;
+        const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        const cur = fs.readFileSync(fp, 'utf8');
+        const stamp = new Date().toISOString().replace(/:/g, '-').replace(/\..*$/, '');
+        const bak = path.join(dir, 'fleet-ids.before-revert-' + stamp + '.txt');
+        fs.writeFileSync(bak + '.part', cur); fs.renameSync(bak + '.part', bak);
+        const back = fs.readFileSync(src, 'utf8');
+        fs.writeFileSync(fp + '.part', back); fs.renameSync(fp + '.part', fp);
+        audit(user.email || 'admin', 'fleet-revert', 'nightjob', 'fleet-ids.txt', { count: count(cur) }, { count: count(back), from: src });
+        return json(res, 200, { ok: true, restored_from: src, before: count(cur), after: count(back), backup_of_previous: bak });
+      }
       if (p === '/api/night/fleet-sheet' && method === 'GET') {
         // the file the fleet list is built from, kept apart from anything the daily upload writes
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });

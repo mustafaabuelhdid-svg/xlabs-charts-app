@@ -158,6 +158,30 @@ test('the fleet ids are readable with the upload key, in the shape the build ask
   assert.equal((await call('GET', '/api/legacy/fleet-ids', undefined, { Authorization: 'Bearer wrong-key', Cookie: '' })).status, 401);
 });
 
+test('modem ids can be appended to the fleet as a union, with a backup, a record and a revert', async () => {
+  const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
+  const fp = path.join(nd, 'fleet-ids.txt');
+  const before = '# xLabs fleet ids: a comment line, not an id.\nXL00001_4GR4\nXL00002_4GR4\n';
+  fs.writeFileSync(fp, before);
+  const r = await call('POST', '/api/night/fleet-add', { ids: [1, 'XL00002_4GR4', '36', 'XL01441_4GR4'] });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.before, 2); assert.equal(r.body.after, 4);
+  assert.equal(r.body.added, 2); assert.equal(r.body.skipped, 2, 'ids already in the fleet are not added twice');
+  assert.deepEqual(r.body.added_ids, ['XL00036_4GR4', 'XL01441_4GR4']);
+  const lines = fs.readFileSync(fp, 'utf8').split('\n');
+  assert.deepEqual(lines.slice(0, 5), ['# xLabs fleet ids: a comment line, not an id.', 'XL00001_4GR4', 'XL00002_4GR4', 'XL00036_4GR4', 'XL01441_4GR4'], 'existing ids keep their place, new ones go at the end');
+  assert.equal(fs.readFileSync(r.body.backup, 'utf8'), before, 'the backup is the file as it was');
+  const rec = JSON.parse(fs.readFileSync(r.body.record, 'utf8'));
+  assert.deepEqual(rec.added, ['XL00036_4GR4', 'XL01441_4GR4']);
+  assert.equal(rec.before_sha256.length, 64);
+  assert.equal((await call('POST', '/api/night/fleet-add', { ids: ['nonsense'] })).status, 400);
+  const rv = await call('POST', '/api/night/fleet-revert', { record: r.body.record });
+  assert.equal(rv.status, 200);
+  assert.equal(rv.body.after, 2);
+  assert.equal(fs.readFileSync(fp, 'utf8'), before, 'the revert puts the list back exactly');
+  assert.ok(fs.existsSync(rv.body.backup_of_previous), 'the revert keeps what it replaced');
+});
+
 test('the ids the last scan answered are readable with the upload key, in the same shape', async () => {
   const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
   fs.writeFileSync(path.join(nd, 'fleet-scanned.txt'), 'XL00001_4GR4\nXL00321_4GR4\nXL01800_4GR4\n');
