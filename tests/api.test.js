@@ -70,6 +70,25 @@ test('the night schedule ranks the daily readout first and caps every run before
   assert.equal((await call('GET', '/api/night/schedule-plan?at=25:99')).status, 400);
 });
 
+test('the new-modems report reads the day it is asked for and says which days have a file', async () => {
+  const day = '2026-12-07';
+  fs.mkdirSync(path.join(dir, 'legacy', day), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'legacy', day, 'new-modems.csv'),
+    'Gateway Name,Modem No,Building Number,Meter ID,Meter Last Update,In Meter Sheet\n' +
+    'XL01402_4GR4,1402,652,40104894,07/12/2026,yes\n' +
+    'XL01402_4GR4,1402,652,40104895,07/12/2026,yes\n' +
+    'XL01403_4GR4,1403,700,40105075,07/12/2026,yes\n');
+  const r = await call('GET', '/api/night/new-modems?day=' + day);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.day, day);
+  assert.equal(r.body.new_modems, 2); // two distinct gateways
+  assert.equal(r.body.meters_in_file, 3); // three meter rows
+  const missing = await call('GET', '/api/night/new-modems?day=2026-01-02');
+  assert.equal(missing.status, 404);
+  assert.ok(Array.isArray(missing.body.days_with_file));
+  assert.ok(missing.body.days_with_file.includes(day), 'the 404 lists the days that do have the file');
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);

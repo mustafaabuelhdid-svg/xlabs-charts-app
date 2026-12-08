@@ -2521,7 +2521,9 @@ async function handleCore(req, res) {
       if (p === '/api/night/new-modems' && method === 'GET') {
         // a report for the modems added today only: who answered, what was read, and what is still a problem
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
-        const day = nightCairoDay();
+        // the day can be asked for: ?day=YYYY-MM-DD, otherwise today
+        const wantDay = String(new URL(req.url, 'http://x').searchParams.get('day') || '').replace(/[^0-9-]/g, '');
+        const day = /^\d{4}-\d{2}-\d{2}$/.test(wantDay) ? wantDay : nightCairoDay();
         const fp = path.join(LEGACY_DIR, day, 'new-modems.csv');
         const ids = []; const seen = new Set(); let meterRows = 0;
         try {
@@ -2533,7 +2535,16 @@ async function handleCore(req, res) {
             if (!seen.has(g)) { seen.add(g); ids.push(g); }
             meterRows++;
           }
-        } catch (e) { return json(res, 404, { error: 'no new-modems.csv for ' + day, detail: e.message }); }
+        } catch (e) {
+          // a missing file for one day is not a dead end: say which days do have one
+          let have = [];
+          try {
+            have = fs.readdirSync(LEGACY_DIR)
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && fs.existsSync(path.join(LEGACY_DIR, d, 'new-modems.csv')))
+              .sort().reverse().slice(0, 5);
+          } catch {}
+          return json(res, 404, { error: 'no new-modems.csv for ' + day, days_with_file: have, detail: e.message });
+        }
         const out = { day, new_modems: ids.length, meters_in_file: meterRows };
         let jdb = null;
         try {
