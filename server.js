@@ -752,10 +752,11 @@ const legacyMeterRows = (plan) => {
   const bmap = plan.days.length ? legacyModemBuildings(plan) : new Map();
   const models = new Map();
   for (const w of (p1 && p1.worst_meters) || []) if (w && w.serial) models.set(String(w.serial), w);
-  // the final readout is the owner's last word on which meters are really bad: 202 meter-side faults, the rest of the offline meters sit on dead modems
+  // the final readout is the owner's last word on which meters are really bad: one row per meter that failed on a modem that did answer
   const fin = legacyReadSurvey('night-survey-final-readout.json');
   const finalList = fin && Array.isArray(fin.meter_fault_list) ? fin.meter_fault_list : null;
-  const deadGw = new Set(fin && Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list.map(String) : []);
+  const deadGw = new Set(fin && Array.isArray(fin.offline_modem_list) ? fin.offline_modem_list.map(String)
+    : (fin && Array.isArray(fin.gateway_fault_list) ? fin.gateway_fault_list.map(String) : []));
   const bad = new Map(); const badRows = [];
   // the survey keeps the meter's own wording (result + detail) next to the final fault list
   const det = new Map();
@@ -2535,7 +2536,8 @@ async function handleCore(req, res) {
         const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
         let text = '';
         try { text = fs.readFileSync(fp, 'utf8'); } catch (e) { return json(res, 404, { error: 'no fleet list', detail: e.message }); }
-        const ids = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        // a comment line is not a modem: skip it so the count is the real number of ids
+        const ids = text.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
         return json(res, 200, { count: ids.length, bytes: text.length, ids });
       }
       if (p === '/api/night/run-report' && method === 'GET') {

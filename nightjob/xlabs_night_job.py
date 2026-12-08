@@ -274,18 +274,17 @@ def selftest_selection():
         except OSError:
             pass
     rep = readout(store, cfg)
-    out.append(('readout: offline modem list has the modem meter with its reason',
-                rep['meters_offline_modem_list_count'] == 1
-                and rep['meters_offline_modem_list'][0]['reason'] == 'modem is offline'
-                and rep['meters_offline_modem_list'][0]['state'] == 'No reason'))
-    out.append(('readout: gateway side is the offline modem meter, no device error',
-                rep['meters_offline_gateway_side_list_count'] == 1
-                and rep['meters_offline_gateway_side_list'][0]['serial'] == '444'
-                and rep['meters_offline_gateway_side_list'][0]['err'] is None))
-    out.append(('readout: meter fault list keeps the handshake text, never-read is separate',
-                [(x['serial'], x['err']) for x in rep['meter_fault_list']]
+    out.append(('readout: a modem that does not answer is offline, and its meters are in no meter count',
+                rep['offline_modems'] == 1 and rep['offline_modem_list'] == ['XL00002_4GR4']
+                and rep['meters_total'] == 3 and rep['meters_offline'] == 1
+                and all(x['serial'] != '444' for x in rep['meter_fault_list'])))
+    out.append(('readout: the fault list carries the meter own reason, verbatim, and never-read is separate',
+                [(x['serial'], x['reason']) for x in rep['meter_fault_list']]
                 == [('222', 'Handshake request timeout')]
                 and rep['meters_never_read'] == 1))
+    out.append(('readout: no gateway-side or meter-side split is published any more',
+                'meters_offline_gateway_side' not in rep and 'gateway_fault_list' not in rep
+                and 'meters_offline_modem_list' not in rep))
     tpath = os.path.join(os.path.dirname(db), 'field-targets.json')
     with open(tpath, 'w', encoding='utf-8') as f2:
         json.dump({'generated_at': 'test', 'deadline_ms': now_ms() + 60000,
@@ -2316,15 +2315,15 @@ def readout(store, cfg):
     meters = [v[1] for v in best.values()]
     gw_status = dict(store.all('SELECT gwid, status FROM gateways'))
     known_not_in_fleet = sorted(set(gw_status) - set(read_fleet(cfg.get('gateways_file'))))
+    # a modem that does not answer is offline, and its meters are never asked: they are in no meter
+    # count and in no fault list. A meter is judged by its own reply only, and the reason shown is
+    # exactly what came back from the device: its error text, or a timeout when nothing came back.
+    offline_modems = {g for g, stt in gw_status.items() if stt == 'offline'}
+    meters = [row for row in meters if str(row[0]) not in offline_modems]
     online = [(g, str(s)) for g, s, m, r, e, q, st, sr in meters if r == 'answered']
-    online_by_gw = {}
-    for gwid, serial in online:
-        online_by_gw[gwid] = online_by_gw.get(gwid, 0) + 1
     never_read = [(g, str(s)) for g, s, m, r, e, q, st, sr in meters if r is None]
     offline = [(g, str(s), m, e, q, st, sr) for g, s, m, r, e, q, st, sr in meters
                if r is not None and r != 'answered']
-    meter_side = [x for x in offline if online_by_gw.get(x[0], 0) > 0]
-    gateway_side = [x for x in offline if online_by_gw.get(x[0], 0) == 0]
     online_unconfirmed = [1 for g, s in online if gw_status.get(g) != 'online']
     no_list = [g for g, st in gateway_rows(store, ('online',))
                if store.one('SELECT count(*) FROM meters WHERE gwid=?', (g,))[0] == 0]
@@ -2343,29 +2342,17 @@ def readout(store, cfg):
         'meters_online': len(online),
         'meters_never_read': len(never_read),
         'meters_offline': len(offline),
-        'meters_offline_meter_side': len(meter_side),
-        'meters_offline_meter_side_gateways': len({x[0] for x in meter_side}),
-        'meters_offline_gateway_side': len(gateway_side),
-        'meters_offline_gateway_side_gateways': len({x[0] for x in gateway_side}),
-        'meter_fault_list': [{'gwid': g, 'serial': s, 'model': m, 'err': e, 'rqid': q,
-                              'state': st or 'Meter timeout'}
-                             for g, s, m, e, q, st, sr in sorted(meter_side)],
-        'gateway_fault_list': sorted({x[0] for x in gateway_side}),
-        'meters_offline_gateway_side_list': [
-            {'gwid': g, 'serial': s, 'model': m, 'err': e, 'rqid': q,
-             'state': 'No reason', 'reason': 'modem is offline'}
-            for g, s, m, e, q, st, sr in sorted(gateway_side)],
-        'meters_offline_gateway_side_list_count': len(gateway_side),
-        'meters_offline_modem_list': [
-            {'gwid': g, 'serial': s, 'model': m, 'err': None, 'rqid': None,
-             'state': 'No reason', 'reason': 'modem is offline'}
-            for g, s, m, e, q, st, sr in sorted(gateway_side) if sr == 'modem is offline'],
-        'meters_offline_modem_list_count': len(
-            [1 for x in gateway_side if x[6] == 'modem is offline']),
-        'meters_offline_modem_list_note': (
-            'Meters of the offline modems, taken from each modem\'s stored meter list or from the '
-            'meter sheet. Reason "modem is offline", state "No reason": the meter itself was never '
-            'asked, because its modem did not answer.'),
+        'meters_offline_meter_side': len(offline),
+        'meters_offline_meter_side_gateways': len({x[0] for x in offline}),
+        'meter_fault_list': [{'gwid': g, 'serial': s, 'model': m,
+                              'reason': (str(e).strip() if e else 'timeout'),
+                              'state': st or None, 'rqid': q}
+                             for g, s, m, e, q, st, sr in sorted(offline)],
+        'offline_modems': len(offline_modems),
+        'offline_modem_list': sorted(offline_modems),
+        'offline_modems_note': (
+            'A modem that does not answer is offline. Its meters are never asked, so they are in no '
+            'meter count and in no fault list.'),
     }
 
 
@@ -2378,11 +2365,10 @@ def print_readout(rep, path=None):
         '2. Meters online: %d of %d' % (rep['meters_online'], rep['meters_total']),
         '3. Meters offline: %d  (%d more have never been read yet, so they are unknown, not offline)'
         % (rep['meters_offline'], rep['meters_never_read']),
-        '4. Meters offline that have a problem: %d' % rep['meters_offline_meter_side'],
-        '   %d of the offline meters sit on %d gateways that do answer their other meters, so the fault is the meter.'
-        % (rep['meters_offline_meter_side'], rep['meters_offline_meter_side_gateways']),
-        '   The other %d sit on %d gateways that answer no meter at all, so the fault is the modem or its bus.'
-        % (rep['meters_offline_gateway_side'], rep['meters_offline_gateway_side_gateways']),
+        '4. Meters in fault, each with its own reason exactly as it came back: %d on %d modems that did answer'
+        % (rep['meters_offline'], rep['meters_offline_meter_side_gateways']),
+        '5. Modems offline: %d. Their meters were never asked, so they are in no meter count.'
+        % rep['offline_modems'],
     ]
     if rep['online_gateways_without_meter_list']:
         lines.append('   %d online gateways still have no meter list, so their meters are unknown, not clean.'
