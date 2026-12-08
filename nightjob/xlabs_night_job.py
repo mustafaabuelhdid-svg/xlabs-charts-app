@@ -2299,8 +2299,12 @@ def run_nightly(cfg, store, args):
 
 
 def readout(store, cfg):
-    counts = dict(store.all('SELECT status, count(*) FROM gateways GROUP BY status'))
-    fleet = len(read_fleet(cfg.get('gateways_file'))) or store.one('SELECT count(*) FROM gateways')[0]
+    # online and offline are counted from the fleet list itself, never from the store's own rows: the store
+    # keeps every modem it has ever seen, so counting its rows made online exceed the fleet (1532 of 1481).
+    # a modem the store knows and the list does not is reported on its own line and never added to online.
+    fleet_ids = read_fleet(cfg.get('gateways_file')) or sorted(
+        g for (g,) in store.all('SELECT gwid FROM gateways'))
+    fleet = len(fleet_ids)
     meters = store.all('SELECT gwid, serial, model, last_result, last_err, last_rqid, state, '
                        'state_reason FROM meters ORDER BY gwid, serial')
     # one meter is one serial: the same serial listed on two modems is counted once. If it answered
@@ -2314,7 +2318,10 @@ def readout(store, cfg):
     duplicate_serials = len(meters) - len(best)
     meters = [v[1] for v in best.values()]
     gw_status = dict(store.all('SELECT gwid, status FROM gateways'))
-    known_not_in_fleet = sorted(set(gw_status) - set(read_fleet(cfg.get('gateways_file'))))
+    known_not_in_fleet = sorted(set(gw_status) - set(fleet_ids))
+    on_list = [g for g in fleet_ids if gw_status.get(g) == 'online']
+    off_list = [g for g in fleet_ids if gw_status.get(g) == 'offline']
+    unknown_list = [g for g in fleet_ids if gw_status.get(g) not in ('online', 'offline')]
     # a modem that does not answer is offline, and its meters are never asked: they are in no meter
     # count and in no fault list. A meter is judged by its own reply only, and the reason shown is
     # exactly what came back from the device: its error text, or a timeout when nothing came back.
@@ -2330,9 +2337,10 @@ def readout(store, cfg):
     return {
         'generated_at': stamp(),
         'modems_total': fleet,
-        'modems_online': counts.get('online', 0),
-        'modems_offline': counts.get('offline', 0),
-        'modems_unknown': sum(v for k, v in counts.items() if k not in ('online', 'offline')),
+        'modems_online': len(on_list),
+        'modems_offline': len(off_list),
+        'modems_unknown': len(unknown_list),
+        'modems_in_store_not_in_fleet': len(known_not_in_fleet),
         'meters_duplicate_serials': duplicate_serials,
         'meters_online_on_unconfirmed_modems': len(online_unconfirmed),
         'known_modems_not_in_fleet_list': len(known_not_in_fleet),
@@ -2380,8 +2388,8 @@ def print_readout(rep, path=None):
         lines.append('   %d online meters sit on modems not confirmed online yet (they answered, so the modem is alive; its status is re-checked in the next survey).'
                      % rep['meters_online_on_unconfirmed_modems'])
     if rep.get('known_modems_not_in_fleet_list'):
-        lines.append('   WARNING: %d modems we know are not in the fleet list, so they are not being polled.'
-                     % rep['known_modems_not_in_fleet_list'])
+        lines.append('   WARNING: %d modems we know are not in the fleet list, so they are not being polled and are '
+                     'not counted in online or offline.' % rep['known_modems_not_in_fleet_list'])
     text = '\n'.join(lines)
     print(text, flush=True)
     if path:
