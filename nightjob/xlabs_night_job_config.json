@@ -24,10 +24,10 @@
  ],
  "meter_map_file": "",
  "new_items_file": "new_items.txt",
- "fleet_source_csv": "fleet/fleet-sheet.xlsx",
- "fleet_range_max": 1450,
+ "fleet_source_csv": "",
+ "fleet_range_max": 0,
  "fleet_source_url": "",
- "fleet_source_file": "fleet-sheet-latest.csv",
+ "fleet_source_file": "",
  "fleet_sheet_dir": "",
  "fleet_sheet_name": "legacy-modems.xlsx",
  "fleet_sheet_name_all": "",
@@ -35,6 +35,6 @@
  "field_targets_file": "field-targets.json",
  "meter_list_attempts": 1,
  "fleet_new_modems_dir": "/data/legacy",
- "fleet_mode": "scan",
+ "fleet_mode": "list",
  "fleet_scan_file": "fleet-scanned.txt"
 }

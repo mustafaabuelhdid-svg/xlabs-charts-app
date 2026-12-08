@@ -532,7 +532,7 @@ async function render() {
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacyDash, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacy, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -892,7 +892,8 @@ function projNav() {
   const legItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
     h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const legList = h('div', { class: 'plist', id: 'leglist', hidden: !lo },
-    [canSection('dash') ? legItem('legacy-dash', 'Dashboard') : null,
+    [// owner request 2026-12-08: the Dashboard tab is gone from Legacy Modem; the counts it carried are
+     // taken from somewhere else, so the section keeps Daily Report, Modems and Meters only
       canSection('modems') ? legItem('legacy-modems', 'Modems') : null,
       canSection('meters') ? legItem('legacy-meters', 'Meters') : null,
       canSection('daily') ? legItem('legacy', 'Daily Report') : null].filter(Boolean));

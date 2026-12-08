@@ -757,7 +757,17 @@ def refresh_fleet_list(cfg, timeout=30, today=None):
     existing list is kept and the reason is returned so the caller can say so out
     loud. A stale list is never silent."""
     out_path = cfg['gateways_file']
-    range_max = int(cfg.get('fleet_range_max') or 1450)
+    range_max = int(cfg['fleet_range_max']) if str(cfg.get('fleet_range_max') or '').strip() != '' else 1450
+    # 'list' (owner decision 2026-12-08): the walk list is fleet-ids.txt exactly as it stands. Nothing rebuilds
+    # it: no 1..N range block, no sheet, no scan. It only changes when a modem is added to it on purpose.
+    if str(cfg.get('fleet_mode') or '') == 'list':
+        n = 0
+        try:
+            with open(out_path, encoding='utf-8-sig') as f:
+                n = len([l for l in f if l.strip() and not l.startswith('#')])
+        except Exception:
+            return None, 'fallback', 'no fleet list at %s' % out_path
+        return None, 'kept', 'the walk list is %s as it stands (%d ids): nothing rebuilds it' % (out_path, n)
     # the fleet comes from what the broker answered, not from a sheet
     if str(cfg.get('fleet_mode') or '') == 'scan':
         ids = []
