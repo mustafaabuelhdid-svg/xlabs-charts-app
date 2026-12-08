@@ -2471,6 +2471,8 @@ async function handleCore(req, res) {
         try { st = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch {}
         if (!st) return json(res, 200, { available: false, running: !!surveyState.child });
         st.running = !!surveyState.child;
+        // a state file that never finished and has no supervisor behind it is a run that was cut off, not a stuck worker
+        st.stalled = st.finished !== true && !surveyState.child;
         st.exit = surveyState.exit == null ? null : surveyState.exit;
         st.excel = fs.existsSync(excelPath) ? { bytes: fs.statSync(excelPath).size, mtime: fs.statSync(excelPath).mtime.toISOString() } : null;
         return json(res, 200, Object.assign({ available: true }, st));

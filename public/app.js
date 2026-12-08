@@ -1362,6 +1362,8 @@ async function viewLegacySurvey() {
           if (!w.alive && w.exit != null && w.exit !== 0) tail = L(' · وقف (exit ', ' · stopped (exit ') + w.exit + ')';
           return L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids) + tail;
         }).join(' · ')) : null,
+      d.stalled ? h('p', { class: 'notice', style: 'margin:var(--s-1) 0 0' },
+        L('الجولة دي اتقطعت في النص (السيرفر اتعمله restart) — الوركرز مش واقفة، اضغط ابدأ تاني.', 'this run was cut off (the server restarted) — the workers are not stuck; start it again.')) : null,
       d.stage === 'retry' ? h('p', { style: 'margin:var(--s-1) 0 0;font-size:var(--fs-small);font-weight:600' },
         L('المرحلة 2 — إعادة محاولة رقم ', 'stage two — retry round ') + fmt(d.stage_round || 0) + ' · ' + fmt(d.stage_trying || 0) + ' ' + L('موديم بيتعاد', 'gateways being retried')) : null,
       h('div', { class: 'toolbar', style: 'flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0' },
