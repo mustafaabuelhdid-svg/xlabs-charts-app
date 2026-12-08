@@ -1334,12 +1334,17 @@ async function viewLegacy() {
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
 }
 /* ---------- uploaded meter/problem lists inside a project (additive: no project number comes from here) ---------- */
+/* Meter numbers in تاج and the zeros project are shown without their leading zeros; the stored value never changes,
+   and a serial that carries letters (SEE0002253722) is never touched. Display only. */
+const NOZ_PROJ = new Set(['taj', 'sherouk']);
+const serialDisp = (pk, s) => { const v = String(s == null ? '' : s).trim(); return NOZ_PROJ.has(pk) && /^\d+$/.test(v) ? v.replace(/^0+(?=\d)/, '') : v; };
+const zeroFreeText = (pk, s) => { const v = String(s == null ? '' : s); return NOZ_PROJ.has(pk) ? v.replace(/(^|\D)0+(\d{7,})(?!\d)/g, '$1$2') : v; };
 const upUI = {};
 async function uploadCard(pk) {
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
   const st = upUI[pk] || (upUI[pk] = { problem: '', msg: '' });
   const d = await api('/api/proj-uploads?project=' + pk).catch((e) => ({ error: e.message, batches: [], counts: [], total: 0 }));
-  const r = await api('/api/proj-upload-rows?project=' + pk + '&problem=' + encodeURIComponent(st.problem)).catch(() => ({ rows: [], total: 0 }));
+  const r = await api('/api/proj-upload-rows?project=' + pk + '&limit=200&problem=' + encodeURIComponent(st.problem)).catch(() => ({ rows: [], total: 0 }));
   const admin = !!(state.me && state.me.role === 'admin');
   const msg = h('div', { class: 'err', role: 'alert' }, st.msg || d.error || '');
   const fi = h('input', { type: 'file', accept: '.xlsx,.csv', hidden: true, 'aria-label': L('ملف العدادات والمشاكل', 'Meters and problems file') });
@@ -1361,7 +1366,13 @@ async function uploadCard(pk) {
   } }, L('ارفع الملف', 'Upload'));
   const chip = (label, val, n) => h('button', { class: 'chip' + (st.problem === val ? ' on' : ''), type: 'button', onclick: () => { st.problem = val; render(); } }, h('span', {}, label), h('b', {}, fmt(n)));
   const chips = [chip(L('الكل', 'All'), '', d.total || 0)].concat((d.counts || []).map((c) => chip(c.problem || L('غير محدد', 'Unspecified'), c.problem, c.c)));
-  const rows = (r.rows || []).map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.serial || '—'), h('td', { dir: 'ltr' }, x.modem || '—'), h('td', {}, x.problem || L('غير محدد', 'Unspecified')), h('td', {}, x.note || '')));
+  const probCell = (x) => {
+    const exact = String(x.problem || '');
+    const label = String(x.problem_label || '') || exact || L('غير محدد', 'Unspecified');
+    if (!exact || label === exact) return h('td', {}, label);
+    return h('td', {}, h('div', {}, label), h('div', { class: 'muted', style: 'font-size:var(--fs-small)', dir: 'ltr', title: exact }, exact));
+  };
+  const rows = (r.rows || []).map((x) => h('tr', {}, h('td', { dir: 'ltr' }, serialDisp(pk, x.serial) || '—'), h('td', { dir: 'ltr' }, x.modem || '—'), probCell(x), h('td', {}, x.note || '')));
   const list = rows.length
     ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, [L('العداد', 'Meter serial'), L('المودم', 'Modem'), L('المشكلة', 'Problem'), L('ملاحظة', 'Note')].map((x) => h('th', {}, x)))), h('tbody', {}, rows)))
     : h('p', { class: 'notice' }, st.problem ? L('مفيش صفوف بالمشكلة دي.', 'No rows with this problem.') : L('لسه مفيش ملف مرفوع للمشروع ده. ارفع شيت الإكسل أو الـCSV فوق.', 'No file uploaded for this project yet. Upload the Excel or CSV sheet above.'));
@@ -1380,6 +1391,7 @@ async function uploadCard(pk) {
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' }, fi, pick, btn, fname),
       msg,
       h('div', { class: 'chips upchips' }, chips),
+      (r.total || 0) > (r.rows || []).length ? h('p', { class: 'notice' }, L('بيتعرض أول ' + fmt((r.rows || []).length) + ' من ' + fmt(r.total) + ' صف — استخدم الفلتر تشوف الباقي.', 'Showing the first ' + fmt((r.rows || []).length) + ' of ' + fmt(r.total) + ' rows — use the filter to narrow it.')) : null,
       list,
       batches ? h('h4', { style: 'margin:var(--s-3) 0 var(--s-2)' }, L('الدفعات المرفوعة', 'Uploads')) : null,
       batches));
@@ -1403,7 +1415,7 @@ async function viewElecDashBase(pk, p) {
   if (dv === 'pending') {
     const pd = await api('/api/proj-pending?project=' + pk + '&date=' + encodeURIComponent(d.date)); hero.querySelector('h1').textContent = p.name + ' · عدادات جاري العمل عليها'; hero.querySelector('.sub').textContent = fmt(pd.meters) + ' عداد · ' + fmt(pd.shipments) + ' شحنة (من غير حالة مسجلة)';
     const pstc = await api('/api/proj-status-counter?project=' + pk + '&date=' + encodeURIComponent(d.date)).catch(() => null); const pcc = counterCard(pstc);
-    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => x.serial || '—' }, { h: 'الوحدة', v: (x) => x.unit, cls: 'unitx' }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map((id) => h('div', {}, id))) }, { h: 'تاريخ الشحنة', v: (x) => (x.dates || []).map((d) => String(d).slice(0, 16)).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.dates || []).map((d) => h('div', {}, String(d).slice(0, 16)))), num: true }, { h: 'الشحنات', v: (x) => x.shipments, node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map(() => h('div', {}, '1'))) }]) /* owner request 2026-12-02: one RCH per line with its own date on the same line (ids/dates are index-aligned from the server), unit spread on one line, count 1 per line */ : h('p', { class: 'notice' }, 'فاضي.')))];
+    return [chips, hero, toolbar, sw, pcc, flow, meterSearch(pk), h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'جاري العمل عليها'), dlNum('تنزيل', 'progress', 'meters')), h('div', { class: 'cardbody' }, pd.rows.length ? listTable(pd.rows, [{ h: 'العداد', v: (x) => serialDisp(pk, x.serial) || '—' }, { h: 'الوحدة', v: (x) => x.unit, cls: 'unitx' }, { h: 'رقم الشحنة', v: (x) => (x.ids || []).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map((id) => h('div', {}, id))) }, { h: 'تاريخ الشحنة', v: (x) => (x.dates || []).map((d) => String(d).slice(0, 16)).join(' '), node: (x) => h('div', { class: 'vstack' }, (x.dates || []).map((d) => h('div', {}, String(d).slice(0, 16)))), num: true }, { h: 'الشحنات', v: (x) => x.shipments, node: (x) => h('div', { class: 'vstack' }, (x.ids || []).map(() => h('div', {}, '1'))) }]) /* owner request 2026-12-02: one RCH per line with its own date on the same line (ids/dates are index-aligned from the server), unit spread on one line, count 1 per line */ : h('p', { class: 'notice' }, 'فاضي.')))];
   }
   if (dv === 'completed') {
     const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved); const by = {}; L.forEach((m) => { by[m.solved_reason || 'غير محدد'] = (by[m.solved_reason || 'غير محدد'] || 0) + 1; });
@@ -1411,7 +1423,7 @@ async function viewElecDashBase(pk, p) {
     hero.querySelector('h1').textContent = p.name + ' · العدادات المكتملة'; hero.querySelector('.sub').textContent = L.length + ' عداد اتحل';
     const pieC = L.length ? h('div', { class: 'card w-full t-pie', style: '--i:2' }, h('div', { class: 'cardhead' }, h('h3', {}, 'تحليل العدادات المكتملة · سبب الحل'), h('span', { class: 'meta' }, 'عدد العدادات')), h('div', { class: 'cardbody' }, chartPie({ rows: Object.entries(by).map(([k, v]) => ({ label: k, value: v })), config: { type: 'pie', width: 'full' } }).body.lastChild)) : null;
     return [chips, hero, toolbar, sw, L.length ? h('div', { class: 'grid' }, pieC, h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'حسب سبب الحل')), h('div', { class: 'cardbody' }, tb(['سبب الحل', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, dlNum(fmt(v), 'success', 'meters', k))))))),
-      h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي اتحلت'), dlNum('تنزيل', 'success', 'meters')), h('div', { class: 'cardbody' }, tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))))) : h('p', { class: 'notice' }, 'فاضي لحد ما الفني يسجل عدادات اتحلت.'), flow, meterSearch(pk)];
+      h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي اتحلت'), dlNum('تنزيل', 'success', 'meters')), h('div', { class: 'cardbody' }, tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, serialDisp(pk, m.serial)), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))))) : h('p', { class: 'notice' }, 'فاضي لحد ما الفني يسجل عدادات اتحلت.'), flow, meterSearch(pk)];
   }
   const stc = await api('/api/proj-status-counter?project=' + pk + '&date=' + encodeURIComponent(d.date)).catch(() => null);
   const cards = d.charts.map((c, i) => chartCard(c, i)); const sc = summaryCard((d.charts.find((c) => c.meta) || {}).meta); if (sc) cards.splice(4, 0, sc); 
@@ -1457,8 +1469,8 @@ async function projFlow(pk) {
   const recBox = h('div', {}); const histBox = h('div', {});
   const hl = (e) => { const f = (v) => { try { const o = JSON.parse(v); return o ? (o.ship ? o.ship + ' · ' : '') + o.state + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } }; return h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))); };
   async function showRecords(sr) { if (!sr) { recBox.replaceChildren(); histBox.replaceChildren(); return; }
-    const L = ((await api('/api/proj-meters?project=' + pk)).list || []).filter((m) => String(m.serial) === sr); const HL = ((await api('/api/proj-history?project=' + pk)).list || []).filter((e) => (e.key || '').split(':')[1] === sr);
-    const rows = L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, m.serial), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
+    const L = ((await api('/api/proj-meters?project=' + pk)).list || []).filter((m) => serialDisp(pk, m.serial) === serialDisp(pk, sr) || String(m.serial) === String(sr)); const HL = ((await api('/api/proj-history?project=' + pk)).list || []).filter((e) => (e.key || '').split(':')[1] === sr);
+    const rows = L.map((m) => h('tr', {}, h('td', { dir: 'ltr' }, serialDisp(pk, m.serial)), h('td', {}, m.resolved ? 'تم الحل' : 'لم يُحل'), h('td', {}, m.resolved ? (m.solved_reason || '') : m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || '')));
     recBox.replaceChildren(h('h4', {}, 'حالة العداد المسجلة'), rows.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['العداد', 'الحالة', 'السبب', 'آخر تحديث', 'بواسطة'].map((x) => h('th', {}, x)))), h('tbody', {}, rows))) : h('p', { class: 'notice' }, 'مفيش حالة متسجلة للعداد ده.'));
     histBox.replaceChildren(h('h4', {}, 'السجل (مين / إمتى / قبل / بعد)'), HL.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, ['الوقت', 'مين', 'العداد', 'قبل', 'بعد'].map((x) => h('th', {}, x)))), h('tbody', {}, HL.map(hl)))) : h('p', { class: 'notice' }, 'مفيش سجل للعداد ده.')); }
   const shipBox = h('div', {});
@@ -1491,7 +1503,7 @@ async function projFlow(pk) {
   const bBox = h('div', {}); const bErr = h('div', { class: 'err', role: 'alert' });
   async function lookBuilding() { bErr.textContent = ''; bBox.replaceChildren(); const q = bld.value.trim(); if (!q) { bld.focus(); return; }
     try { const r = await api('/api/proj-building?project=' + pk + '&b=' + encodeURIComponent(q) + '&date=' + encodeURIComponent(pdate(pk)));
-      const rows = r.meters.map((m) => h('tr', {}, h('td', { dir: 'ltr', class: 'num', 'data-l': window.xlLang.tr('العداد') }, m.serial), h('td', { dir: 'ltr', 'data-l': window.xlLang.tr('الوحدة') }, m.unit), h('td', { class: 'num', 'data-l': window.xlLang.tr('الشحنات') }, m.shipments), h('td', { 'data-l': 'State' }, ({ success: 'Success', field: 'Failed' }[m.group] || 'In Progress') + (m.reason ? ' · ' + m.reason : '')), h('td', {}, h('button', { class: 'btn sm', onclick: () => { serial.value = m.serial; look(); serial.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح العداد'))));
+      const rows = r.meters.map((m) => h('tr', {}, h('td', { dir: 'ltr', class: 'num', 'data-l': window.xlLang.tr('العداد') }, serialDisp(pk, m.serial)), h('td', { dir: 'ltr', 'data-l': window.xlLang.tr('الوحدة') }, m.unit), h('td', { class: 'num', 'data-l': window.xlLang.tr('الشحنات') }, m.shipments), h('td', { 'data-l': 'State' }, ({ success: 'Success', field: 'Failed' }[m.group] || 'In Progress') + (m.reason ? ' · ' + m.reason : '')), h('td', {}, h('button', { class: 'btn sm', onclick: () => { serial.value = m.serial; look(); serial.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 'فتح العداد'))));
       bBox.replaceChildren(h('h4', {}, 'المبنى ', h('bdi', { dir: 'ltr' }, r.building), ' · ' + r.meters.length + ' عداد · ' + r.shipments + ' شحنة'), h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini ship-stack' }, h('thead', {}, h('tr', {}, ['العداد', 'الوحدة', 'الشحنات', 'State', ''].map((x) => h('th', {}, x)))), h('tbody', {}, rows)))); } catch (e) { bErr.textContent = e.message || 'حصل خطأ'; } }
   return h('div', { class: 'card w-full pflow' }, h('div', { class: 'cardhead' }, h('h3', {}, 'دوّر على عداد أو مبنى')),
     h('div', { class: 'cardbody' }, h('div', { class: 'toolbar pf-find' }, h('span', { class: 'lbl' }, 'العداد'), serial, h('button', { class: 'btn primary', onclick: look }, 'عرض شحنات العداد')), h('div', { class: 'toolbar pf-find' }, h('span', { class: 'lbl' }, 'المبنى'), bld, h('button', { class: 'btn primary', onclick: lookBuilding }, 'عرض شحنات المبنى')), bErr, bBox, info, err, shipBox, ms, reasonAdmin(),
@@ -1504,9 +1516,9 @@ function meterSearch(pk, ext) {
   const tbl = (cols, rows) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
   async function go() { const sr = inp.value.trim(); if (!sr) return; out.replaceChildren(h('p', { class: 'notice' }, 'بيدوّر...'));
     let r; try { r = await api('/api/meter-card?project=' + pk + '&serial=' + encodeURIComponent(sr)); } catch (e) { out.replaceChildren(h('p', { class: 'notice', role: 'alert' }, e.message)); return; }
-    if (!r.found) { out.replaceChildren(h('p', { class: 'notice' }, 'مفيش بيانات للعداد ' + r.serial + ' في المشروع ده')); return; }
+    if (!r.found) { out.replaceChildren(h('p', { class: 'notice' }, 'مفيش بيانات للعداد ' + serialDisp(pk, r.serial) + ' في المشروع ده')); return; }
     const pb = r.problem; const rs = pb ? (pb.state === 'solved' ? 'تم الحل' + (pb.solved_reason ? ' · ' + pb.solved_reason : '') + (pb.reason ? ' (المشكلة: ' + pb.reason + ')' : '') : 'لم يُحل · ' + (pb.reason || '')) : 'مفيش مشكلة متسجلة';
-    out.replaceChildren(h('div', { class: 'card ms-card' }, h('h3', { dir: 'ltr' }, 'عداد ' + r.serial),
+    out.replaceChildren(h('div', { class: 'card ms-card' }, h('h3', { dir: 'ltr' }, 'عداد ' + serialDisp(pk, r.serial)),
       h('div', { class: 'ms-kv' }, h('b', {}, 'المكان: '), r.units.length ? r.units.join(' ، ') : '—'), h('div', { class: 'ms-kv' }, h('b', {}, 'المشكلة والحالة: '), rs),
       h('div', { class: 'ms-kv' }, h('b', {}, 'آخر سحب: '), r.day || '—'),
       h('h4', {}, 'الشحنات (' + r.shipments.length + ')'), r.shipments.length ? tbl(['الشحنة', 'القيمة', 'الوقت', 'رد الشحن'], r.shipments.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', {}, x.amount == null ? '' : String(x.amount)), h('td', { dir: 'ltr' }, x.tx || ''), h('td', {}, x.recharged || (x.problem && x.problem !== 'N-A' ? x.problem : ''))))) : h('p', {}, 'مفيش شحنات في آخر سحب'),

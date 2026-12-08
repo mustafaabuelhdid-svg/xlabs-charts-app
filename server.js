@@ -986,9 +986,10 @@ CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT 
 // uploaded meter/problem lists per project: one row per upload batch, one row per meter. Additive only: no other table reads these.
 db.exec(`CREATE TABLE IF NOT EXISTS proj_uploads(id INTEGER PRIMARY KEY, project TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, filename TEXT, fmt TEXT, headers TEXT, rows INTEGER NOT NULL DEFAULT 0, problems INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS proj_uploads_p ON proj_uploads(project);
-CREATE TABLE IF NOT EXISTS proj_upload_rows(id INTEGER PRIMARY KEY, upload_id INTEGER NOT NULL, project TEXT NOT NULL, serial TEXT, modem TEXT, problem TEXT, note TEXT, row_no INTEGER);
+CREATE TABLE IF NOT EXISTS proj_upload_rows(id INTEGER PRIMARY KEY, upload_id INTEGER NOT NULL, project TEXT NOT NULL, serial TEXT, modem TEXT, problem TEXT, problem_label TEXT, note TEXT, row_no INTEGER);
 CREATE INDEX IF NOT EXISTS proj_upload_rows_u ON proj_upload_rows(upload_id);
 CREATE INDEX IF NOT EXISTS proj_upload_rows_p ON proj_upload_rows(project, problem);`);
+addCol('ALTER TABLE proj_upload_rows ADD COLUMN problem_label TEXT');
 addCol('ALTER TABLE proj_rows ADD COLUMN meter TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, tx TEXT, solved_at TEXT, day TEXT, reopened_at TEXT, PRIMARY KEY(project, id));`);
 // Rule: a shipment present in the previous pull of the SAME project and gone from the new one = recharged = solved (history kept in audit)
@@ -1124,6 +1125,18 @@ const PROJ_UPLOAD_COLS = {
   note: { label: 'ملاحظة', exact: ['ملاحظة', 'ملاحظه', 'ملاحظات', 'الملاحظات', 'ملحوظة', 'note', 'notes', 'comment', 'comments', 'remark', 'remarks', 'detail', 'details'], has: ['ملاحظ', 'note', 'comment', 'remark', 'تفاصيل'] },
 };
 const UPLOAD_PROJECTS = ['water', ...Object.keys(ELEC_REASONS)];
+// A short label for a long technical status. THE one place to change it. Order matters: the specific reasons come
+// before the generic "deadline exceeded", because most of these strings carry that phrase too. An unfamiliar status
+// keeps its own text as its label, and the exact original is always stored and shown beside the label.
+const STATUS_LABELS = [
+  [/^[\u2014\u2013-]$/, 'بدون حالة'],
+  [/not found/i, 'مش موجود'],
+  [/need initiate charge|invalid token/i, 'محتاج بدء شحن'],
+  [/connection refused/i, 'اتصال مرفوض'],
+  [/waiting for .*retry|retry/i, 'انتهت المدة (انتظار الشحن)'],
+  [/timed out|deadline exceeded/i, 'انتهت المدة'],
+];
+const statusLabel = (v) => { const s = String(v == null ? '' : v).trim(); if (!s) return ''; for (const [re, label] of STATUS_LABELS) if (re.test(s)) return label; return s; };
 const upNorm = (s) => normDigits(String(s == null ? '' : s)).replace(/[\u064B-\u065F\u0670\u0640\u200e\u200f]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\s_\-.()\/\\:،,;|#]+/g, '').toLowerCase();
 function detectUploadCols(header) {
   const H = (header || []).map(upNorm);
@@ -1145,7 +1158,8 @@ function uploadRecords(rows) {
   if (!body0.length) return { records: [], header: [], used: {}, missing: [] };
   const det = detectUploadCols(body0[0]);
   const digitsOf = (c) => normDigits(String(c == null ? '' : c)).replace(/[^0-9]/g, '');
-  const serialCell = (row) => (row || []).some((c) => { const d = digitsOf(c); return d.length >= 5 && d.length <= 14 && String(c == null ? '' : c).trim() === d; });
+  const looksSerial = (c) => { const v = String(c == null ? '' : c).trim(); const d = digitsOf(v); if (d.length < 5 || d.length > 14) return false; return v === d || /^[A-Za-z]{2,4}[\s-]?\d{5,14}$/.test(v); };
+  const serialCell = (row) => (row || []).some(looksSerial);
   const matched = Object.values(det.map).filter((i) => i >= 0).length;
   // a header row needs a name we know exactly, or two loose matches on a row that holds no bare serial number
   const hasHeader = det.exact >= 1 || (matched >= 2 && !serialCell(body0[0]));
@@ -1155,7 +1169,7 @@ function uploadRecords(rows) {
     const cols = Math.max(...body.map((r) => r.length), 1); let pick = -1;
     for (let c = 0; c < cols && pick < 0; c++) {
       const vals = body.map((r) => r[c]).filter((v) => String(v == null ? '' : v).trim());
-      if (vals.length && vals.filter((v) => digitsOf(v).length >= 5 && digitsOf(v).length <= 14).length >= Math.ceil(vals.length * 0.6)) pick = c;
+      if (vals.length && vals.filter(looksSerial).length >= Math.ceil(vals.length * 0.6)) pick = c;
     }
     map.serial = pick >= 0 ? pick : 0;
   }
@@ -1272,6 +1286,34 @@ const normName = (x) => String(x || '').normalize('NFKC').replace(/[\u064B-\u065
   .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064A').replace(/\u0629/g, '\u0647')
   .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/\s+/g, ' ').trim().toLowerCase();
 const normDigits = (x) => String(x).replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x6F0));
+// Meter numbers: two projects carry leading zeros (00047448391). The owner wants them shown and searched without the
+// zeros, and the stored value must stay exactly as it is. A serial that carries letters (SEE0002253722) is never
+// touched by that rule, and it is found by its digits alone. Display + matching only: nothing here writes a serial back.
+const SERIAL_NO_ZEROS = new Set(['taj', 'sherouk']); // تاج + "كهرباء وصال" (owner request 2026-12-08)
+const serialPlain = (s) => normDigits(String(s == null ? '' : s)).trim();
+const serialKey = (pk, s) => { const v = serialPlain(s); return SERIAL_NO_ZEROS.has(pk) && /^\d+$/.test(v) ? v.replace(/^0+(?=\d)/, '') : v; };
+const serialShow = (pk, s) => serialKey(pk, s);
+function serialMatch(pk, stored, typed) {
+  const a = serialPlain(stored), b = serialPlain(typed);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (/^\d+$/.test(a) && /^\d+$/.test(b)) return SERIAL_NO_ZEROS.has(pk) && a.replace(/^0+(?=\d)/, '') === b.replace(/^0+(?=\d)/, '');
+  const da = a.replace(/[^0-9]/g, ''), db2 = b.replace(/[^0-9]/g, '');
+  if (/[A-Za-z]/.test(a) && da && db2 && (da === db2 || (db2.length >= 6 && da.endsWith(db2)))) return true; // SEE0002253722 found by 2253722
+  return false;
+}
+function serialResolve(pk, typed) {
+  const v = serialPlain(typed); if (!v) return [];
+  const out = new Set();
+  try { if (db.prepare('SELECT 1 FROM proj_rows WHERE project=? AND serial=? LIMIT 1').get(pk, v)) out.add(v); } catch {}
+  const digits = v.replace(/[^0-9]/g, '');
+  if (digits.length >= 4) {
+    try {
+      for (const r of db.prepare('SELECT DISTINCT serial FROM proj_rows WHERE project=? AND serial LIKE ? LIMIT 200').all(pk, '%' + digits)) if (serialMatch(pk, r.serial, v)) out.add(String(r.serial));
+    } catch {}
+  }
+  return [...out];
+}
 // One-time bootstrap password (hash only). Works only while the admin has never set their own password; first login forces a change.
 const BOOT_HASH = 'ea24c14dd4e0f56038b78411304cf3c9:6dfc00ce6cac0cdfb30238337ed80098d2770b7ee55c2ce4af998910e9ade5e07b6c527c14329a6636bf2642d73763d0253aaaff14b84b11b5704a435faa97e5';
 const pwMatches = (typed, stored) => { const c = [...new Set([typed, normDigits(typed), typed.trim(), normDigits(typed).trim()])]; return c.some((p) => { try { return checkPass(p, stored); } catch { return false; } }); };
@@ -3154,12 +3196,12 @@ async function handleCore(req, res) {
         return json(res, 200, { project: pr, day: d, building: b, meters: [...mm.values()], shipments: rows.length });
       }
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's charges in the project's latest pull + its current state
-        const pr = String(url.searchParams.get('project') || ''); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
+        const pr = String(url.searchParams.get('project') || ''); const typed = normDigits(String(url.searchParams.get('serial') || '')).trim(); const hits = ELEC_REASONS[pr] ? serialResolve(pr, typed) : []; const sr = hits[0] || typed; if (!ELEC_REASONS[pr] || !typed) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ssm = new Map(db.prepare('SELECT id, state, reason FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x])); const ships = (d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : []).map((x) => ({ ...x, st: ssm.get(x.id) || null }));
         const st = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
       }
       if (p === '/api/proj-meter' && method === 'POST') {
-        const b = await readBody(req); const pr = String(b.project || ''); const sr = normDigits(String(b.serial || '')).trim(); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
+        const b = await readBody(req); const pr = String(b.project || ''); const bTyped = normDigits(String(b.serial || '')).trim(); const sr = (ELEC_REASONS[pr] ? (serialResolve(pr, bTyped)[0] || bTyped) : bTyped); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
         if (!ELEC_REASONS[pr] || !sr) return json(res, 400, { error: 'اختار المشروع ورقم العداد' }); if (!['problem', 'solved'].includes(state)) return json(res, 400, { error: 'اختار الحالة: لم يُحل أو تم الحل' });
         if (!reasonsFor(pr)[state].some((x) => x.label === reason)) return json(res, 400, { error: 'اختار السبب' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!d || !db.prepare("SELECT 1 FROM proj_rows WHERE project=? AND day=? AND serial=?").get(pr, d, sr)) return json(res, 404, { error: 'العداد ده مش في آخر سحب للمشروع' });
@@ -3171,7 +3213,7 @@ async function handleCore(req, res) {
         audit(user.email, 'proj-meter-' + state, 'proj-meter', pr + ':' + sr, old, { state, reason }); return json(res, 200, { ok: true, totals: projTotals(pr).totals });
       }
       if (p === '/api/proj-shipment' && method === 'POST') { // status on ONE shipment; the meter's state is derived from its shipments
-        const b = await readBody(req); const pr = String(b.project || ''); const sr = normDigits(String(b.serial || '')).trim(); const sid = String(b.id || '').trim(); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
+        const b = await readBody(req); const pr = String(b.project || ''); const bTyped = normDigits(String(b.serial || '')).trim(); const sr = (ELEC_REASONS[pr] ? (serialResolve(pr, bTyped)[0] || bTyped) : bTyped); const sid = String(b.id || '').trim(); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
         if (!ELEC_REASONS[pr] || !sr || !sid) return json(res, 400, { error: 'اختار الشحنة' }); if (!['problem', 'solved'].includes(state)) return json(res, 400, { error: 'اختار الحالة: لم يُحل أو تم الحل' });
         if (reason && !reasonsFor(pr)[state].some((x) => x.label === reason)) return json(res, 400, { error: 'اختار السبب' }); // a shipment has a state only; the reason lives on the meter
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ships = d ? db.prepare('SELECT id FROM proj_rows WHERE project=? AND day=? AND serial=?').all(pr, d, sr).map((x) => x.id) : [];
@@ -3193,9 +3235,11 @@ async function handleCore(req, res) {
         const g2 = g ? db.prepare('SELECT reason, solved_reason FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) : null; return json(res, 200, { ok: true, meter: g ? (g.resolved ? 'success' : 'field') : 'progress', need_reason: !!g && !(g.resolved ? g2.solved_reason : g2.reason), totals: projTotals(pr).totals });
       }
       if (p === '/api/meter-card' && method === 'GET') { // one meter, everything we hold, for any project
-        const pr = String(url.searchParams.get('project') || 'water'); const sr = normDigits(String(url.searchParams.get('serial') || '')).trim();
-        if ((pr !== 'water' && !ELEC_REASONS[pr]) || !sr) return json(res, 400, { error: 'اكتب رقم العداد' });
-        const out = { project: pr, serial: sr, units: [], shipments: [], problem: null, visits: [], history: [], recharges: [], solved: [] };
+        const pr = String(url.searchParams.get('project') || 'water'); const typed = normDigits(String(url.searchParams.get('serial') || '')).trim();
+        if ((pr !== 'water' && !ELEC_REASONS[pr]) || !typed) return json(res, 400, { error: 'اكتب رقم العداد' });
+        const hits = pr === 'water' ? [typed] : serialResolve(pr, typed);
+        const sr = hits[0] || typed;
+        const out = { project: pr, serial: pr === 'water' ? typed : serialShow(pr, sr), stored: sr, serials: hits, units: [], shipments: [], problem: null, visits: [], history: [], recharges: [], solved: [] };
         if (pr === 'water') {
           const d = latestShipDate(); out.day = d; out.shipments = d ? db.prepare('SELECT id, amount, unit, problem, sdate tx FROM shipments WHERE date=? AND serial=? ORDER BY sdate DESC').all(d, sr) : [];
           const wp = db.prepare('SELECT problem, status, updated FROM water_problems WHERE serial=?').get(sr); out.problem = wp ? { reason: wp.problem, state: wp.status === 'solved' ? 'solved' : 'problem', updated: wp.updated || '' } : null;
@@ -3237,22 +3281,23 @@ async function handleCore(req, res) {
         const parsed = uploadRecords(rows);
         if (!parsed.records.length) return json(res, 400, { error: 'مفيش صفوف فيها بيانات في الملف' });
         const problems = [...new Set(parsed.records.map((r) => r.problem).filter(Boolean))];
+        const labels = [...new Set(parsed.records.map((r) => statusLabel(r.problem)).filter(Boolean))];
         db.exec('BEGIN'); let id;
         try {
           id = Number(db.prepare('INSERT INTO proj_uploads(project,by_user,filename,fmt,headers,rows,problems) VALUES(?,?,?,?,?,?,?)')
             .run(pr, (user && (user.email || user.name)) || '', name, isXlsx ? 'xlsx' : 'csv', JSON.stringify(parsed.used), parsed.records.length, problems.length).lastInsertRowid);
-          const ir = db.prepare('INSERT INTO proj_upload_rows(upload_id,project,serial,modem,problem,note,row_no) VALUES(?,?,?,?,?,?,?)');
-          for (const r of parsed.records) ir.run(id, pr, r.serial, r.modem, r.problem, r.note, r.row_no);
+          const ir = db.prepare('INSERT INTO proj_upload_rows(upload_id,project,serial,modem,problem,problem_label,note,row_no) VALUES(?,?,?,?,?,?,?,?)');
+          for (const r of parsed.records) ir.run(id, pr, r.serial, r.modem, r.problem, statusLabel(r.problem), r.note, r.row_no);
           db.exec('COMMIT');
         } catch (e) { try { db.exec('ROLLBACK'); } catch {} return json(res, 400, { error: e.message }); }
         try { audit((user && user.email) || '', 'proj-upload', 'proj-upload', pr + ':' + id, null, { rows: parsed.records.length, problems: problems.length, file: name }); } catch {}
-        return json(res, 200, { ok: true, id, project: pr, rows: parsed.records.length, problems, headers: parsed.used, missing: parsed.missing, format: isXlsx ? 'xlsx' : 'csv' });
+        return json(res, 200, { ok: true, id, project: pr, rows: parsed.records.length, problems, labels, headers: parsed.used, missing: parsed.missing, format: isXlsx ? 'xlsx' : 'csv' });
       }
       if (p === '/api/proj-uploads' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || '');
         if (!UPLOAD_PROJECTS.includes(pr)) return json(res, 400, { error: 'مشروع غلط' });
         const batches = db.prepare('SELECT id, at, by_user, filename, fmt, rows, problems FROM proj_uploads WHERE project=? ORDER BY id DESC LIMIT 200').all(pr);
-        const counts = db.prepare("SELECT COALESCE(NULLIF(TRIM(problem),''),'') AS problem, count(*) AS c FROM proj_upload_rows WHERE project=? GROUP BY 1 ORDER BY 2 DESC").all(pr);
+        const counts = db.prepare("SELECT COALESCE(NULLIF(TRIM(problem_label),''),NULLIF(TRIM(problem),''),'') AS problem, count(*) AS c FROM proj_upload_rows WHERE project=? GROUP BY 1 ORDER BY 2 DESC").all(pr);
         const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE project=?').get(pr).c;
         return json(res, 200, { project: pr, batches, counts, total, labels: { serial: PROJ_UPLOAD_COLS.serial.label, modem: PROJ_UPLOAD_COLS.modem.label, problem: PROJ_UPLOAD_COLS.problem.label, note: PROJ_UPLOAD_COLS.note.label } });
       }
@@ -3263,9 +3308,9 @@ async function handleCore(req, res) {
         const pb = url.searchParams.get('problem'); const lim = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 300));
         let where = 'project=?'; const args = [pr];
         if (up) { where += ' AND upload_id=?'; args.push(up); }
-        if (pb !== null && pb !== '' && pb !== '*') { where += " AND COALESCE(NULLIF(TRIM(problem),''),'')=?"; args.push(pb); }
+        if (pb !== null && pb !== '' && pb !== '*') { where += " AND COALESCE(NULLIF(TRIM(problem_label),''),NULLIF(TRIM(problem),''),'')=?"; args.push(pb); }
         const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE ' + where).get(...args).c;
-        const rows = db.prepare('SELECT id, upload_id, serial, modem, problem, note, row_no FROM proj_upload_rows WHERE ' + where + ' ORDER BY upload_id DESC, row_no LIMIT ?').all(...args, lim);
+        const rows = db.prepare('SELECT id, upload_id, serial, modem, problem, problem_label, note, row_no FROM proj_upload_rows WHERE ' + where + ' ORDER BY upload_id DESC, row_no LIMIT ?').all(...args, lim);
         return json(res, 200, { project: pr, total, shown: rows.length, rows });
       }
       if (p === '/api/proj-upload-batch' && method === 'DELETE') {
