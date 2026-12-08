@@ -7,13 +7,23 @@ What it does, in this order, and nothing else:
   2. opens one MQTT connection to the broker and waits for the CONNACK
   3. asks a modem for its own meter list      (read/config, empty meter list)
   4. reads one meter on that modem            (read/cmd, msr and mt)
-  5. reads the rest of the slice, in parallel (read/config, then read/cmd per meter)
+  5. reads the rest of the slice, in parallel
   6. records a modem that does not answer and moves on
   7. writes the totals for the slice
 
-It publishes three calls and no others: info/cmd, read/cmd, and read/config with an empty
-meter list. `guard()` refuses anything else before it reaches the broker. It writes one report
-file and nothing else: no day workbook, no fleet list, no dashboard state.
+Every modem lands in one of three groups, and the summary counts all three:
+
+  with_meters   answered, and its own meter list carries meters: every meter on that list is read
+  no_meters     answered with an empty meter list: a newly installed modem the broker does not know yet.
+                It is NOT a failure and NO meter read is sent to it.
+  no_reply      did not answer at all
+
+A fourth case is kept apart from all three: a modem that answered but whose meter list could not be read
+(list_unread). Its meters are unknown, not zero, so it is neither "no meters" nor "no reply".
+
+It publishes three calls and no others: info/cmd, read/cmd, and read/config with an empty meter list.
+`guard()` refuses anything else before it reaches the broker. It writes one report file and nothing else:
+no day workbook, no fleet list, no dashboard state.
 
 Every line it prints starts with a UTC timestamp, so the output can be read as a log.
 
@@ -49,6 +59,8 @@ ALLOWED = {
 }
 MODEM_TIMEOUTS = [8, 12, 20]     # one per attempt, the last one repeated
 METER_TIMEOUTS = [30, 30, 30]
+
+GROUPS = ('with_meters', 'no_meters', 'no_reply', 'list_unread')
 
 _print_lock = threading.Lock()
 
@@ -98,6 +110,25 @@ def meter_read_payload(gwid, serial, model):
     p['msr'] = int(serial) if str(serial).isdigit() else serial
     p['mt'] = model or ''
     return p
+
+
+def modem_group(answered, meters):
+    """Which group a modem is in. `meters` is the device's own list: a list, None when the list could not be
+    read at all, and an empty list when the modem answered with no meters on it."""
+    if not answered:
+        return 'no_reply'
+    if meters is None:
+        return 'list_unread'
+    if not meters:
+        return 'no_meters'
+    return 'with_meters'
+
+
+def summarize(modems):
+    """The three groups and their counts, from the per-modem records. list_unread is counted too, so a modem
+    whose meter list could not be read is never silently folded into "no meters"."""
+    groups = {g: sorted(k for k, v in modems.items() if v.get('group') == g) for g in GROUPS}
+    return groups, {g: len(groups[g]) for g in GROUPS}
 
 
 class Broker:
@@ -186,7 +217,9 @@ def ask_modem(broker, gwid, attempts):
 
 
 def read_meter_list(broker, gwid, attempts):
-    """The modem's own list of meters: serial and model, straight from the device."""
+    """The modem's own list of meters: serial and model, straight from the device.
+    Returns (meters, raw, seconds): meters is None when the list could not be read, [] when the modem
+    answered with an empty list."""
     for attempt in range(1, attempts + 1):
         timeout = MODEM_TIMEOUTS[min(attempt - 1, len(MODEM_TIMEOUTS) - 1)]
         body, rtt = broker.request(gwid, 'config', meter_list_payload(gwid), timeout)
@@ -218,6 +251,35 @@ def read_meter(broker, gwid, serial, model, attempts):
             return 'answered', '', rtt, body
         detail = reply.get('err') or 'error'
     return 'error' if raw else 'timeout', detail, rtt, raw
+
+
+def read_one(broker, gwid, attempts, step='step6'):
+    """Read one modem end to end and return its record: which group it is in, its meters, and one read per
+    meter. A modem that answers with an empty meter list is recorded as no_meters and NO meter read is sent."""
+    ok, rtt, detail = ask_modem(broker, gwid, attempts)
+    entry = {'group': modem_group(ok, []), 'detail': detail, 'rtt': round(rtt, 2) if rtt else None,
+             'meters': [], 'meter_reads': []}
+    if not ok:
+        say(step, '%s: no reply (%s) -> group no_reply, recorded, no meter read sent, moving on' % (gwid, detail))
+        return entry
+    meters, _raw, _rtt = read_meter_list(broker, gwid, attempts)
+    entry['group'] = modem_group(True, meters)
+    if meters is None:
+        say(step, '%s: answered, but its meter list could not be read -> group list_unread, no meter read sent' % gwid)
+        return entry
+    entry['meters'] = [{'serial': str(m.get('serial')), 'model': m.get('model')} for m in meters]
+    if not meters:
+        say(step, '%s: answered with an empty meter list -> group no_meters (newly installed), no meter read sent' % gwid)
+        return entry
+    say(step, '%s: answered, %d meters on its own list -> group with_meters' % (gwid, len(meters)))
+    for m in meters:
+        res, det, secs, _raw = read_meter(broker, gwid, m.get('serial'), m.get('model'), attempts)
+        entry['meter_reads'].append({'serial': str(m.get('serial')), 'model': m.get('model'),
+                                     'result': res, 'detail': det,
+                                     'seconds': round(secs, 2) if secs else None})
+        say(step, '%s/%s (%s): %s%s' % (gwid, m.get('serial'), m.get('model') or 'no model',
+                                        res, (' (%s)' % det) if det else ''))
+    return entry
 
 
 def read_fleet(path):
@@ -296,21 +358,21 @@ def main(argv=None):
         say('step3', 'topic: %s' % topic)
         say('step3', 'payload: %s' % json.dumps(payload, separators=(',', ':')))
         body, rtt = broker.request(first, 'cmd', payload, MODEM_TIMEOUTS[0])
+        meters = None
         if body is None:
             say('step3', 'no reply within %ss: %s is silent on the first ask' % (MODEM_TIMEOUTS[0], first))
         else:
             say('step4', 'raw reply after %.2fs: %s' % (rtt, body))
-        meters, list_body, list_rtt = (None, None, None)
-        if body:
             meters, list_body, list_rtt = read_meter_list(broker, first, args.attempts)
             if meters is not None:
                 say('step4', 'meter list payload: %s' % json.dumps(meter_list_payload(first), separators=(',', ':')))
                 say('step4', 'raw meter list after %.2fs: %s' % (list_rtt, list_body))
-                say('step4', 'stored from it: %s' % ', '.join(
-                    '%s/%s' % (m.get('serial'), m.get('model')) for m in meters))
-            report['modems'][first] = {'status': 'online', 'rtt': round(rtt, 2),
-                                       'meters': [{'serial': str(m.get('serial')), 'model': m.get('model')}
-                                                  for m in (meters or [])]}
+                say('step4', 'stored from it: %s' % (', '.join(
+                    '%s/%s' % (m.get('serial'), m.get('model')) for m in meters) or 'nothing, the list is empty'))
+        group = modem_group(body is not None, meters)
+        report['modems'][first] = {'group': group, 'rtt': round(rtt, 2) if rtt else None,
+                                   'meters': [{'serial': str(m.get('serial')), 'model': m.get('model')}
+                                              for m in (meters or [])], 'meter_reads': []}
 
         # ---- 5. one meter read, msr and mt, and the registers that come back ----
         if meters:
@@ -323,37 +385,21 @@ def main(argv=None):
             say('step5', 'result=%s%s after %s' % (result, (' (%s)' % detail) if detail else '',
                                                    ('%.2fs' % mrtt) if mrtt else ''))
             say('step5', 'raw meter reply: %s' % (raw[:900] if raw else 'no reply'))
-            report['meters'].append({'gwid': first, 'serial': str(meter.get('serial')),
-                                     'model': meter.get('model'), 'result': result, 'detail': detail,
-                                     'seconds': round(mrtt, 2) if mrtt else None})
+            report['modems'][first]['meter_reads'].append(
+                {'serial': str(meter.get('serial')), 'model': meter.get('model'), 'result': result,
+                 'detail': detail, 'seconds': round(mrtt, 2) if mrtt else None})
+        elif body is not None:
+            say('step5', 'no meter read: %s is in group %s' % (first, group))
 
         # ---- the rest of the slice, in parallel ----
         rest = slice_ids[1:]
         lock = threading.Lock()
 
         def one(gwid):
-            ok, rtt, detail = ask_modem(broker, gwid, args.attempts)
-            entry = {'status': 'online' if ok else 'offline', 'detail': detail,
-                     'rtt': round(rtt, 2) if rtt else None, 'meters': []}
+            entry = read_one(broker, gwid, args.attempts)
             with lock:
                 report['modems'][gwid] = entry
-            say('step6', '%s: %s (%s)' % (gwid, entry['status'], detail))
-            if not ok:
-                say('step6', '%s: recorded offline, no meter read sent, moving on' % gwid)
-                return
-            meters_here, _raw, _rtt = read_meter_list(broker, gwid, args.attempts)
-            if meters_here is None:
-                say('step6', '%s: online but gave no meter list, nothing to read' % gwid)
-                return
-            entry['meters'] = [{'serial': str(m.get('serial')), 'model': m.get('model')} for m in meters_here]
-            for m in meters_here:
-                res, det, secs, raw = read_meter(broker, gwid, m.get('serial'), m.get('model'), args.attempts)
-                with lock:
-                    report['meters'].append({'gwid': gwid, 'serial': str(m.get('serial')),
-                                             'model': m.get('model'), 'result': res, 'detail': det,
-                                             'seconds': round(secs, 2) if secs else None})
-                say('step6', '%s/%s (%s): %s%s' % (gwid, m.get('serial'), m.get('model') or 'no model',
-                                                   res, (' (%s)' % det) if det else ''))
+                report['meters'].extend([dict(r, gwid=gwid) for r in entry['meter_reads']])
 
         if rest:
             say('step6', 'reading the other %d modems, %d at a time' % (len(rest), args.workers))
@@ -364,20 +410,31 @@ def main(argv=None):
 
     # ---- 7. the totals for the slice ----
     modems = report['modems']
-    online = [g for g, v in modems.items() if v['status'] == 'online']
-    offline = [g for g, v in modems.items() if v['status'] == 'offline']
+    groups, counts = summarize(modems)
+    report['groups'] = groups
+    report['counts'] = counts
+    if not report['meters']:
+        for gwid, v in modems.items():
+            for r in v.get('meter_reads') or []:
+                report['meters'].append(dict(r, gwid=gwid))
     meters = report['meters']
     answered = [m for m in meters if m['result'] == 'answered']
     no_model = [m for m in meters if not (m.get('model') or '').strip()]
     elapsed = time.time() - started
-    report.update({'modems_asked': len(modems), 'modems_online': len(online),
-                   'modems_offline': len(offline), 'meters_asked': len(meters),
-                   'meters_answered': len(answered), 'meters_failed': len(meters) - len(answered),
-                   'meters_no_model': len(no_model),
+    report.update({'modems_asked': len(modems), 'modems_online': report['counts']['with_meters']
+                   + report['counts']['no_meters'] + report['counts']['list_unread'],
+                   'modems_offline': report['counts']['no_reply'],
+                   'meters_asked': len(meters), 'meters_answered': len(answered),
+                   'meters_failed': len(meters) - len(answered), 'meters_no_model': len(no_model),
                    'seconds': round(elapsed, 1),
                    'modems_per_minute': round(len(modems) / (elapsed / 60.0), 1) if elapsed else None,
                    'finished': datetime.now(timezone.utc).isoformat()})
-    say('step7', 'modems asked %d: %d online, %d offline' % (len(modems), len(online), len(offline)))
+    say('step7', 'modems asked %d in three groups: %d with meters, %d answered with no meters, %d no reply'
+        % (len(modems), report['counts']['with_meters'], report['counts']['no_meters'],
+           report['counts']['no_reply']))
+    if report['counts']['list_unread']:
+        say('step7', 'kept apart from all three: %d answered but its meter list could not be read'
+            % report['counts']['list_unread'])
     say('step7', 'meters asked %d: %d answered, %d failed, %d with no model'
         % (len(meters), len(answered), len(meters) - len(answered), len(no_model)))
     say('step7', 'wall time %.1fs for %d modems = %.1f modems/min'
