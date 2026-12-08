@@ -23,6 +23,7 @@ CAIRO = ZoneInfo("Africa/Cairo")
 SRC = C.EXPORT_FILE
 IDS = C.LAST_IDS
 EDITED_FILE = os.path.join(os.path.dirname(IDS) or ".", "legacy-modem-edited.jsonl")
+CHANGES = os.path.join(os.path.dirname(IDS) or ".", "legacy-modem-changes.jsonl")
 LOOKBACK = dt.timedelta(hours=int(os.environ.get("WA_LOOKBACK_HOURS", "3")))
 FUTURE_SLACK = dt.timedelta(minutes=10)
 
@@ -45,6 +46,16 @@ def norm(s):
 
 def body_hash(lines):
     return hashlib.sha1(norm("\n".join(lines)).encode("utf-8")).hexdigest()[:16]
+
+
+MODEM_RE = re.compile(r'\u0645\u0648\u062f\u0645\s*[#:]?\s*(\d{1,4})')
+SER_RE = re.compile(r'(?<!\d)(\d{7,8})(?!\d)')
+
+
+def names(lines):
+    t = "\n".join(lines)
+    mo = MODEM_RE.search(t)
+    return (mo.group(1) if mo else None), sorted(set(SER_RE.findall(t)))
 
 
 PRE_EN = re.compile(r"^\[(\d{1,2})/(\d{1,2})/(\d{4}),\s*(\d{1,2}):(\d{2})\s*(AM|PM)\]\s*(.*?):\s*$")
@@ -119,7 +130,8 @@ for ln in existing.split("\n"):
             ex_msgs.append(cur)
         mo, da, yr, hh, mi, ap, who, first = m.groups()
         h = int(hh) % 12 + (12 if ap == "PM" else 0)
-        cur = {"when": dt.datetime(int(yr), int(mo), int(da), h, int(mi)), "who": who.strip(), "lines": [first]}
+        cur = {"when": dt.datetime(int(yr), int(mo), int(da), h, int(mi)), "who": who.strip(),
+               "hdr": ln, "lines": [first]}
     elif cur is not None:
         cur["lines"].append(ln)
 if cur:
@@ -193,26 +205,70 @@ if DRY:
     print("dry run: nothing written", flush=True)
     sys.exit(0)
 
-# ---------- write ----------
+# ---------- write: the main export is the single current truth ----------
+# an edited message replaces its own block, same place, same time, same sender: the day is rebuilt from
+# this file, so the corrected reading is what reaches the sheets. The old text goes to the change log.
+changes = []
+if edited:
+    for r in edited:
+        old_hash = known["hashes"].get(r["id"])
+        old_text = (known.get("texts") or {}).get(r["id"])
+        want = [x for x in ex_msgs
+                if x["when"] == r["when"] and x["who"] == r["who"] and body_hash(x["lines"]) == old_hash]
+        if not want and old_text is not None:
+            want = [x for x in ex_msgs
+                    if x["when"] == r["when"] and x["who"] == r["who"]
+                    and norm("\n".join(x["lines"])) == norm(old_text)]
+        if not want:
+            print("EDITED but the stored block was not found, left alone: %s | %s"
+                  % (r["when"].strftime("%m-%d %H:%M"), " / ".join(r["lines"])[:100]), flush=True)
+            continue
+        b = want[0]
+        was = list(b["lines"])
+        was_m, was_s = names(was)
+        now_m, now_s = names(r["lines"])
+        b["lines"] = list(r["lines"])
+        changes.append({"id": r["id"], "when": r["when"].isoformat(), "who": r["who"],
+                        "modem": now_m or was_m, "modem_before": was_m,
+                        "was": "\n".join(was), "now": "\n".join(r["lines"]),
+                        "meters_before": was_s, "meters_after": now_s,
+                        "meters_added": [x for x in now_s if x not in was_s],
+                        "meters_removed": [x for x in was_s if x not in now_s],
+                        "seen_at": dt.datetime.now(CAIRO).isoformat()})
+        print("EDITED and rewritten in the main export (same place, same id): %s | %s -> %s"
+              % (r["when"].strftime("%m-%d %H:%M"), " / ".join(was)[:80], " / ".join(r["lines"])[:80]),
+              flush=True)
+body = []
+for b in ex_msgs:
+    body.append(b["hdr"])          # the header already carries the message's first text line
+    body.extend(b["lines"][1:])
+head = "\n".join(body)
 if chunks:
     with open(SRC + ".bak", "w", encoding="utf-8") as f:
         f.write(existing)
-    with open(SRC, "a", encoding="utf-8") as f:
-        if not existing.endswith("\n"):
-            f.write("\n")
-        for c in chunks:
-            f.write(c + "\n")
-if edited:
-    with open(EDITED_FILE, "a", encoding="utf-8") as f:
-        for r in edited:
-            f.write(json.dumps({"id": r["id"], "when": r["when"].isoformat(), "who": r["who"],
-                                "now": r["lines"], "seen_at": dt.datetime.now(CAIRO).isoformat()},
-                               ensure_ascii=False) + "\n")
+    out = head + ("" if head.endswith("\n") else "\n") + "".join(c + "\n" for c in chunks)
+    with open(SRC, "w", encoding="utf-8") as f:
+        f.write(out)
+elif changes:
+    with open(SRC + ".bak", "w", encoding="utf-8") as f:
+        f.write(existing)
+    with open(SRC, "w", encoding="utf-8") as f:
+        f.write(head)
+if changes:
+    with open(CHANGES, "a", encoding="utf-8") as f:
+        for c in changes:
+            f.write(json.dumps(c, ensure_ascii=False) + "\n")
 
+known.setdefault("texts", {})
 for r in rows:
     known_ids.add(r["id"])
     known["ids"][r["id"]] = "%s %s" % (r["when"].strftime("%-I:%M %p %-m/%-d/%Y"), (r["lines"][0] if r["lines"] else "")[:40])
-    known["hashes"].setdefault(r["id"], body_hash(r["lines"]))   # the first text seen is the reference for edits
+    known["texts"][r["id"]] = "\n".join(r["lines"])
+    # the first text is the reference; after an edit is logged and the export is corrected, the new text
+    # becomes the reference, so one edit produces one change record and not one per pull
+    if r["id"] not in known["hashes"] or any(c["id"] == r["id"] for c in changes):
+        known["hashes"][r["id"]] = body_hash(r["lines"])
+known["edited_messages"] = len(changes)
 newest = rows[-1] if rows else None
 known["last_id"] = newest["id"] if newest else known.get("last_id")
 known["pulled_at"] = dt.datetime.now(CAIRO).strftime("%Y-%m-%dT%H:%M%z")
@@ -221,4 +277,4 @@ known["note"] = "read-only pull %s; appended %d" % (dt.datetime.now(CAIRO).strft
 tmp = IDS + ".tmp"
 json.dump(known, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 os.replace(tmp, IDS)
-print("appended", len(chunks), flush=True)
+print("appended %d  rewritten-in-place %d" % (len(chunks), len(changes)), flush=True)

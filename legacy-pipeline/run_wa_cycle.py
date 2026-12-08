@@ -67,11 +67,13 @@ step("append", ["append_pull.py"] + (["--dry-run"] if DRY else []), 120)
 if DRY:
     say("dry run finished, nothing written")
     sys.exit(0)
-appended = int(json.load(open(C.LAST_IDS, encoding="utf-8")).get("appended_messages", 0))
-if appended == 0:
-    say("nothing new in the chat: build and upload skipped")
+_ids = json.load(open(C.LAST_IDS, encoding="utf-8"))
+appended = int(_ids.get("appended_messages", 0))
+edited = int(_ids.get("edited_messages", 0))
+if appended == 0 and edited == 0:
+    say("nothing new and nothing edited in the chat: build and upload skipped")
     sys.exit(0)
-say("%d new messages appended" % appended)
+say("%d new messages appended, %d edited messages rewritten in the export" % (appended, edited))
 step("parse", ["parse2.py"], 600)
 step("sim", ["sim_v2.py"], 600)
 step("build", ["union_build_v2.py"], 1800)

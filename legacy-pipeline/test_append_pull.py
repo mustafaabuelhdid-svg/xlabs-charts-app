@@ -26,7 +26,15 @@ c,o=run(); check('rerun appends nothing', c==0 and 'appended 0' in o, o)
 # 2 edit detection
 pull([R('m1','12/7/2026, 9:30 PM','A','مودم 1601 عمارة 530\n10419990')])
 c,o=run(); e2=open(D+'/export.txt',encoding='utf-8').read()
-check('an edited message is reported, not appended', c==0 and 'EDITED' in o and '10419990' not in e2 and os.path.exists(D+'/legacy-modem-edited.jsonl'), o)
+chg=open(D+'/legacy-modem-changes.jsonl',encoding='utf-8').read().splitlines() if os.path.exists(D+'/legacy-modem-changes.jsonl') else []
+cj=json.loads(chg[0]) if chg else {}
+check('an edited message rewrites its own block in the main export',
+      c==0 and 'EDITED and rewritten' in o and '10419990' in e2 and '10419999' not in e2 and '10418888' in e2, o)
+check('the change log keeps old and new text, the modem and the meters that changed',
+      cj.get('was','').count('10419999')==1 and cj.get('now','').count('10419990')==1
+      and cj.get('modem')=='1601' and cj.get('meters_added')==['10419990'] and cj.get('meters_removed')==['10419999'], str(cj))
+c,o=run(); chg2=open(D+'/legacy-modem-changes.jsonl',encoding='utf-8').read().splitlines()
+check('a second pull of the same edited text writes no second change record', c==0 and len(chg2)==1, o)
 # 3 future timestamp
 setup(base); pull([R('f1','12/30/2026, 9:30 PM','A','مودم 1601 عمارة 530\n10419999')])
 c,o=run(); check('a future-dated message refuses the whole batch', c==2 and 'future' in o and open(D+'/export.txt',encoding='utf-8').read()==base, o)
