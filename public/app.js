@@ -1218,6 +1218,8 @@ const svParse = (text) => {
 };
 const svId = (n, suffix) => 'XL' + String(n).padStart(5, '0') + '_' + suffix;
 const SV_PILL = (status, L) => {
+const PARTIAL_MAX_TRIES = 10; // a partial is retried until every meter answers, at most ten tries in one run
+const RETRY_OFFLINE_TRIES = 3; // an offline gateway gets three more tries, then it is settled as offline
   const map = {
     online: ['ok', L('أونلاين', 'Online')], partial: ['rev', L('جزئي', 'Partial')],
     offline: ['unk', L('أوفلاين', 'Offline')], gateway_error: ['bad', L('خطأ مودم', 'Gateway error')],
@@ -1255,7 +1257,16 @@ async function viewLegacySurvey() {
       h('div', { style: 'display:flex;gap:var(--s-3);flex-wrap:wrap' },
         field(L('أرقام الموديمات', 'Gateway numbers'), 'numbers', L('أرقام مفردة ومدى، بفواصل', 'Single numbers and ranges, separated by commas')),
         field(L('لاحقة الموديل', 'Model suffix'), 'suffix', L('الجزء اللي بعد الشرطة، مثال 4GR4 أو RS44', 'The part after the underscore, e.g. 4GR4 or RS44')),
-        field(L('عدد الوركرز', 'Workers'), 'workers', L('كل وركر اتصاله لوحده', 'each worker its own connection'), 'number'),
+        h('label', { style: 'display:flex;flex-direction:column;gap:4px;min-width:150px' },
+          h('span', { style: 'font-size:var(--fs-small);font-weight:600' }, L('عدد الوركرز', 'Workers')),
+          h('input', { class: 'inp', type: 'number', value: f.workers, disabled: running ? true : null,
+            oninput: (e) => {
+              const raw = Number(e.currentTarget.value) || 0;
+              if (raw > 50) { f.workers = 50; state.svMsg = L('الحد الأقصى 50 وركر على السيرفر ده، والرقم اتحط 50. فوق كده الذاكرة مش هتساع.', '50 workers is the most this server carries; the number was set to 50. Above that the memory does not fit.'); }
+              else { f.workers = Math.max(1, raw); state.svMsg = ''; }
+              render();
+            } }),
+          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('كل وركر اتصاله لوحده — من 1 لـ 50', 'each worker its own connection — 1 to 50'))),
         field(L('مهلة رد المودم (ث)', 'Gateway reply timeout (s)'), 'timeout', null, 'number'),
         field(L('محاولات لكل مودم', 'Attempts per gateway'), 'attempts', null, 'number'),
         field(L('مهلة رد العداد (ث)', 'Meter reply timeout (s)'), 'meter_timeout', null, 'number'),
@@ -1263,16 +1274,37 @@ async function viewLegacySurvey() {
       h('p', { style: 'margin:var(--s-3) 0 0;font-size:var(--fs-small)' }, ids.length
         ? L('المعاينة: ', 'preview: ') + fmt(ids.length) + ' ' + L('موديم', 'gateways') + ' · ' + ids[0] + ' ... ' + ids[ids.length - 1]
         : L('اكتب أرقام أو مدى زي 1-500', 'type numbers or a range like 1-500')),
-      h('p', { class: 'muted', style: 'margin:var(--s-1) 0 0;font-size:var(--fs-tiny)' },
-        L('موديم ماردش على أي محاولة بيتسجل أوفلاين؛ أسوأ حالة لو كلهم أوفلاين حوالي ', 'a gateway that answers none of its attempts is recorded as offline; worst case if every gateway were offline about ')
-        + Math.round((ids.length / Math.max(1, Number(f.workers) || 10)) * ((Number(f.timeout) || 30) * (Number(f.attempts) || 1)) / 60) + ' ' + L('دقيقة', 'minutes')),
+      (() => {
+        const w = Math.max(1, Math.min(50, Number(f.workers) || 10));
+        const perGw = (Number(f.timeout) || 30) * (Number(f.attempts) || 1);
+        const mainMin = Math.round((ids.length / w) * perGw / 60);
+        const partialMin = Math.round(PARTIAL_MAX_TRIES * perGw / 60);
+        const offlineMin = Math.round(RETRY_OFFLINE_TRIES * perGw / 60);
+        return h('div', { style: 'margin:var(--s-1) 0 0' },
+          h('p', { class: 'muted', style: 'margin:0;font-size:var(--fs-tiny)' },
+            L('كل وركر عملية لوحده بحوالي 20 ميجا: ', 'each worker is its own process at about 20 MB: ')
+            + w + ' × 20 MB ≈ ' + fmt(w * 20) + ' MB · ' + L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about ')
+            + fmt(mainMin) + ' ' + L('دقيقة', 'minutes')),
+          h('p', { class: 'muted', style: 'margin:2px 0 0;font-size:var(--fs-tiny)' },
+            L('وبعدها لوحده من غير أي ضغطة: الجزئي بيتعاد لحد 10 محاولات (+', 'then on its own, nobody presses anything: a partial is retried up to 10 tries (+')
+            + fmt(partialMin) + L(' دقيقة لكل موديم جزئي) والأوفلاين 3 محاولات زيادة (+', ' minutes per partial gateway) and an offline gets 3 more tries (+')
+            + fmt(offlineMin) + L(' دقيقة لكل أوفلاين)', ' minutes per offline gateway)')));
+      })(),
       state.svMsg ? h('p', { class: 'notice' }, state.svMsg) : null,
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)' },
         h('button', { class: 'btn sm primary', type: 'button', disabled: running || !ids.length ? true : null,
           onclick: () => go('/api/survey/start', f) }, L('ابدأ', 'Start')),
         h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { paused: !(d && d.paused) }) },
           (d && d.paused) ? L('استمر', 'Resume') : L('وقفة', 'Pause')),
-        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { stop: true }) }, L('توقف', 'Stop')))));
+        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { stop: true }) }, L('توقف', 'Stop')),
+        (d && (d.gateways || []).some((g) => g.status !== 'online')) ? h('button', { class: 'btn sm', type: 'button', disabled: running ? true : null,
+          onclick: () => {
+            const nums = (d.gateways || []).filter((g) => g.status !== 'online')
+              .map((g) => Number(String(g.gwid).replace(/^XL0*/, '').split('_')[0])).filter((n) => n > 0);
+            f.numbers = nums.join(',');
+            state.svMsg = '';
+            go('/api/survey/start', f);
+          } }, L('إعادة فحص المشاكل', 'Re-check problems')) : null)));
   if (!d || !d.available) return [head, form];
   const c = d.counts || {}; const m = d.meters || {};
   const pill = (label, value, cls) => h('span', { class: 'lpill ' + (cls || '') }, label + ' ' + fmt(value || 0));
@@ -1295,7 +1327,7 @@ async function viewLegacySurvey() {
       h('td', { dir: 'ltr', style: 'font-size:var(--fs-small)' }, reads.length
         ? reads.map((r) => 'reading meter ' + r.serial + ' (' + r.index + '/' + r.of + ')').join(' · ')
         : (g.detail || '')),
-      h('td', {}, SV_PILL(g.status, L)));
+      h('td', {}, SV_PILL(g.status, L), (g.tries && g.tries > 1) ? h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, ' · ' + L('محاولة ', 'try ') + fmt(g.tries)) : null));
   });
   const chips = [['all', L('الكل', 'All')], ['problems', L('المشاكل بس', 'Problems only')], ['offline', L('أوفلاين', 'Offline')],
     ['partial', L('جزئي', 'Partial')], ['gateway_error', L('خطأ مودم', 'Gateway error')], ['meter_timeout', L('مهلة عداد', 'Meter timeout')],
@@ -1312,6 +1344,8 @@ async function viewLegacySurvey() {
       bar,
       d.worker_state && d.worker_state.length ? h('p', { class: 'muted', style: 'font-size:var(--fs-tiny)' },
         d.worker_state.map((w) => L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids)).join(' · ')) : null,
+      d.stage === 'retry' ? h('p', { style: 'margin:var(--s-1) 0 0;font-size:var(--fs-small);font-weight:600' },
+        L('المرحلة 2 — إعادة محاولة رقم ', 'stage two — retry round ') + fmt(d.stage_round || 0) + ' · ' + fmt(d.stage_trying || 0) + ' ' + L('موديم بيتعاد', 'gateways being retried')) : null,
       h('div', { class: 'toolbar', style: 'flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0' },
         chips.map(([k, label]) => h('button', { class: 'btn sm' + (flt === k ? ' on' : ''), type: 'button', onclick: () => { state.svFilter = k; render(); } }, label)),
         h('a', { class: 'btn sm', href: '/api/survey/export.xlsx' }, L('تصدير Excel', 'Export to Excel')),

@@ -23,6 +23,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import broker_read as br  # noqa: E402  (Broker, payloads, classify_meter)
 
+RETRY_OFFLINE = 3      # an offline gateway gets three more tries, then it is settled as offline
+PARTIAL_MAX = 10       # a partial keeps being retried until every meter answers, but never more than ten tries in one run
+
 INFO_KEYS = {
     'firmware': ('fw', 'firmware', 'fw_ver', 'firmware_version', 'ver'),
     'imei': ('imei',),
@@ -30,6 +33,14 @@ INFO_KEYS = {
     'signal': ('csq', 'rssi', 'signal', 'rsrp', 'signal_level'),
     'uptime': ('uptime', 'up', 'uptime_s', 'uptime_seconds'),
 }
+
+
+def is_handshake(*texts):
+    """A handshake failure is its own thing: the device said the handshake timed out, the meter is not at fault."""
+    for t in texts:
+        if t and 'handshake' in str(t).lower():
+            return True
+    return False
 
 
 def parse_numbers(text):
@@ -117,6 +128,12 @@ def survey_one(broker, gwid, args):
     for i, m in enumerate(meters, 1):
         res, det, secs, raw, used = br.read_meter(broker, gwid, m.get('serial'), m.get('model'), args.meter_attempts)
         cls = br.classify_meter(raw)
+        hand = False
+        if (res != 'answered' or cls['fault']) and is_handshake(det, cls.get('fault'), raw):
+            # a handshake error is retried once inside the same survey and counted as a retry, not a straight timeout
+            hand = True
+            res, det, secs, raw, used = br.read_meter(broker, gwid, m.get('serial'), m.get('model'), 1)
+            cls = br.classify_meter(raw)
         if res != 'answered' or cls['fault']:
             bad += 1
         md = None
@@ -128,7 +145,7 @@ def survey_one(broker, gwid, args):
         rec['reads'].append({'serial': str(m.get('serial')), 'model': m.get('model'), 'index': i,
                              'of': len(meters), 'result': res, 'detail': det,
                              'online': cls['online'], 'fault': cls['fault'], 'mtr_st': cls['mtr_st'],
-                             'md': md, 'seconds': round(secs, 2) if secs else None,
+                             'handshake_retry': hand, 'md': md, 'seconds': round(secs, 2) if secs else None,
                              'at': time.strftime('%Y-%m-%d %H:%M:%S')})
     rec['status'] = 'partial' if bad else 'online'
     rec['detail'] = '%d of %d meters did not answer cleanly' % (bad, len(meters)) if bad else 'all meters answered'
@@ -251,6 +268,65 @@ def split_even(ids, workers):
     return [ids[i::n] for i in range(n)]
 
 
+def spawn_batch(ids, args, base, tag):
+    """One round of workers over these ids, each its own process and connection."""
+    import subprocess
+    n = max(1, min(args.workers, len(ids)))
+    procs = []
+    for i in range(n):
+        chunk = ids[i::n]
+        part = '%s.%s_%d.json' % (base, tag, i + 1)
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        cmd = [sys.executable, os.path.abspath(__file__), '--mode', 'worker', '--ids', ','.join(chunk),
+               '--part', part, '--out', part, '--numbers', '1', '--suffix', args.suffix,
+               '--timeout', str(args.timeout), '--attempts', str(args.attempts),
+               '--meter-timeout', str(args.meter_timeout), '--meter-attempts', str(args.meter_attempts),
+               '--in-flight', str(args.in_flight), '--config', args.config]
+        if args.control:
+            cmd += ['--control', args.control]
+        procs.append({'n': i + 1, 'chunk': chunk, 'part': part, 'proc': subprocess.Popen(cmd)})
+    return procs
+
+
+def merge_retry(state, procs, out, tries):
+    """Take the fresh answer for a gateway and replace its old line; nothing is added twice."""
+    order = [g['gwid'] for g in state['gateways']]
+    by = {g['gwid']: g for g in state['gateways']}
+    ws = []
+    for p in procs:
+        try:
+            part = json.load(open(p['part'], encoding='utf-8'))
+        except (OSError, ValueError):
+            part = {}
+        fresh = part.get('gateways', []) if isinstance(part, dict) else []
+        for g in fresh:
+            gwid = g.get('gwid')
+            if not gwid:
+                continue
+            g['tries'] = tries.get(gwid, 1)
+            by[gwid] = g
+        ws.append({'worker': p['n'], 'ids': len(p['chunk']), 'done': len(fresh),
+                   'alive': p['proc'].poll() is None, 'error': (part or {}).get('error', '')})
+    state['gateways'] = [by[w] for w in order if w in by]
+    state['worker_state'] = ws
+    c, m = counts(state['gateways'])
+    state['counts'], state['meters'] = c, m
+    state['done'] = len(state['gateways'])
+    write_state(out, state)
+
+
+def stopped(args):
+    try:
+        if not args.control or not os.path.exists(args.control):
+            return False
+        return bool(json.load(open(args.control, encoding='utf-8')).get('stop'))
+    except (OSError, ValueError):
+        return False
+
+
 def run_supervisor(args):
     """The supervisor: splits the list, runs the workers as separate processes, merges their results."""
     import subprocess
@@ -299,8 +375,46 @@ def run_supervisor(args):
                     state['gateways'].append({'gwid': gwid, 'status': 'not_checked', 'detail':
                                               'worker %d stopped (exit %s)' % (p['n'], p['proc'].returncode),
                                               'meters': [], 'reads': []})
+    # ---- stage two: the problems get another go on their own, nobody presses anything ----
+    # a partial keeps being retried until every meter answers, never more than ten tries in one run;
+    # an offline gateway gets three more tries and is then settled as offline.
+    tries = {}
+    for g in state['gateways']:
+        tries[g['gwid']] = 1
+        g['tries'] = 1
+    round_no = 0
+    while True:
+        todo = []
+        for g in state['gateways']:
+            n = tries.get(g['gwid'], 1)
+            if g['status'] == 'partial' and n < PARTIAL_MAX:
+                todo.append(g['gwid'])
+            elif g['status'] == 'offline' and n < 1 + RETRY_OFFLINE:
+                todo.append(g['gwid'])
+        if not todo or stopped(args):
+            break
+        round_no += 1
+        for gwid in todo:
+            tries[gwid] = tries.get(gwid, 1) + 1
+        state.update(stage='retry', stage_round=round_no, stage_trying=len(todo))
+        write_state(args.out, state)
+        rprocs = spawn_batch(todo, args, base, 'r%d' % round_no)
+        while any(p['proc'].poll() is None for p in rprocs):
+            merge_retry(state, rprocs, args.out, tries)
+            time.sleep(1)
+        for p in rprocs:
+            p['proc'].wait()
+        merge_retry(state, rprocs, args.out, tries)
+    for g in state['gateways']:
+        n = tries.get(g['gwid'], 1)
+        g['tries'] = n
+        if g['status'] == 'partial':
+            g['detail'] = 'tried %d times, still partial' % n
+        elif g['status'] == 'offline':
+            g['detail'] = 'tried %d times, never answered' % n
+    state['stage'] = 'done'
     state['finished'] = True
-    state['stopped'] = False
+    state['stopped'] = stopped(args)
     state['elapsed'] = round((time.time() * 1000 - state['started_ms']) / 1000, 1)
     c, m = counts(state['gateways'])
     state['counts'], state['meters'] = c, m
