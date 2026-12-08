@@ -1005,6 +1005,17 @@ CREATE TABLE IF NOT EXISTS proj_upload_rows(id INTEGER PRIMARY KEY, upload_id IN
 CREATE INDEX IF NOT EXISTS proj_upload_rows_u ON proj_upload_rows(upload_id);
 CREATE INDEX IF NOT EXISTS proj_upload_rows_p ON proj_upload_rows(project, problem);`);
 addCol('ALTER TABLE proj_upload_rows ADD COLUMN problem_label TEXT');
+// one time: put back the wording he actually supplied, for every row an earlier build had translated
+try {
+  db.exec('CREATE TABLE IF NOT EXISTS label_fix(id INTEGER PRIMARY KEY, at TEXT, upload_rows INTEGER, water INTEGER, proj INTEGER)');
+  if (!db.prepare('SELECT id FROM label_fix LIMIT 1').get()) {
+    const a = db.prepare("UPDATE proj_upload_rows SET problem_label=problem WHERE COALESCE(problem_label,'')<>COALESCE(problem,'')").run();
+    const b = db.prepare("UPDATE water_problems SET problem=problem_raw WHERE COALESCE(problem_raw,'')<>'' AND COALESCE(problem,'')<>COALESCE(problem_raw,'')").run();
+    const c = db.prepare("UPDATE proj_problems SET reason=reason_raw WHERE COALESCE(reason_raw,'')<>'' AND COALESCE(reason,'')<>COALESCE(reason_raw,'')").run();
+    db.prepare('INSERT INTO label_fix(at,upload_rows,water,proj) VALUES(?,?,?,?)').run(new Date().toISOString().slice(0, 19).replace('T', ' '), a.changes, b.changes, c.changes);
+    console.log('label restore:', a.changes, 'upload rows,', b.changes, 'water,', c.changes, 'project problems');
+  }
+} catch (e) { console.error('label restore failed:', e.message); }
 addCol('ALTER TABLE proj_rows ADD COLUMN meter TEXT');
 // An upload writes the status onto the meter itself (proj_problems for the electric projects, water_problems for
 // Gardenia Water) so the project's meters screen shows it. Every change is recorded so deleting the batch puts the
@@ -1219,7 +1230,9 @@ const STATUS_LABELS = [
   [/waiting for .*retry|retry/i, 'انتهت المدة (انتظار الشحن)'],
   [/timed out|deadline exceeded/i, 'انتهت المدة'],
 ];
-const statusLabel = (v) => { const s = String(v == null ? '' : v).trim(); if (!s) return ''; for (const [re, label] of STATUS_LABELS) if (re.test(s)) return label; return s; };
+// His sheet text is his own: a problem string that came in an upload is stored and shown exactly as he supplied it,
+// English included. STATUS_LABELS stays only as a reading aid for anything we print ourselves, never for his words.
+const statusLabel = (v) => String(v == null ? '' : v).trim();
 const upNorm = (s) => normDigits(String(s == null ? '' : s)).replace(/[\u064B-\u065F\u0670\u0640\u200e\u200f]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\s_\-.()\/\\:،,;|#]+/g, '').toLowerCase();
 function detectUploadCols(header) {
   const H = (header || []).map(upNorm);
@@ -2406,6 +2419,13 @@ async function handleCore(req, res) {
       }
       // read-only: the fleet ids the night job polls, for a build that holds the upload key.
       // Same Bearer key as the upload routes, no session, no writes, nothing built.
+      if (p === '/api/labels-report' && method === 'GET') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const fix = db.prepare('SELECT * FROM label_fix ORDER BY id DESC LIMIT 1').get() || null;
+        const distinct = db.prepare("SELECT problem, count(*) c FROM proj_upload_rows WHERE COALESCE(problem,'')<>'' GROUP BY problem ORDER BY c DESC LIMIT 20").all();
+        const batch = db.prepare("SELECT id, project, filename, at, rows FROM proj_uploads ORDER BY id DESC LIMIT 3").all();
+        return json(res, 200, { fix, distinct, batch });
+      }
       // ---- Gateway survey: his own tool, run here. A list of gateways, split across N workers, read only. ----
       if (p === '/api/survey/start' && method === 'POST') {
         if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });
