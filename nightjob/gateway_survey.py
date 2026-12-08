@@ -190,6 +190,10 @@ def run_worker(args):
     br.MODEM_TIMEOUTS[:] = [args.timeout] * 4
     br.METER_TIMEOUTS[:] = [args.meter_timeout] * 4
     cfg = json.load(open(args.config, encoding='utf-8'))
+    # the broker credentials live in the service env, the same two the night job reads: a worker that only
+    # read the config file would connect with no name and the broker refuses it
+    cfg['username'] = os.environ.get('MQTT_USER') or cfg.get('username') or ''
+    cfg['password'] = os.environ.get('MQTT_PASS') or cfg.get('password') or ''
     ids = [x for x in str(args.ids or '').split(',') if x]
     state = {'worker': os.path.basename(args.part or 'worker'), 'ids': ids, 'gateways': [], 'finished': False,
              'error': '', 'started_at': time.strftime('%Y-%m-%d %H:%M:%S')}
