@@ -423,7 +423,7 @@ const nightReset = () => {
   const ro = run(['xlabs_night_job.py', 'readout']);
   return Object.assign({}, info, { plan: plan.out, readout: ro.out });
 };
-// the daily runs twice a day, Cairo time: 17:45 and 20:00, daily mode only. The full sweep is never scheduled;
+// the daily runs twice a day, Cairo time: 17:30 and 20:30, daily mode only. The full sweep is never scheduled;
 // it stays on the Run now button. Each finished run ingests its readout, so the dashboard numbers move with it.
 // The 20:00 run is meant to refresh the meter map from the updated sheet first: that step is on hold until the
 // owner says how the sheet reaches the volume (a path, or a download link), so nothing fetches it yet.
@@ -639,7 +639,7 @@ const nightFieldTargets = () => {
   } catch (e) { console.error('excluded list:', e.message); }
   return { gateways: payload.gateways.length, meters: ordered.length, excluded: counts, priority: cats, day, file: dest };
 };
-const NIGHT_SLOTS = ['17:45', '20:00'];
+const NIGHT_SLOTS = ['17:30', '20:30'];   // owner schedule 2026-12-08: twice a day, 17:30 and 20:30 Cairo
 const nightSlotTable = () => { db.exec("CREATE TABLE IF NOT EXISTS night_slots(slot TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)"); };
 // A daily readout that has not run yet stays due for half an hour, so a field sweep that is still
 // finishing can never swallow it: the sweep is stopped and the readout takes the slot.
