@@ -1378,10 +1378,24 @@ function cleanChart(b) {
 }
 
 // ---------- auth ----------
-const attempts = new Map();
+const attempts = new Map();      // failed keyed writes and logins: 10 per IP per 15 minutes
+const readAttempts = new Map();  // failed keyed reads: its own bucket, so a read loop can never block an upload
+const PRIVATE_IP = /^(10\.|127\.|0\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i;
+const isPrivateIp = (a) => !a || PRIVATE_IP.test(String(a).replace(/^::ffff:/i, ''));
 // The proxy (Railway) appends the real client address at the END of x-forwarded-for; the first entries can be forged by the caller.
-function clientIp(req) { const x = String(req.headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean); return x.length ? x[x.length - 1] : (req.socket.remoteAddress || 'unknown'); }
-function rateLimited(ip) { const now = Date.now(); if (attempts.size > 5000) for (const [k, v] of attempts) if (!v.some((t) => now - t < 15 * 60_000)) attempts.delete(k); const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60_000); attempts.set(ip, a); return a.length >= 10; }
+// Walk back from the end and skip private/loopback hops, so a proxy that hands us its own private address cannot put every
+// caller in one bucket. If every entry is private, the socket address is used.
+function clientIp(req) {
+  const x = String(req.headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean);
+  for (let i = x.length - 1; i >= 0; i--) if (!isPrivateIp(x[i])) return x[i].replace(/^::ffff:/i, '');
+  const s = String((req.socket && req.socket.remoteAddress) || '');
+  if (!isPrivateIp(s)) return s.replace(/^::ffff:/i, '');
+  return x[x.length - 1] || s || 'unknown';
+}
+function limited(map, ip, limit) { const now = Date.now(); if (map.size > 5000) for (const [k, v] of map) if (!v.some((t) => now - t < 15 * 60_000)) map.delete(k); const a = (map.get(ip) || []).filter((t) => now - t < 15 * 60_000); map.set(ip, a); return a.length >= limit; }
+function rateLimited(ip) { return limited(attempts, ip, 10); }
+function readRateLimited(ip) { return limited(readAttempts, ip, 30); }
+function noteFail(ip, read) { const m = read ? readAttempts : attempts; m.get(ip)?.push(Date.now()) ?? m.set(ip, [Date.now()]); }
 function currentUser(req) {
   const tok = parseCookies(req).sid; if (!tok) return null;
   const row = db.prepare('SELECT u.id,u.email,u.name,u.role,u.pw_set,u.photo,u.lang,u.perms,u.projects,u.pass AS pass0,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?').get(tok);
@@ -2151,8 +2165,8 @@ async function handleCore(req, res) {
       // read-only: the fleet ids the night job polls, for a build that holds the upload key.
       // Same Bearer key as the upload routes, no session, no writes, nothing built.
       if (p === '/api/legacy/fleet-ids' && method === 'GET') {
-        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
-        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const ip = clientIp(req); if (readRateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { noteFail(ip, true); return json(res, 401, { error: 'unauthorized' }); }
         const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
         let ids = []; let mtime = null;
         try {
