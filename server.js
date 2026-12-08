@@ -174,7 +174,7 @@ const legacyReadSurvey = (name) => {
 const NIGHT_SRC = path.join(__dirname, 'nightjob');
 const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
 const surveyState = { child: null, log: '', startedAt: '', exit: null };
-const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py', 'fleet_sync.py'];
+const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py', 'fleet_sync.py', 'gateway_survey.py'];
 const nightReady = () => {
   try {
     fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });
@@ -182,7 +182,7 @@ const nightReady = () => {
     // otherwise a fixed script would never reach a volume that already has the old copy
     for (const f of NIGHT_FILES) {
       const d = path.join(NIGHT_DIR, f); const src = path.join(NIGHT_SRC, f);
-      const refresh = f === 'xlabs_night_job.py' || f === 'broker_read.py' || f === 'meter_map.csv' || f === 'xlabs_night_job_config.json';
+      const refresh = f === 'xlabs_night_job.py' || f === 'broker_read.py' || f === 'meter_map.csv' || f === 'xlabs_night_job_config.json' || f === 'gateway_survey.py';
       if (f === 'xlabs_night_job_config.json') {
         // the image owns every key of the config except the broker credentials: a username or password written on
         // the volume by hand is never overwritten by a deploy, so a deploy can never take the job's connection away
