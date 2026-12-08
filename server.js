@@ -2656,7 +2656,7 @@ async function handleCore(req, res) {
           // so a walk list that is narrower than the fleet can never pass for the fleet itself
           try {
             const flIds = fs.readFileSync(path.join(NIGHT_DIR, 'fleet-ids.txt'), 'utf8').split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
-            if (flIds.length) { out.modems.fleet_total = flIds.length; out.modems.surveyed = Number(out.modems.surveyed) || Number(fl.modems_total) || null; }
+            if (flIds.length) { out.modems.fleet_total = flIds.length; out.modems.surveyed = Number(fl.modems_total) || Number(out.modems.surveyed) || null; }
           } catch {}
           out.meters = Object.assign({}, out.meters, { offline_modems: Number(fl.buckets && fl.buckets.modem_offline) || 0, total: fl.meters_total, online: fl.meters_online,
             problem: fl.meters_problem, never_read: neverN, known: fl.meters_total,
