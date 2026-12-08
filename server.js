@@ -173,7 +173,7 @@ const legacyReadSurvey = (name) => {
 // ---- the packaged night job: a read-only survey script run as a subprocess, never imported ----
 const NIGHT_SRC = path.join(__dirname, 'nightjob');
 const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
-const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py'];
+const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py', 'fleet_sync.py'];
 const nightReady = () => {
   try {
     fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });

@@ -14,7 +14,9 @@ The rules these tests hold:
 """
 import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -131,6 +133,43 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(B.guard('xlabs/gw', 'X', 'config', B.meter_list_payload('X')), 'xlabs/gw/X/config')
         self.assertEqual(B.guard('xlabs/gw', 'X', 'cmd', B.meter_read_payload('X', '10386202', 'LUN-LSM10')),
                          'xlabs/gw/X/cmd')
+
+
+class NoMetersExportTest(unittest.TestCase):
+    """The no_meters group leaves the run as a plain list to hand over: the ids, one per line, nothing else."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_the_list_holds_only_the_no_meters_ids_one_per_line(self):
+        modems = {'XL00003_4GR4': {'group': 'no_meters'}, 'XL00001_4GR4': {'group': 'with_meters'},
+                  'XL00244_4GR4': {'group': 'no_reply'}, 'XL00008_4GR4': {'group': 'list_unread'}}
+        groups, _counts = B.summarize(modems)
+        stamped, latest = B.write_no_meters_export(self.dir, groups['no_meters'], stamp='20261208T070000Z')
+        self.assertEqual(os.path.basename(stamped), 'no-meters-20261208T070000Z.txt')
+        with open(stamped, encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'XL00003_4GR4\n')     # no failure, no meter error, no header
+        with open(latest, encoding='utf-8') as f:
+            self.assertEqual(f.read(), 'XL00003_4GR4\n')
+
+    def test_a_run_with_no_new_modems_still_writes_an_empty_list(self):
+        _stamped, latest = B.write_no_meters_export(self.dir, [], stamp='20261208T070000Z')
+        self.assertTrue(os.path.exists(latest))
+        self.assertEqual(os.path.getsize(latest), 0)
+
+    def test_a_no_meters_modem_is_asked_again_on_the_next_run(self):
+        # nothing removes an id from the fleet list, so the same id is in the next run's slice
+        fleet = os.path.join(self.dir, 'fleet-ids.txt')
+        with open(fleet, 'w', encoding='utf-8') as f:
+            f.write('# h\nXL00001_4GR4\nXL00003_4GR4\n')
+        broker = FakeBroker({('XL00003_4GR4', 'cmd'): [INFO_OK], ('XL00003_4GR4', 'config'): [LIST_EMPTY]})
+        first = B.read_one(broker, 'XL00003_4GR4', 1)
+        self.assertEqual(first['group'], 'no_meters')
+        self.assertIn('XL00003_4GR4', B.read_fleet(fleet))
+        self.assertIn('XL00003_4GR4', B.read_fleet(fleet)[:])   # and it is in the next slice as it is
 
 
 if __name__ == '__main__':

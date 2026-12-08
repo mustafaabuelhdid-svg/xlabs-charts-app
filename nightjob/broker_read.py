@@ -3,13 +3,15 @@
 
 What it does, in this order, and nothing else:
 
+  0. takes the modems the chat left behind into the fleet list (union, append only, with a backup) so a modem
+     installed this morning is asked in this run and every run after it
   1. reads the fleet list and takes the slice asked for
   2. opens one MQTT connection to the broker and waits for the CONNACK
   3. asks a modem for its own meter list      (read/config, empty meter list)
   4. reads one meter on that modem            (read/cmd, msr and mt)
   5. reads the rest of the slice, in parallel
   6. records a modem that does not answer and moves on
-  7. writes the totals for the slice
+  7. writes the totals for the slice, and the no_meters ids as a plain list to hand over
 
 Every modem lands in one of three groups, and the summary counts all three:
 
@@ -20,6 +22,12 @@ Every modem lands in one of three groups, and the summary counts all three:
 
 A fourth case is kept apart from all three: a modem that answered but whose meter list could not be read
 (list_unread). Its meters are unknown, not zero, so it is neither "no meters" nor "no reply".
+
+Every run writes the no_meters group out as a plain list, one id per line, in a file of its own: the modems
+installed on the ground that the broker does not know yet, ready to hand to whoever adds them to the
+configuration. It holds no failures and no meter errors, because it holds no meters at all. A modem in that
+group stays in the fleet list (nothing here ever removes an id), so it is asked again every day until its
+meters appear on it.
 
 It publishes three calls and no others: info/cmd, read/cmd, and read/config with an empty meter list.
 `guard()` refuses anything else before it reaches the broker. It writes one report file and nothing else:
@@ -32,6 +40,7 @@ Usage:
   python3 broker_read.py --only XL00001_4GR4,XL00265_4GR4
   python3 broker_read.py --limit 0                  # the whole fleet
   python3 broker_read.py --plan                     # say what it would do, no connection
+  python3 broker_read.py --limit 0 --workers 40 --inbox /data/chat --apply-fleet --out-dir out
 """
 import argparse
 import json
@@ -47,6 +56,9 @@ try:
     import paho.mqtt.client as mqtt
 except ImportError:  # pragma: no cover - the server image carries paho
     mqtt = None
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fleet_sync  # noqa: E402 - same folder, and it has to work when this file is run as a script
 
 CONFIG_FILE = 'xlabs_night_job_config.json'
 FLEET_FILE = 'fleet-ids.txt'
@@ -282,6 +294,24 @@ def read_one(broker, gwid, attempts, step='step6'):
     return entry
 
 
+def write_no_meters_export(out_dir, ids, stamp=None):
+    """The no_meters group as a plain list to hand over: the ids, one per line, and nothing else.
+
+    It is written every run, under a stamped name and again as the latest copy, so whoever adds modems to the
+    configuration can take the newest one without asking. No failures and no meter errors are in it.
+    Returns (stamped path, latest path)."""
+    stamp = stamp or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    os.makedirs(out_dir, exist_ok=True)
+    body = ''.join('%s\n' % gid for gid in sorted(ids))
+    stamped = os.path.join(out_dir, 'no-meters-%s.txt' % stamp)
+    latest = os.path.join(out_dir, 'no-meters.txt')
+    for path in (stamped, latest):
+        with open(path + '.part', 'w', encoding='utf-8') as f:
+            f.write(body)
+        os.replace(path + '.part', path)
+    return stamped, latest
+
+
 def read_fleet(path):
     ids = []
     with open(path, encoding='utf-8') as f:
@@ -301,6 +331,11 @@ def main(argv=None):
     ap.add_argument('--workers', type=int, default=6, help='how many modems are in flight at once')
     ap.add_argument('--attempts', type=int, default=3)
     ap.add_argument('--report', default='')
+    ap.add_argument('--inbox', action='append', default=[],
+                    help='a file or folder the chat left its modem ids in; merged into the fleet list')
+    ap.add_argument('--apply-fleet', action='store_true',
+                    help='write the merge into the fleet list, with a backup and a record')
+    ap.add_argument('--out-dir', default='out', help='where the no_meters list is written, every run')
     ap.add_argument('--plan', action='store_true', help='print the slice and stop, no connection')
     args = ap.parse_args(argv)
 
@@ -315,8 +350,23 @@ def main(argv=None):
     user = os.environ.get('MQTT_USER') or cfg.get('username') or ''
     password = os.environ.get('MQTT_PASS') or cfg.get('password') or ''
 
-    # ---- 1. the fleet list and the slice ----
+    # ---- 0. the fleet list keeps the modems the chat sends ----
     fleet = read_fleet(args.fleet)
+    sync = None
+    if args.inbox:
+        sync = fleet_sync.sync(args.fleet, args.inbox, apply=args.apply_fleet)
+        say('step0', 'chat inbox: %d files read, %d modem ids found, %d already in the fleet list, %d new'
+            % (len(sync['sources']), sync['found'], sync['skipped'], len(sync['added'])))
+        if sync['added']:
+            say('step0', 'new ids: %s' % ', '.join(sync['added']))
+        if sync['applied']:
+            say('step0', 'fleet list written: %d ids now, backup %s, record %s'
+                % (sync['after'], sync['backup'], sync['record']))
+        else:
+            say('step0', 'fleet list NOT written (no --apply-fleet): the ids are used in this run only')
+        fleet = sync['merged_ids']
+
+    # ---- 1. the fleet list and the slice ----
     only = [g.strip() for g in args.only.split(',') if g.strip()]
     if only:
         known = set(fleet)
@@ -340,6 +390,8 @@ def main(argv=None):
 
     broker = Broker(host, port, prefix, user, password)
     report = {'slice': slice_ids, 'fleet_ids': len(fleet), 'workers': args.workers,
+              'fleet_sync': ({k: sync[k] for k in ('found', 'before', 'after', 'added', 'skipped',
+                                                   'applied', 'backup', 'record')} if sync else None),
               'modems': {}, 'meters': [], 'started': datetime.now(timezone.utc).isoformat()}
     try:
         # ---- 2. the connection ----
@@ -439,6 +491,15 @@ def main(argv=None):
         % (len(meters), len(answered), len(meters) - len(answered), len(no_model)))
     say('step7', 'wall time %.1fs for %d modems = %.1f modems/min'
         % (elapsed, len(modems), report['modems_per_minute'] or 0))
+    stamped, latest = write_no_meters_export(args.out_dir, groups['no_meters'])
+    report['no_meters_export'] = stamped
+    report['no_meters_export_latest'] = latest
+    say('step7', 'no_meters list to hand over: %d ids, one per line, written to %s (and %s)'
+        % (len(groups['no_meters']), os.path.abspath(stamped), os.path.abspath(latest)))
+    if groups['no_meters']:
+        gone = [g for g in groups['no_meters'] if g not in fleet]
+        say('step7', 'all %d stay in the fleet list and are asked again next run%s'
+            % (len(groups['no_meters']), '' if not gone else '; NOT in the list: ' + ', '.join(gone)))
     if args.report:
         with open(args.report, 'w', encoding='utf-8') as f:
             json.dump(report, f, ensure_ascii=False, indent=1)
