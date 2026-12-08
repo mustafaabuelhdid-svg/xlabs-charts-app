@@ -1217,9 +1217,9 @@ const svParse = (text) => {
   return out;
 };
 const svId = (n, suffix) => 'XL' + String(n).padStart(5, '0') + '_' + suffix;
-const SV_PILL = (status, L) => {
 const PARTIAL_MAX_TRIES = 10; // a partial is retried until every meter answers, at most ten tries in one run
 const RETRY_OFFLINE_TRIES = 3; // an offline gateway gets three more tries, then it is settled as offline
+const SV_PILL = (status, L) => {
   const map = {
     online: ['ok', L('أونلاين', 'Online')], partial: ['rev', L('جزئي', 'Partial')],
     offline: ['unk', L('أوفلاين', 'Offline')], gateway_error: ['bad', L('خطأ مودم', 'Gateway error')],
