@@ -89,6 +89,32 @@ test('the new-modems report reads the day it is asked for and says which days ha
   assert.ok(missing.body.days_with_file.includes(day), 'the 404 lists the days that do have the file');
 });
 
+test('the new-modems report picks the field run that actually covered those modems', async () => {
+  const day = '2026-12-06';
+  fs.mkdirSync(path.join(dir, 'legacy', day), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'legacy', day, 'new-modems.csv'), 'Gateway Name,Meter ID\nXL09001_4GR4,40100001\n');
+  const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
+  const { DatabaseSync } = require('node:sqlite');
+  const jdb = new DatabaseSync(path.join(nd, 'xlabs_night_job_state.db'));
+  jdb.exec('CREATE TABLE runs (id INTEGER PRIMARY KEY, mode TEXT, started_ms INTEGER, ended_ms INTEGER, status TEXT)');
+  jdb.exec('CREATE TABLE gateway_checks (run_id INTEGER, gwid TEXT, result TEXT, detail TEXT)');
+  jdb.exec('CREATE TABLE meter_checks (run_id INTEGER, gwid TEXT, serial TEXT, result TEXT, detail TEXT)');
+  jdb.exec('CREATE TABLE meters (gwid TEXT, serial TEXT, last_err TEXT)');
+  jdb.exec("INSERT INTO runs VALUES (7,'field',1,2,'done'), (8,'field',3,4,'done')");
+  jdb.exec("INSERT INTO gateway_checks VALUES (7,'XL09001_4GR4','online','info reply on attempt 1')");
+  jdb.exec("INSERT INTO meter_checks VALUES (7,'XL09001_4GR4','40100001','error','missing meter type')");
+  jdb.exec("INSERT INTO meters VALUES ('XL09001_4GR4','40100001','missing meter type')");
+  jdb.close();
+  const r = await call('GET', '/api/night/new-modems?day=' + day);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.run.id, 7); // run 8 is newer but never touched these modems
+  assert.equal(r.body.covered, true);
+  assert.equal(r.body.answered, 1);
+  assert.equal(r.body.meters_asked, 1);
+  assert.equal(r.body.meters_read, 0);
+  assert.equal(r.body.problems[0].reason, 'missing meter type');
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);

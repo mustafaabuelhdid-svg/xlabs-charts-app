@@ -2548,12 +2548,18 @@ async function handleCore(req, res) {
         const out = { day, new_modems: ids.length, meters_in_file: meterRows };
         let jdb = null;
         try {
+          if (!ids.length) return json(res, 200, Object.assign(out, { note: 'the file lists no gateway' }));
           jdb = new DatabaseSync(path.join(NIGHT_DIR, 'xlabs_night_job_state.db'));
-          const run = jdb.prepare("SELECT id, started_ms, ended_ms, status FROM runs WHERE mode='field' ORDER BY id DESC LIMIT 1").get();
-          if (!run) return json(res, 200, Object.assign(out, { note: 'no field run yet' }));
           const ph = ids.map(() => '?').join(',');
           const q = (sql, ...a) => jdb.prepare(sql).get(...a);
+          // the run that actually covered these modems: a newer field run that never touched them says nothing
+          const covered = jdb.prepare("SELECT r.id, r.started_ms, r.ended_ms, r.status FROM runs r WHERE r.mode='field' "
+            + "AND EXISTS (SELECT 1 FROM gateway_checks g WHERE g.run_id=r.id AND g.gwid IN (" + ph + ")) "
+            + "ORDER BY r.id DESC LIMIT 1").get(...ids);
+          const run = covered || jdb.prepare("SELECT id, started_ms, ended_ms, status FROM runs WHERE mode='field' ORDER BY id DESC LIMIT 1").get();
+          if (!run) return json(res, 200, Object.assign(out, { note: 'no field run yet' }));
           out.run = run;
+          out.covered = !!covered;
           out.answered = q("SELECT count(*) c FROM gateway_checks WHERE run_id=? AND result='online' AND gwid IN (" + ph + ")", run.id, ...ids).c;
           out.no_reply = q("SELECT count(*) c FROM gateway_checks WHERE run_id=? AND result<>'online' AND gwid IN (" + ph + ")", run.id, ...ids).c;
           out.not_checked = ids.length - (out.answered + out.no_reply);
