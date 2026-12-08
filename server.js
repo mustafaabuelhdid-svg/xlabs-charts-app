@@ -3299,7 +3299,8 @@ async function handleCore(req, res) {
         const batches = db.prepare('SELECT id, at, by_user, filename, fmt, rows, problems FROM proj_uploads WHERE project=? ORDER BY id DESC LIMIT 200').all(pr);
         const counts = db.prepare("SELECT COALESCE(NULLIF(TRIM(problem_label),''),NULLIF(TRIM(problem),''),'') AS problem, count(*) AS c FROM proj_upload_rows WHERE project=? GROUP BY 1 ORDER BY 2 DESC").all(pr);
         const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE project=?').get(pr).c;
-        return json(res, 200, { project: pr, batches, counts, total, labels: { serial: PROJ_UPLOAD_COLS.serial.label, modem: PROJ_UPLOAD_COLS.modem.label, problem: PROJ_UPLOAD_COLS.problem.label, note: PROJ_UPLOAD_COLS.note.label } });
+        const distinct = db.prepare("SELECT COUNT(DISTINCT LTRIM(TRIM(serial),'0')) AS c FROM proj_upload_rows WHERE project=?").get(pr).c;
+        return json(res, 200, { project: pr, batches, counts, total, distinct, labels: { serial: PROJ_UPLOAD_COLS.serial.label, modem: PROJ_UPLOAD_COLS.modem.label, problem: PROJ_UPLOAD_COLS.problem.label, note: PROJ_UPLOAD_COLS.note.label } });
       }
       if (p === '/api/proj-upload-rows' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || '');

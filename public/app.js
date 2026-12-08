@@ -1386,7 +1386,7 @@ async function uploadCard(pk) {
         } }, L('امسح', 'Delete')) : null))))))
     : null;
   return h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('عدادات ومشاكل مرفوعة', 'Uploaded meters and problems')), h('span', { class: 'meta' }, fmt(d.total || 0) + ' ' + L('عداد', 'meters') + ' · ' + fmt((d.batches || []).length) + ' ' + L('دفعة', 'uploads'))),
+    h('div', { class: 'cardhead' }, h('h3', {}, L('عدادات ومشاكل مرفوعة', 'Uploaded meters and problems')), h('span', { class: 'meta' }, fmt(d.total || 0) + ' ' + L('صف', 'rows') + ' · ' + fmt(d.distinct || 0) + ' ' + L('رقم عداد', 'meters') + ' · ' + fmt((d.batches || []).length) + ' ' + L('دفعة', 'uploads'))),
     h('div', { class: 'cardbody' },
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' }, fi, pick, btn, fname),
       msg,
