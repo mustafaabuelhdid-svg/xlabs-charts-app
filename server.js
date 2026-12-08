@@ -173,7 +173,7 @@ const legacyReadSurvey = (name) => {
 // ---- the packaged night job: a read-only survey script run as a subprocess, never imported ----
 const NIGHT_SRC = path.join(__dirname, 'nightjob');
 const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
-const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv'];
+const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py'];
 const nightReady = () => {
   try {
     fs.mkdirSync(path.join(NIGHT_DIR, 'logs'), { recursive: true });
@@ -181,7 +181,7 @@ const nightReady = () => {
     // otherwise a fixed script would never reach a volume that already has the old copy
     for (const f of NIGHT_FILES) {
       const d = path.join(NIGHT_DIR, f); const src = path.join(NIGHT_SRC, f);
-      const refresh = f === 'xlabs_night_job.py' || f === 'meter_map.csv' || f === 'xlabs_night_job_config.json';
+      const refresh = f === 'xlabs_night_job.py' || f === 'broker_read.py' || f === 'meter_map.csv' || f === 'xlabs_night_job_config.json';
       if (!fs.existsSync(d)) fs.copyFileSync(src, d);
       else if (refresh) {
         try { const a = fs.readFileSync(src); const b = fs.readFileSync(d); if (!a.equals(b)) fs.copyFileSync(src, d); } catch {}
@@ -2671,6 +2671,35 @@ async function handleCore(req, res) {
           child.stdout.on('data', (x) => { out += x.toString(); });
           child.stderr.on('data', (x) => { out += x.toString(); });
           child.on('close', (code) => { clearTimeout(t); resolve({ ok: code === 0, code, raw: out.slice(0, 4000) }); });
+        }));
+      }
+      if (p === '/api/broker-read' && method === 'POST') {
+        // a measured read of a slice of the fleet, run live on the server where the broker credentials are:
+        // the runner prints every step and this hands its output back verbatim
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 5000);
+        const limit = Math.max(0, Math.min(2000, Number(b.limit == null ? 6 : b.limit) || 0));
+        const workers = Math.max(1, Math.min(500, Number(b.workers) || 6));
+        const attempts = Math.max(1, Math.min(5, Number(b.attempts) || 3));
+        const only = String(b.only || '').replace(/[^A-Za-z0-9_,\-]/g, '').slice(0, 3000);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const reportPath = path.join(NIGHT_DIR, 'broker-read-' + stamp + '.json');
+        const jobArgs = ['broker_read.py', '--limit', String(limit), '--workers', String(workers),
+          '--attempts', String(attempts), '--report', reportPath];
+        if (only) jobArgs.push('--only', only);
+        if (b.plan) jobArgs.push('--plan');
+        return json(res, 200, await new Promise((resolve) => {
+          const child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+          let out = '';
+          const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 900_000);
+          child.stdout.on('data', (x) => { out += x.toString(); });
+          child.stderr.on('data', (x) => { out += x.toString(); });
+          child.on('close', (code) => {
+            clearTimeout(t);
+            let report = null;
+            try { report = JSON.parse(fs.readFileSync(reportPath, 'utf8')); } catch {}
+            resolve({ ok: code === 0, code, out: out, report: report, report_path: reportPath });
+          });
         }));
       }
       if (p === '/api/night/probe' && method === 'POST') {
