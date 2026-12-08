@@ -82,8 +82,11 @@ def pick(d, names):
     return None
 
 
-def survey_one(broker, gwid, args):
-    """One gateway end to end: info, then its own meter list, then one read per meter."""
+def survey_one(broker, gwid, args, progress=None):
+    """One gateway end to end: info, then its own meter list, then one read per meter.
+
+    progress() is called as the work moves, so a worker that is reading meter 6 of 11 is visibly working rather
+    than looking stuck: the number in the progress line is what the worker is on right now."""
     rec = {'gwid': gwid, 'status': 'not_checked', 'detail': '', 'seconds': None, 'info': None,
            'firmware': None, 'imei': None, 'iccid': None, 'signal': None, 'uptime': None,
            'meters': [], 'reads': []}
@@ -114,6 +117,8 @@ def survey_one(broker, gwid, args):
         return rec
     for field, names in INFO_KEYS.items():
         rec[field] = pick(info, names)
+    if progress:
+        progress({'gwid': gwid, 'at': 'info', 'meter': 0, 'of': 0})
     meters, _raw, _rtt = br.read_meter_list(broker, gwid, args.attempts)
     if meters is None:
         rec['status'] = 'partial'
@@ -126,6 +131,8 @@ def survey_one(broker, gwid, args):
         return rec
     bad = 0
     for i, m in enumerate(meters, 1):
+        if progress:
+            progress({'gwid': gwid, 'at': 'meter', 'meter': i, 'of': len(meters)})
         res, det, secs, raw, used = br.read_meter(broker, gwid, m.get('serial'), m.get('model'), args.meter_attempts)
         cls = br.classify_meter(raw)
         hand = False
@@ -246,8 +253,13 @@ def run_worker(args):
                 while ctl.get('paused') and not ctl.get('stop'):
                     time.sleep(1)
                     ctl = control(args.control)
-            rec = survey_one(broker, gwid, args)
+            def progress(info, _gw=gwid):
+                with lock:
+                    state['progress'] = info
+                    write_state(args.part, state)
+            rec = survey_one(broker, gwid, args, progress)
             with lock:
+                state['progress'] = {}
                 state['gateways'].append(rec)
                 write_state(args.part, state)
 
@@ -309,7 +321,8 @@ def merge_retry(state, procs, out, tries):
             g['tries'] = tries.get(gwid, 1)
             by[gwid] = g
         ws.append({'worker': p['n'], 'ids': len(p['chunk']), 'done': len(fresh),
-                   'alive': p['proc'].poll() is None, 'error': (part or {}).get('error', '')})
+                   'alive': p['proc'].poll() is None, 'error': (part or {}).get('error', ''),
+                   'progress': (part or {}).get('progress') or {}, 'exit': p['proc'].poll()})
     state['gateways'] = [by[w] for w in order if w in by]
     state['worker_state'] = ws
     c, m = counts(state['gateways'])
@@ -438,7 +451,8 @@ def merge_workers(state, procs, out_path):
         for rec in part.get('gateways') or []:
             merged[rec['gwid']] = rec
         workers.append({'worker': p['n'], 'ids': len(p['chunk']), 'done': len(part.get('gateways') or []),
-                        'alive': p['proc'].poll() is None, 'error': part.get('error') or ''})
+                        'alive': p['proc'].poll() is None, 'error': part.get('error') or '',
+                        'progress': part.get('progress') or {}, 'exit': p['proc'].poll()})
     state['gateways'] = list(merged.values())
     state['worker_state'] = workers
     c, m = counts(state['gateways'])

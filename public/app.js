@@ -1238,6 +1238,7 @@ async function viewLegacySurvey() {
   const f = state.sv || (state.sv = { numbers: '1-5', suffix: '4GR4', workers: 10, timeout: 30, attempts: 1, meter_timeout: 30, meter_attempts: 1 });
   const d = await api('/api/survey/state').catch(() => ({}));
   const running = !!(d && d.running);
+  state.svRunning = running;
   const ids = svParse(f.numbers).map((n) => svId(n, f.suffix || '4GR4'));
   const field = (label, key, helper, type) => h('label', { style: 'display:flex;flex-direction:column;gap:4px;min-width:150px' },
     h('span', { style: 'font-size:var(--fs-small);font-weight:600' }, label),
@@ -1249,7 +1250,17 @@ async function viewLegacySurvey() {
       .then(async (x) => ({ ok: x.ok, j: await x.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} }));
     state.svMsg = r.ok ? '' : (r.j.message || r.j.error || L('حصل خطأ', 'something went wrong'));
     render();
-    if (r.ok) { const poll = () => setTimeout(async () => { render(); if (state.svBusy) poll(); }, 3000); state.svBusy = true; poll(); }
+    if (r.ok) {
+      // in place, never a page reload: the same view is redrawn and the scroll position put back where he left it
+      const poll = () => setTimeout(async () => {
+        const y = window.scrollY;
+        await render();
+        try { window.scrollTo(0, y); } catch (e) {}
+        if (state.svBusy && state.svRunning) poll(); else state.svBusy = false;
+      }, 2000);
+      state.svBusy = true;
+      poll();
+    }
   };
   const form = h('div', { class: 'card w-full' },
     h('div', { class: 'cardhead' }, h('h3', {}, L('الموديمات اللي هتتفحص', 'Gateways to check')), h('span', { class: 'meta' }, running ? L('شغال', 'running') : '')),
@@ -1338,12 +1349,19 @@ async function viewLegacySurvey() {
     h('div', { class: 'cardbody' },
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap' },
         pill(L('أونلاين', 'online'), c.online, 'ok'), pill(L('جزئي', 'partial'), c.partial, 'rev'),
-        pill(L('أوفلاين', 'offline'), c.offline, 'unk'), pill(L('مش اتفحص', 'not checked'), c.not_checked, ''),
+        pill(L('أوفلاين', 'offline'), c.offline, 'unk'), pill(L('مش اتفحص', 'not checked'), Math.max(0, total - done), ''),
+        h('span', { class: 'muted', style: 'font-size:var(--fs-small)' }, L('اتفحص ', 'checked ') + fmt(done) + L(' من ', ' of ') + fmt(total) + ' · ' + L('فاضل ', 'left ') + fmt(Math.max(0, total - done))),
         h('span', { class: 'muted' }, '·'), pill(L('عدادات ردت', 'meters answered'), m.answered, 'ok'),
         pill(L('مهلة', 'timeout'), m.timeout, 'unk'), pill(L('خطأ', 'error'), m.error, 'bad')),
       bar,
       d.worker_state && d.worker_state.length ? h('p', { class: 'muted', style: 'font-size:var(--fs-tiny)' },
-        d.worker_state.map((w) => L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids)).join(' · ')) : null,
+        d.worker_state.map((w) => {
+          const pg = w.progress || {};
+          let tail = '';
+          if (w.alive && pg.gwid) tail = ' · ' + pg.gwid + (pg.at === 'meter' ? L(' (عداد ', ' (meter ') + fmt(pg.meter) + '/' + fmt(pg.of) + ')' : L(' (بيسأل)', ' (asking)'));
+          if (!w.alive && w.exit != null && w.exit !== 0) tail = L(' · وقف (exit ', ' · stopped (exit ') + w.exit + ')';
+          return L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids) + tail;
+        }).join(' · ')) : null,
       d.stage === 'retry' ? h('p', { style: 'margin:var(--s-1) 0 0;font-size:var(--fs-small);font-weight:600' },
         L('المرحلة 2 — إعادة محاولة رقم ', 'stage two — retry round ') + fmt(d.stage_round || 0) + ' · ' + fmt(d.stage_trying || 0) + ' ' + L('موديم بيتعاد', 'gateways being retried')) : null,
       h('div', { class: 'toolbar', style: 'flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0' },
