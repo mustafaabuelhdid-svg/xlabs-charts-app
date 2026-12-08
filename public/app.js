@@ -1333,7 +1333,62 @@ async function viewLegacy() {
     wb, h('div', { class: 'grid' }, ...cards),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
 }
+/* ---------- uploaded meter/problem lists inside a project (additive: no project number comes from here) ---------- */
+const upUI = {};
+async function uploadCard(pk) {
+  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
+  const st = upUI[pk] || (upUI[pk] = { problem: '', msg: '' });
+  const d = await api('/api/proj-uploads?project=' + pk).catch((e) => ({ error: e.message, batches: [], counts: [], total: 0 }));
+  const r = await api('/api/proj-upload-rows?project=' + pk + '&problem=' + encodeURIComponent(st.problem)).catch(() => ({ rows: [], total: 0 }));
+  const admin = !!(state.me && state.me.role === 'admin');
+  const msg = h('div', { class: 'err', role: 'alert' }, st.msg || d.error || '');
+  const fi = h('input', { type: 'file', accept: '.xlsx,.csv', hidden: true, 'aria-label': L('ملف العدادات والمشاكل', 'Meters and problems file') });
+  const fname = h('span', { class: 'muted', style: 'font-size:var(--fs-small)' }, L('مفيش ملف مختار', 'No file chosen'));
+  fi.addEventListener('change', () => { const f = fi.files && fi.files[0]; fname.textContent = f ? f.name : L('مفيش ملف مختار', 'No file chosen'); msg.textContent = ''; });
+  const pick = h('button', { class: 'btn sm', type: 'button', onclick: () => fi.click() }, L('اختار ملف', 'Choose file'));
+  const btn = h('button', { class: 'btn sm primary', type: 'button', onclick: async () => {
+    const f = fi.files && fi.files[0];
+    if (!f) { st.msg = L('اختار ملف الأول (.xlsx أو .csv)', 'Choose a file first (.xlsx or .csv)'); msg.textContent = st.msg; return; }
+    btn.disabled = true; msg.textContent = '';
+    try {
+      const res = await fetch('/api/proj-upload?project=' + pk + '&filename=' + encodeURIComponent(f.name), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'error');
+      st.problem = '';
+      st.msg = L('اترفع ' + fmt(j.rows) + ' صف · ' + (j.problems || []).length + ' مشكلة مختلفة', 'Uploaded ' + fmt(j.rows) + ' rows · ' + (j.problems || []).length + ' different problems');
+      toast(L('الملف اترفع', 'File uploaded')); await render();
+    } catch (e) { st.msg = e.message || 'error'; msg.textContent = st.msg; btn.disabled = false; }
+  } }, L('ارفع الملف', 'Upload'));
+  const chip = (label, val, n) => h('button', { class: 'chip' + (st.problem === val ? ' on' : ''), type: 'button', onclick: () => { st.problem = val; render(); } }, h('span', {}, label), h('b', {}, fmt(n)));
+  const chips = [chip(L('الكل', 'All'), '', d.total || 0)].concat((d.counts || []).map((c) => chip(c.problem || L('غير محدد', 'Unspecified'), c.problem, c.c)));
+  const rows = (r.rows || []).map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.serial || '—'), h('td', { dir: 'ltr' }, x.modem || '—'), h('td', {}, x.problem || L('غير محدد', 'Unspecified')), h('td', {}, x.note || '')));
+  const list = rows.length
+    ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, [L('العداد', 'Meter serial'), L('المودم', 'Modem'), L('المشكلة', 'Problem'), L('ملاحظة', 'Note')].map((x) => h('th', {}, x)))), h('tbody', {}, rows)))
+    : h('p', { class: 'notice' }, st.problem ? L('مفيش صفوف بالمشكلة دي.', 'No rows with this problem.') : L('لسه مفيش ملف مرفوع للمشروع ده. ارفع شيت الإكسل أو الـCSV فوق.', 'No file uploaded for this project yet. Upload the Excel or CSV sheet above.'));
+  const batches = (d.batches || []).length
+    ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
+      h('thead', {}, h('tr', {}, [L('الملف', 'File'), L('الوقت (UTC)', 'Time (UTC)'), L('صفوف', 'Rows'), L('مشاكل', 'Problems'), L('رفعه', 'Uploaded by'), ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, (d.batches || []).map((b) => h('tr', {}, h('td', { dir: 'ltr' }, b.filename || ''), h('td', { dir: 'ltr' }, String(b.at || '').slice(0, 16)), h('td', { class: 'num' }, fmt(b.rows)), h('td', { class: 'num' }, fmt(b.problems)), h('td', {}, b.by_user || ''),
+        h('td', {}, admin ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
+          if (!confirm(L('تمسح الدفعة دي وكل صفوفها؟', 'Delete this upload and all its rows?'))) return;
+          try { await api('/api/proj-upload-batch?id=' + b.id, { method: 'DELETE' }); toast(L('اتمسحت', 'Deleted')); await render(); } catch (e) { alert(e.message || 'error'); }
+        } }, L('امسح', 'Delete')) : null))))))
+    : null;
+  return h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('عدادات ومشاكل مرفوعة', 'Uploaded meters and problems')), h('span', { class: 'meta' }, fmt(d.total || 0) + ' ' + L('عداد', 'meters') + ' · ' + fmt((d.batches || []).length) + ' ' + L('دفعة', 'uploads'))),
+    h('div', { class: 'cardbody' },
+      h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' }, fi, pick, btn, fname),
+      msg,
+      h('div', { class: 'chips upchips' }, chips),
+      list,
+      batches ? h('h4', { style: 'margin:var(--s-3) 0 var(--s-2)' }, L('الدفعات المرفوعة', 'Uploads')) : null,
+      batches));
+}
 async function viewElecDash(pk, p) {
+  const out = await viewElecDashBase(pk, p);
+  try { return [...(Array.isArray(out) ? out : [out]), await uploadCard(pk)]; } catch { return out; }
+}
+async function viewElecDashBase(pk, p) {
   const d = await api('/api/proj-dashboard?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : ''));
   setPdate(pk, d.date); (d.types || []).forEach((t) => { PLABEL[t.raw || t.key] = t.label; });
   const di = d.dates.indexOf(d.date); const go = (k) => { setPdate(pk, d.dates[k]); render(); };

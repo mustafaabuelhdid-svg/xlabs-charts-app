@@ -983,6 +983,12 @@ if (!db.prepare("SELECT 1 FROM settings WHERE k='pulls_clean_2'").get()) { db.ex
 db.exec(`CREATE TABLE IF NOT EXISTS proj_rows(project TEXT NOT NULL, day TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, docstatus INTEGER, recharged TEXT, tx TEXT, problem INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, day, id));
 CREATE INDEX IF NOT EXISTS proj_rows_serial ON proj_rows(project, day, serial);
 CREATE TABLE IF NOT EXISTS proj_problems(project TEXT NOT NULL, serial TEXT NOT NULL, reason TEXT, resolved INTEGER NOT NULL DEFAULT 0, by_user TEXT, updated TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(project, serial));`);
+// uploaded meter/problem lists per project: one row per upload batch, one row per meter. Additive only: no other table reads these.
+db.exec(`CREATE TABLE IF NOT EXISTS proj_uploads(id INTEGER PRIMARY KEY, project TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP, by_user TEXT, filename TEXT, fmt TEXT, headers TEXT, rows INTEGER NOT NULL DEFAULT 0, problems INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS proj_uploads_p ON proj_uploads(project);
+CREATE TABLE IF NOT EXISTS proj_upload_rows(id INTEGER PRIMARY KEY, upload_id INTEGER NOT NULL, project TEXT NOT NULL, serial TEXT, modem TEXT, problem TEXT, note TEXT, row_no INTEGER);
+CREATE INDEX IF NOT EXISTS proj_upload_rows_u ON proj_upload_rows(upload_id);
+CREATE INDEX IF NOT EXISTS proj_upload_rows_p ON proj_upload_rows(project, problem);`);
 addCol('ALTER TABLE proj_rows ADD COLUMN meter TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, tx TEXT, solved_at TEXT, day TEXT, reopened_at TEXT, PRIMARY KEY(project, id));`);
 // Rule: a shipment present in the previous pull of the SAME project and gone from the new one = recharged = solved (history kept in audit)
@@ -1107,6 +1113,114 @@ const hasProjects = (u) => !!u && (u.role === 'admin' || (u.projects == null ? 1
 // so a project is not reachable by URL, not just hidden from the menu
 const PROJ_PATHS = ['/api/projects', '/api/dashboard', '/api/meters', '/api/history', '/api/visits', '/api/pending', '/api/status-counter', '/api/problem-rows', '/api/problem-sheet', '/api/report.csv', '/api/report.xlsx', '/api/export', '/api/edits', '/api/reasons', '/api/meter-lookup', '/api/meter-card', '/api/building-lookup', '/api/meter-history', '/api/shipment-status', '/api/meter-set', '/api/meter-apply', '/api/visit-set', '/api/visit-undo'];
 const isProjPath = (p) => p.startsWith('/api/proj-') || PROJ_PATHS.some((x) => p === x || p.startsWith(x + '/'));
+
+// ---------- an uploaded meter/problem list per project: .xlsx or .csv in, a list with a status out ----------
+// The ONE place the column names live. When the owner's real file arrives with a header written differently, add the
+// spelling here (exact, or a fragment under `has`) and every project picks it up. Nothing else knows a header name.
+const PROJ_UPLOAD_COLS = {
+  serial: { label: 'رقم العداد', exact: ['رقم العداد', 'العداد', 'عداد', 'رقم عداد', 'serial', 'serial no', 'serial number', 'serialno', 'serialnumber', 'meter', 'meter no', 'meter number', 'meterno', 'meternumber', 'meter id', 'meterid', 'msr'], has: ['عداد', 'serial', 'meter'] },
+  modem: { label: 'المودم', exact: ['المودم', 'مودم', 'رقم المودم', 'modem', 'modem no', 'modem number', 'modemno', 'modemnumber', 'gateway', 'gwid', 'gw'], has: ['مودم', 'modem', 'gateway'] },
+  problem: { label: 'المشكلة', exact: ['المشكلة', 'مشكلة', 'العطل', 'عطل', 'الحالة', 'حالة', 'السبب', 'problem', 'problems', 'issue', 'fault', 'status', 'error', 'problem type', 'problemtype'], has: ['مشكل', 'عطل', 'حال', 'سبب', 'problem', 'issue', 'fault', 'status', 'error'] },
+  note: { label: 'ملاحظة', exact: ['ملاحظة', 'ملاحظه', 'ملاحظات', 'الملاحظات', 'ملحوظة', 'note', 'notes', 'comment', 'comments', 'remark', 'remarks', 'detail', 'details'], has: ['ملاحظ', 'note', 'comment', 'remark', 'تفاصيل'] },
+};
+const UPLOAD_PROJECTS = ['water', ...Object.keys(ELEC_REASONS)];
+const upNorm = (s) => normDigits(String(s == null ? '' : s)).replace(/[\u064B-\u065F\u0670\u0640\u200e\u200f]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\s_\-.()\/\\:،,;|#]+/g, '').toLowerCase();
+function detectUploadCols(header) {
+  const H = (header || []).map(upNorm);
+  const map = { serial: -1, modem: -1, problem: -1, note: -1 }; const exactMap = { serial: -1, modem: -1, problem: -1, note: -1 }; const used = {};
+  let exact = 0;
+  for (const [k, spec] of Object.entries(PROJ_UPLOAD_COLS)) {
+    const ex = spec.exact.map(upNorm);
+    let i = H.findIndex((h) => h && ex.includes(h));
+    const isExact = i >= 0;
+    if (i < 0) i = H.findIndex((h) => h && spec.has.some((w) => h.includes(upNorm(w))));
+    if (i >= 0 && !Object.values(map).includes(i)) { map[k] = i; used[k] = String((header || [])[i] || '').trim(); if (isExact) { exact++; exactMap[k] = i; } }
+  }
+  return { map, exactMap, used, exact };
+}
+// A file with no recognisable header row is read as pure data, and a file with no serial column falls back to the
+// first column that is mostly digits. A missing problem/modem/note column is left empty, never invented.
+function uploadRecords(rows) {
+  const body0 = Array.isArray(rows) ? rows.filter((r) => Array.isArray(r) && r.some((c) => String(c == null ? '' : c).trim() !== '')) : [];
+  if (!body0.length) return { records: [], header: [], used: {}, missing: [] };
+  const det = detectUploadCols(body0[0]);
+  const digitsOf = (c) => normDigits(String(c == null ? '' : c)).replace(/[^0-9]/g, '');
+  const serialCell = (row) => (row || []).some((c) => { const d = digitsOf(c); return d.length >= 5 && d.length <= 14 && String(c == null ? '' : c).trim() === d; });
+  const matched = Object.values(det.map).filter((i) => i >= 0).length;
+  // a header row needs a name we know exactly, or two loose matches on a row that holds no bare serial number
+  const hasHeader = det.exact >= 1 || (matched >= 2 && !serialCell(body0[0]));
+  const map = hasHeader ? det.map : det.exactMap;
+  const body = hasHeader ? body0.slice(1) : body0;
+  if (map.serial < 0) {
+    const cols = Math.max(...body.map((r) => r.length), 1); let pick = -1;
+    for (let c = 0; c < cols && pick < 0; c++) {
+      const vals = body.map((r) => r[c]).filter((v) => String(v == null ? '' : v).trim());
+      if (vals.length && vals.filter((v) => digitsOf(v).length >= 5 && digitsOf(v).length <= 14).length >= Math.ceil(vals.length * 0.6)) pick = c;
+    }
+    map.serial = pick >= 0 ? pick : 0;
+  }
+  const cell = (r, i) => (i >= 0 && r[i] != null ? String(r[i]).trim() : '');
+  const records = [];
+  body.forEach((r, n) => {
+    const serial = normDigits(cell(r, map.serial)).replace(/[^0-9A-Za-z_-]/g, '');
+    const modem = cell(r, map.modem); const problem = cell(r, map.problem); let note = cell(r, map.note);
+    // a file with no header at all: nothing is dropped, the rest of the row is kept as one note line
+    if (!hasHeader) { const rest = r.map((v, i) => (i === map.serial ? '' : String(v == null ? '' : v).trim())).filter(Boolean); if (!note && rest.length) note = rest.join(' | '); }
+    if (!serial && !problem && !note) return;
+    records.push({ serial, modem, problem, note, row_no: n + (hasHeader ? 2 : 1) });
+  });
+  return { records, header: hasHeader ? body0[0] : [], used: hasHeader ? det.used : {}, missing: Object.keys(map).filter((k) => map[k] < 0) };
+}
+// xlsx is a zip: read the central directory, inflate sheet1 + sharedStrings, take the cell values. No dependency.
+function zipIndex(buf) {
+  let e = -1;
+  for (let i = buf.length - 22; i >= 0 && i > buf.length - 66000; i--) if (buf.readUInt32LE(i) === 0x06054b50) { e = i; break; }
+  if (e < 0) throw new Error('not an xlsx (no zip index)');
+  const count = buf.readUInt16LE(e + 10); const cd = buf.readUInt32LE(e + 16); const out = new Map(); let p = cd;
+  for (let k = 0; k < count; k++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(p + 10); const csize = buf.readUInt32LE(p + 20); const usize = buf.readUInt32LE(p + 24);
+    const nlen = buf.readUInt16LE(p + 28); const elen = buf.readUInt16LE(p + 30); const clen = buf.readUInt16LE(p + 32);
+    const lho = buf.readUInt32LE(p + 42); const name = buf.toString('utf8', p + 46, p + 46 + nlen);
+    out.set(name, { method, csize, usize, lho }); p += 46 + nlen + elen + clen;
+  }
+  return out;
+}
+function zipEntry(buf, ent) {
+  const p = ent.lho; const nlen = buf.readUInt16LE(p + 26); const elen = buf.readUInt16LE(p + 28);
+  const start = p + 30 + nlen + elen; const data = buf.subarray(start, start + (ent.csize || ent.usize));
+  return ent.method === 0 ? data : zlib.inflateRawSync(data);
+}
+const xmlUn = (s) => String(s).replace(/&#(\d+);/g, (m, d) => String.fromCharCode(Number(d))).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+function xlsxRows(buf) {
+  const idx = zipIndex(buf);
+  const find = (re) => { for (const n of idx.keys()) if (re.test(n)) return n; return null; };
+  const sst = find(/^xl\/sharedStrings\.xml$/i);
+  const sheet = find(/^xl\/worksheets\/sheet1\.xml$/i) || find(/^xl\/worksheets\/[^/]+\.xml$/i);
+  if (!sheet) throw new Error('the workbook has no worksheet');
+  const shared = [];
+  if (sst) {
+    const x = zipEntry(buf, idx.get(sst)).toString('utf8');
+    for (const si of x.split(/<si[\s>]/).slice(1)) shared.push([...si.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((m) => xmlUn(m[1])).join(''));
+  }
+  const sx = zipEntry(buf, idx.get(sheet)).toString('utf8'); const rows = [];
+  for (const rm of sx.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    const cells = [];
+    for (const cm of rm[1].matchAll(/<c([^>]*)>([\s\S]*?)<\/c>/g)) {
+      const attrs = cm[1]; const inner = cm[2];
+      const ref = (attrs.match(/r="([A-Z]+)\d+"/) || [])[1] || '';
+      let ci = 0; for (const ch of ref) ci = ci * 26 + (ch.charCodeAt(0) - 64); ci = ci ? ci - 1 : cells.length;
+      const t = (attrs.match(/t="([^"]+)"/) || [])[1] || '';
+      const vm = inner.match(/<v>([\s\S]*?)<\/v>/); let v = '';
+      if (t === 's' && vm) v = shared[Number(vm[1])] || '';
+      else if (t === 'inlineStr') { const im = inner.match(/<t[^>]*>([\s\S]*?)<\/t>/); v = im ? xmlUn(im[1]) : ''; }
+      else if (vm) v = xmlUn(vm[1]);
+      cells[ci] = v;
+    }
+    rows.push(Array.from(cells, (x) => (x == null ? '' : String(x).trim())));
+  }
+  return rows;
+}
 // the endpoints behind each section: a section a user does not have returns 403 for him
 const SECTION_ROUTES = [
   ['/api/legacy/dash', 'dash'], ['/api/legacy/modems', 'modems'], ['/api/legacy/meters', 'meters'],
@@ -3108,6 +3222,61 @@ async function handleCore(req, res) {
       if (p === '/api/proj-meters' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         return json(res, 200, { list: db.prepare('SELECT serial, reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? ORDER BY resolved, updated DESC LIMIT 500').all(pr) });
+      }
+      // ---- uploaded meter/problem lists (additive: nothing here reads or writes the ERP rows, proj_problems or the numbers) ----
+      if (p === '/api/proj-upload' && method === 'POST') {
+        const pr = String(url.searchParams.get('project') || '');
+        if (!UPLOAD_PROJECTS.includes(pr)) return json(res, 400, { error: 'مشروع غلط' });
+        let buf; try { buf = await readRawBody(req, 20_000_000); } catch { return json(res, 413, { error: 'الملف كبير قوي (الحد 20 ميجا)' }); }
+        if (!buf || !buf.length) return json(res, 400, { error: 'الملف فاضي' });
+        const name = String(url.searchParams.get('filename') || 'upload').slice(0, 120);
+        const isXlsx = /\.xlsx$/i.test(name) || (buf[0] === 0x50 && buf[1] === 0x4b);
+        let rows;
+        try { rows = isXlsx ? xlsxRows(buf) : parseCsv(buf.toString('utf8')); }
+        catch (e) { return json(res, 400, { error: 'مش قادر أقرا الملف: ' + e.message }); }
+        const parsed = uploadRecords(rows);
+        if (!parsed.records.length) return json(res, 400, { error: 'مفيش صفوف فيها بيانات في الملف' });
+        const problems = [...new Set(parsed.records.map((r) => r.problem).filter(Boolean))];
+        db.exec('BEGIN'); let id;
+        try {
+          id = Number(db.prepare('INSERT INTO proj_uploads(project,by_user,filename,fmt,headers,rows,problems) VALUES(?,?,?,?,?,?,?)')
+            .run(pr, (user && (user.email || user.name)) || '', name, isXlsx ? 'xlsx' : 'csv', JSON.stringify(parsed.used), parsed.records.length, problems.length).lastInsertRowid);
+          const ir = db.prepare('INSERT INTO proj_upload_rows(upload_id,project,serial,modem,problem,note,row_no) VALUES(?,?,?,?,?,?,?)');
+          for (const r of parsed.records) ir.run(id, pr, r.serial, r.modem, r.problem, r.note, r.row_no);
+          db.exec('COMMIT');
+        } catch (e) { try { db.exec('ROLLBACK'); } catch {} return json(res, 400, { error: e.message }); }
+        try { audit((user && user.email) || '', 'proj-upload', 'proj-upload', pr + ':' + id, null, { rows: parsed.records.length, problems: problems.length, file: name }); } catch {}
+        return json(res, 200, { ok: true, id, project: pr, rows: parsed.records.length, problems, headers: parsed.used, missing: parsed.missing, format: isXlsx ? 'xlsx' : 'csv' });
+      }
+      if (p === '/api/proj-uploads' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || '');
+        if (!UPLOAD_PROJECTS.includes(pr)) return json(res, 400, { error: 'مشروع غلط' });
+        const batches = db.prepare('SELECT id, at, by_user, filename, fmt, rows, problems FROM proj_uploads WHERE project=? ORDER BY id DESC LIMIT 200').all(pr);
+        const counts = db.prepare("SELECT COALESCE(NULLIF(TRIM(problem),''),'') AS problem, count(*) AS c FROM proj_upload_rows WHERE project=? GROUP BY 1 ORDER BY 2 DESC").all(pr);
+        const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE project=?').get(pr).c;
+        return json(res, 200, { project: pr, batches, counts, total, labels: { serial: PROJ_UPLOAD_COLS.serial.label, modem: PROJ_UPLOAD_COLS.modem.label, problem: PROJ_UPLOAD_COLS.problem.label, note: PROJ_UPLOAD_COLS.note.label } });
+      }
+      if (p === '/api/proj-upload-rows' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || '');
+        if (!UPLOAD_PROJECTS.includes(pr)) return json(res, 400, { error: 'مشروع غلط' });
+        const up = Number(url.searchParams.get('upload') || 0) || 0;
+        const pb = url.searchParams.get('problem'); const lim = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 300));
+        let where = 'project=?'; const args = [pr];
+        if (up) { where += ' AND upload_id=?'; args.push(up); }
+        if (pb !== null && pb !== '' && pb !== '*') { where += " AND COALESCE(NULLIF(TRIM(problem),''),'')=?"; args.push(pb); }
+        const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE ' + where).get(...args).c;
+        const rows = db.prepare('SELECT id, upload_id, serial, modem, problem, note, row_no FROM proj_upload_rows WHERE ' + where + ' ORDER BY upload_id DESC, row_no LIMIT ?').all(...args, lim);
+        return json(res, 200, { project: pr, total, shown: rows.length, rows });
+      }
+      if (p === '/api/proj-upload-batch' && method === 'DELETE') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const id = Number(url.searchParams.get('id') || 0);
+        const b = id ? db.prepare('SELECT id, project, filename, rows FROM proj_uploads WHERE id=?').get(id) : null;
+        if (!b) return json(res, 404, { error: 'الدفعة مش موجودة' });
+        db.prepare('DELETE FROM proj_upload_rows WHERE upload_id=?').run(id);
+        db.prepare('DELETE FROM proj_uploads WHERE id=?').run(id);
+        try { audit(user.email || '', 'proj-upload-delete', 'proj-upload', b.project + ':' + id, { rows: b.rows, file: b.filename }, null); } catch {}
+        return json(res, 200, { ok: true, id, deleted: b.rows });
       }
       if (p === '/api/proj-dashboard' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
