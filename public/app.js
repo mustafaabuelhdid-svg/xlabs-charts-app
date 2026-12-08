@@ -1296,7 +1296,7 @@ async function viewLegacySurvey() {
         return h('div', { style: 'margin:var(--s-1) 0 0' },
           h('p', { class: 'muted', style: 'margin:0;font-size:var(--fs-tiny)' },
             L('كل وركر عملية لوحده بحوالي 20 ميجا: ', 'each worker is its own process at about 20 MB: ')
-            + w + ' × 20 MB ≈ ' + fmt(w * 20) + L(' MB من 954 MB (حد الكونتينر) + 67 MB للسيرفر نفسه · ', ' MB of the 954 MB container ceiling, plus 67 MB for the server itself · ') + L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about ')
+            + w + ' × 20 MB ≈ ' + fmt(w * 20) + L(' MB من 954 MB (حد الكونتينر) + 67 MB للسيرفر نفسه · ', ' MB of the 954 MB container ceiling, plus 67 MB for the server itself · ') + (mainMin < 1 ? L('أسوأ حالة للمرور الأول ', 'worst case for the first pass ') : L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about '))
             + mins(mainMin)),
           h('p', { class: 'muted', style: 'margin:2px 0 0;font-size:var(--fs-tiny)' },
             L('وبعدها لوحده من غير أي ضغطة: الجزئي بيتعاد لحد 10 محاولات (+', 'then on its own, nobody presses anything: a partial is retried up to 10 tries (+')
