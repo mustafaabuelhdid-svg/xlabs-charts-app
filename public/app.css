@@ -435,6 +435,7 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .chip{flex:1 1 150px;display:flex;flex-direction:column;align-items:center;gap:2px;padding:var(--s-3) var(--s-4);border:1px solid var(--c-line);border-radius:var(--r-md,12px);background:var(--c-surface-alt)}
 .chip b{font-size:1.6rem;font-weight:800;color:var(--c-royal)}.chip span{font-size:var(--fs-small);color:var(--c-ink-soft)}
 /* project upload card: the problem chips are the filter (added 2026-12-08, used only by .chips.upchips) */
+.chips.upchips{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}
 .chips.upchips .chip{cursor:pointer;font:inherit;text-align:center}
 .chips.upchips .chip.on{border-color:var(--c-royal);box-shadow:inset 0 0 0 2px var(--c-royal);background:var(--c-surface)}
 .chips.upchips .chip:hover{border-color:var(--c-royal)}
