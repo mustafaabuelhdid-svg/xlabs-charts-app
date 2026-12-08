@@ -2175,6 +2175,19 @@ async function handleCore(req, res) {
         } catch (e) { return json(res, 404, { error: 'no fleet list yet', detail: e.message }); }
         return json(res, 200, { count: ids.length, mtime, ids });
       }
+      // read-only: the ids whose last scan answered the broker (the scan-derived fleet), for a build that holds the
+      // upload key. Same Bearer key as the upload routes, no session, no writes, nothing built.
+      if (p === '/api/legacy/scan-answered' && method === 'GET') {
+        const ip = clientIp(req); if (readRateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { noteFail(ip, true); return json(res, 401, { error: 'unauthorized' }); }
+        const fp = path.join(NIGHT_DIR, 'fleet-scanned.txt');
+        let ids = []; let mtime = null;
+        try {
+          ids = fs.readFileSync(fp, 'utf8').split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+          mtime = fs.statSync(fp).mtime.toISOString();
+        } catch (e) { return json(res, 404, { error: 'no scan result yet', detail: e.message }); }
+        return json(res, 200, { count: ids.length, mtime, ids });
+      }
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });

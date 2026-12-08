@@ -158,6 +158,18 @@ test('the fleet ids are readable with the upload key, in the shape the build ask
   assert.equal((await call('GET', '/api/legacy/fleet-ids', undefined, { Authorization: 'Bearer wrong-key', Cookie: '' })).status, 401);
 });
 
+test('the ids the last scan answered are readable with the upload key, in the same shape', async () => {
+  const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
+  fs.writeFileSync(path.join(nd, 'fleet-scanned.txt'), 'XL00001_4GR4\nXL00321_4GR4\nXL01800_4GR4\n');
+  const r = await call('GET', '/api/legacy/scan-answered', undefined, { Authorization: 'Bearer ' + key });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.ids, ['XL00001_4GR4', 'XL00321_4GR4', 'XL01800_4GR4']);
+  assert.equal(r.body.count, 3);
+  assert.ok(r.body.mtime, 'the list carries when the scan last wrote it');
+  assert.equal((await call('GET', '/api/legacy/scan-answered', undefined, { Cookie: '' })).status, 401, 'no key, no list');
+  assert.equal((await call('GET', '/api/legacy/scan-answered', undefined, { Authorization: 'Bearer wrong-key', Cookie: '' })).status, 401);
+});
+
 test('the day workbook has its own upload key and never lands on the fleet sheet', async () => {
   const day = '2026-12-08';
   const bytes = Buffer.from('day workbook bytes for the test, not a real xlsx');
