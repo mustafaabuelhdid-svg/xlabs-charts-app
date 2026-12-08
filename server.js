@@ -2702,6 +2702,81 @@ async function handleCore(req, res) {
           });
         }));
       }
+      // the whole pipeline in one run: wait for anything running, take the chat's modems, scan the range, read
+      // every modem, leave one state file. Read-only on the devices: info, read, and read/config with an empty
+      // meter list, nothing else. Admin only.
+      if (p === '/api/night/pipeline' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        let live = null;
+        try {
+          const jdb = new DatabaseSync(path.join(NIGHT_DIR, 'xlabs_night_job_state.db'), { readOnly: true });
+          live = jdb.prepare("SELECT id, mode FROM runs WHERE status='running' ORDER BY id DESC LIMIT 1").get();
+          jdb.close();
+        } catch {}
+        if (live) return json(res, 409, { error: 'a run is live: the pipeline waits for it to finish', run: live.id, mode: live.mode });
+        const b = await readBody(req, 5000);
+        const workers = Math.max(1, Math.min(500, Number(b.workers) || 40));
+        const from = Math.max(1, Math.min(20000, Number(b.scan_from) || 1));
+        const to = Math.max(from, Math.min(20000, Number(b.scan_to) || 2000));
+        const outDir = path.join(NIGHT_DIR, 'out');
+        const inbox = path.join(NIGHT_DIR, 'chat-inbox');
+        const jobArgs = ['pipeline.py', '--fleet', path.join(NIGHT_DIR, 'fleet-ids.txt'),
+          '--config', path.join(NIGHT_DIR, 'xlabs_night_job_config.json'), '--out-dir', outDir,
+          '--lock', path.join(outDir, 'pipeline.lock'), '--workers', String(workers),
+          '--scan-workers', String(workers), '--scan-from', String(from), '--scan-to', String(to)];
+        if (b.scan !== false) jobArgs.push('--scan');
+        if (fs.existsSync(inbox)) jobArgs.push('--inbox', inbox);
+        if (b.apply_fleet === true) jobArgs.push('--apply-fleet');
+        if (b.plan) jobArgs.push('--plan');
+        return json(res, 200, await new Promise((resolve) => {
+          const child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+          let out = '';
+          const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 3_600_000);
+          child.stdout.on('data', (x) => { out += x.toString(); });
+          child.stderr.on('data', (x) => { out += x.toString(); });
+          child.on('close', (code) => {
+            clearTimeout(t);
+            let state = null; let statePath = null;
+            try {
+              const files = fs.readdirSync(outDir).filter((f) => /^fleet-state-.*\.json$/.test(f)).sort();
+              if (files.length) { statePath = path.join(outDir, files[files.length - 1]); state = JSON.parse(fs.readFileSync(statePath, 'utf8')); }
+            } catch {}
+            try { audit(user.email || 'admin', 'pipeline', 'nightjob', 'fleet', null, { code: code, modems: state && state.modems_asked }); } catch {}
+            resolve({ ok: code === 0, code, out: out.split('\n').filter(Boolean).slice(-60), state: statePath,
+              counts: (state && state.counts) || null, scan: (state && state.scan) || null,
+              no_meters_export: (state && state.no_meters_export) || null });
+          });
+        }));
+      }
+      // the chat's modems, the moment they reach us: the text lands in the chat inbox and the fleet list takes
+      // the ids out of it at once. This adds a modem to our own list, never a write to a device. Admin only.
+      if (p === '/api/night/fleet-ingest' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 200000);
+        const text = String(b.text || (Array.isArray(b.ids) ? b.ids.join('\n') : '')).trim();
+        if (!text) return json(res, 400, { error: 'need text (the chat message) or ids[]' });
+        const inbox = path.join(NIGHT_DIR, 'chat-inbox'); fs.mkdirSync(inbox, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const fp = path.join(inbox, 'chat-' + stamp + '.txt');
+        fs.writeFileSync(fp + '.part', text + '\n'); fs.renameSync(fp + '.part', fp);
+        return json(res, 200, await new Promise((resolve) => {
+          const child = require('child_process').spawn('python3', ['fleet_sync.py', '--fleet',
+            path.join(NIGHT_DIR, 'fleet-ids.txt'), '--inbox', fp, '--apply', '--json'],
+            { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+          let out = '';
+          const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 60_000);
+          child.stdout.on('data', (x) => { out += x.toString(); });
+          child.stderr.on('data', (x) => { out += x.toString(); });
+          child.on('close', (code) => {
+            clearTimeout(t);
+            let r = null; try { r = JSON.parse(out.slice(out.indexOf('{'))); } catch {}
+            if (r) { try { audit(user.email || 'admin', 'fleet-ingest', 'nightjob', 'fleet-ids.txt', { count: r.before }, { count: r.after, added: r.added }); } catch {} }
+            resolve({ ok: code === 0, code, file: fp, before: (r && r.before) || null, after: (r && r.after) || null,
+              added: (r && r.added) || [], skipped: (r && r.skipped) || 0,
+              out: r ? null : out.split('\n').filter(Boolean).slice(-20) });
+          });
+        }));
+      }
       if (p === '/api/night/probe' && method === 'POST') {
         // one gateway, one meter-list read, with the device's own reply printed back
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
