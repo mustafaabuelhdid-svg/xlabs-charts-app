@@ -2413,7 +2413,7 @@ async function handleCore(req, res) {
         const b = await readBody(req, 20000);
         const numbers = String(b.numbers || '').replace(/[^0-9,\-\s]/g, '').slice(0, 2000);
         const suffix = String(b.suffix || '4GR4').replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || '4GR4';
-        const workers = Math.max(1, Math.min(50, Number(b.workers) || 5));
+        const workers = Math.max(1, Math.min(50, Number(b.workers) || 10));
         const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
         const timeout = num(b.timeout, 30, 1, 120), attempts = num(b.attempts, 1, 1, 5);
         const meterTimeout = num(b.meter_timeout, 30, 1, 120), meterAttempts = num(b.meter_attempts, 1, 1, 5);

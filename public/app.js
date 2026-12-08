@@ -1200,7 +1200,7 @@ async function viewLegacyMeters() {
 }
 /* dashboard under Legacy Modem: totals are real, the online/offline split waits for its source (clear placeholder, no made-up numbers) */
 const dashPh = (what) => h('span', { class: 'muted' }, '—');
-/* Gateway survey: his own tool, here. A list of gateways read by N separate workers, five by default, each its
+/* Gateway survey: his own tool, here. A list of gateways read by N separate workers, ten by default, each its
    own connection; read only. The list comes from what he types in the numbers box, split across the workers. */
 const svParse = (text) => {
   const out = []; const seen = new Set();
@@ -1233,7 +1233,7 @@ async function viewLegacySurvey() {
     h('div', { class: 'sub' }, L('يفحص قائمة موديمات واحد ورا التاني: الفيرموير، IMEI، ICCID، الإشارة، وقت التشغيل، وقراءة من كل عداد متسجل، ويتصدّر Excel بوقت القراءة. قراءة فقط، مفيش أي تغيير على الموديمات.',
       'Check a list of gateways one by one for firmware, IMEI, ICCID, signal, uptime, and a reading from every configured meter, exported to Excel with the time of the reading. Read only, nothing on the gateways is changed.')));
   if (!isAdmin) return [head, h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, L('الصفحة دي للأدمن بس.', 'this page is admin only.'))))];
-  const f = state.sv || (state.sv = { numbers: '1-5', suffix: '4GR4', workers: 5, timeout: 30, attempts: 1, meter_timeout: 30, meter_attempts: 1 });
+  const f = state.sv || (state.sv = { numbers: '1-5', suffix: '4GR4', workers: 10, timeout: 30, attempts: 1, meter_timeout: 30, meter_attempts: 1 });
   const d = await api('/api/survey/state').catch(() => ({}));
   const running = !!(d && d.running);
   const ids = svParse(f.numbers).map((n) => svId(n, f.suffix || '4GR4'));
@@ -1265,7 +1265,7 @@ async function viewLegacySurvey() {
         : L('اكتب أرقام أو مدى زي 1-500', 'type numbers or a range like 1-500')),
       h('p', { class: 'muted', style: 'margin:var(--s-1) 0 0;font-size:var(--fs-tiny)' },
         L('موديم ماردش على أي محاولة بيتسجل أوفلاين؛ أسوأ حالة لو كلهم أوفلاين حوالي ', 'a gateway that answers none of its attempts is recorded as offline; worst case if every gateway were offline about ')
-        + Math.round((ids.length / Math.max(1, Number(f.workers) || 5)) * ((Number(f.timeout) || 30) * (Number(f.attempts) || 1)) / 60) + ' ' + L('دقيقة', 'minutes')),
+        + Math.round((ids.length / Math.max(1, Number(f.workers) || 10)) * ((Number(f.timeout) || 30) * (Number(f.attempts) || 1)) / 60) + ' ' + L('دقيقة', 'minutes')),
       state.svMsg ? h('p', { class: 'notice' }, state.svMsg) : null,
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)' },
         h('button', { class: 'btn sm primary', type: 'button', disabled: running || !ids.length ? true : null,

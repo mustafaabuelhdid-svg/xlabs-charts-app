@@ -168,7 +168,7 @@ def main(argv=None):
     ap.add_argument('--attempts', type=int, default=1, help='attempts per gateway')
     ap.add_argument('--meter-timeout', type=int, default=30, help='meter reply timeout (s)')
     ap.add_argument('--meter-attempts', type=int, default=1, help='attempts per meter')
-    ap.add_argument('--workers', type=int, default=5, help='separate survey workers, each its own connection')
+    ap.add_argument('--workers', type=int, default=10, help='separate survey workers, each its own connection')
     ap.add_argument('--in-flight', type=int, default=1, help='gateways in flight inside one worker')
     ap.add_argument('--mode', default='supervisor', choices=('supervisor', 'worker'))
     ap.add_argument('--ids', default='', help='worker mode: the gateway ids this worker owns')
