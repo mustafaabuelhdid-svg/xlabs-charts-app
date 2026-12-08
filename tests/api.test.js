@@ -158,6 +158,25 @@ test('the fleet ids are readable with the upload key, in the shape the build ask
   assert.equal((await call('GET', '/api/legacy/fleet-ids', undefined, { Authorization: 'Bearer wrong-key', Cookie: '' })).status, 401);
 });
 
+test('the day workbook has its own upload key and never lands on the fleet sheet', async () => {
+  const day = '2026-12-08';
+  const bytes = Buffer.from('day workbook bytes for the test, not a real xlsx');
+  const r = await fetch(B + '/api/legacy-upload?file=day-workbook&date=' + day, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: B, Authorization: 'Bearer ' + key }, body: bytes });
+  const j = await r.json();
+  assert.equal(r.status, 200);
+  assert.equal(j.file, 'day-workbook');
+  assert.equal(j.date, day);
+  const stored = path.join(dir, 'legacy', day, 'legacy-day-workbook.xlsx');
+  assert.equal(fs.readFileSync(stored).toString(), bytes.toString(), 'the bytes land in their own file');
+  assert.equal(fs.existsSync(path.join(dir, 'legacy', day, 'legacy-modems.xlsx')), false, 'the fleet sheet is never written by this key');
+  const meta = await call('GET', '/api/legacy/meta?date=' + day);
+  assert.equal(meta.status, 200);
+  assert.ok(meta.body.files['day-workbook'] > 0, 'the day records the file');
+  const bare = await fetch(B + '/api/legacy-upload?file=day-workbook&date=' + day, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: B }, body: bytes });
+  assert.equal(bare.status, 401, 'no key, no upload');
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);

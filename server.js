@@ -13,7 +13,7 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 // Legacy modem workbook: built outside the app (daily pipeline), uploaded here and served as-is.
 // One folder per build day: <DATA_DIR>/legacy/<YYYY-MM-DD>/{five files, meta.json}. Every day is kept.
 const LEGACY_DIR = path.join(DATA_DIR, 'legacy'); fs.mkdirSync(LEGACY_DIR, { recursive: true });
-const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv', meter_all: 'meter-details-all.csv', customer_all: 'customer-publish-all.csv', workbook_all: 'legacy-modems-all.xlsx', api_pending: 'api-pending.csv' };
+const LEGACY_FILES = { workbook: 'legacy-modems.xlsx', 'day-workbook': 'legacy-day-workbook.xlsx', modified: 'modified-modems.csv', new: 'new-modems.csv', meter: 'meter-details.csv', customer: 'customer-publish.csv', meter_all: 'meter-details-all.csv', customer_all: 'customer-publish-all.csv', workbook_all: 'legacy-modems-all.xlsx', api_pending: 'api-pending.csv' };
 const LEGACY_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const legacyDay = (v) => { const s = String(v || '').trim().slice(0, 10); return LEGACY_DAY_RE.test(s) && !isNaN(new Date(s + 'T12:00:00Z').getTime()) ? s : ''; };
 const legacyDays = () => { try { return fs.readdirSync(LEGACY_DIR).filter((n) => {
