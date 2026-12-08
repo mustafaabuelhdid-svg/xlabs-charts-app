@@ -271,32 +271,35 @@ def classify_meter(raw):
     """Online or offline for one meter, from the device's own reply to that meter read, and nothing else.
 
     online   a reply came back, the device said st=ok, and the reply carries numbers that can be read
-    fault    what is wrong with this meter, or None: no reply, an error status from the device, a reply whose
-             numbers cannot be read, or a meter reporting its own error status word (MTR_ST other than 00).
-             A meter that answers with a fault is still online: it is reporting a problem, not silence.
+    fault    why this meter failed, in the words that came back, or None when it is fine. Never a category of
+             ours: 'timeout' when nothing arrived, otherwise the device's own err text or status word, or the
+             reading it sent when that reading carries no number at all.
     mtr_st   the device's own status word for the meter (MTR_ST), recorded exactly as it came.
 
-    There is no local meter registry in this decision: nothing but this reply is consulted."""
+    Nothing here is attributed to the modem: a meter's state is only ever this meter's own reply. A modem that
+    does not answer is a modem fault, and its meters are never asked, so they never appear here at all.
+    There is no local meter registry in this decision either."""
     if not raw:
-        return {'online': False, 'fault': 'no reply', 'st': None, 'mtr_st': None, 'status_ok': None,
-                'why': 'no reply'}
+        return {'online': False, 'fault': 'timeout', 'st': None, 'mtr_st': None, 'status_ok': None,
+                'why': 'nothing came back before the wait ran out'}
     try:
         reply = json.loads(raw)
     except ValueError:
-        return {'online': False, 'fault': 'reply was not json', 'st': None, 'mtr_st': None,
-                'status_ok': None, 'why': 'reply was not json'}
+        return {'online': False, 'fault': 'reply was not json: %s' % str(raw)[:120], 'st': None, 'mtr_st': None,
+                'status_ok': None, 'why': 'the reply could not be parsed'}
     md = reply.get('md') or {}
     st = reply.get('st')
     mtr_st = md.get('MTR_ST')
     if st != 'ok':
-        return {'online': False, 'fault': 'error status: %s' % (reply.get('err') or st or 'no st'),
-                'st': st, 'mtr_st': mtr_st, 'status_ok': None, 'why': 'st=%s' % st}
+        return {'online': False, 'fault': str(reply.get('err') or ('st=%s' % st)), 'st': st, 'mtr_st': mtr_st,
+                'status_ok': None, 'why': 'the device marked the read as %s' % st}
     if not readable_numbers(md):
-        return {'online': False, 'fault': 'reply carries no readable numbers', 'st': st, 'mtr_st': mtr_st,
-                'status_ok': None, 'why': 'st=ok but nothing in md can be read as a number'}
+        return {'online': False, 'fault': 'md carries no number: %s' % json.dumps(md, ensure_ascii=False)[:160],
+                'st': st, 'mtr_st': mtr_st, 'status_ok': None,
+                'why': 'the reply came back with nothing that can be read as a number'}
     fault = None
     if mtr_st is not None and str(mtr_st) != '00':
-        fault = 'meter reports status MTR_ST=%s' % mtr_st
+        fault = 'MTR_ST=%s' % mtr_st
     return {'online': True, 'fault': fault, 'st': st, 'mtr_st': mtr_st,
             'status_ok': (str(mtr_st) == '00') if mtr_st is not None else None,
             'why': 'st=ok with the meter\'s own reading'}

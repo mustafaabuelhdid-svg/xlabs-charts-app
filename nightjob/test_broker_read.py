@@ -197,7 +197,7 @@ class MeterStateTest(unittest.TestCase):
         cls = B.classify_meter(None)
         self.assertFalse(cls['online'])
         self.assertIsNone(cls['mtr_st'])
-        self.assertEqual(cls['why'], 'no reply')
+        self.assertEqual(cls['why'], 'nothing came back before the wait ran out')
 
     def test_an_error_reply_is_offline(self):
         self.assertFalse(B.classify_meter('{"st":"error","err":"missing meter type"}')['online'])
@@ -245,17 +245,17 @@ class FaultTest(unittest.TestCase):
 
     def test_no_reply_from_the_meter_is_a_fault(self):
         cls = B.classify_meter(None)
-        self.assertEqual(cls['fault'], 'no reply')
+        self.assertEqual(cls['fault'], 'timeout')
         self.assertFalse(cls['online'])
 
     def test_an_error_status_from_the_device_is_a_fault(self):
         cls = B.classify_meter('{"st":"error","err":"missing meter type"}')
-        self.assertEqual(cls['fault'], 'error status: missing meter type')
+        self.assertEqual(cls['fault'], 'missing meter type')
         self.assertFalse(cls['online'])
 
     def test_a_reply_with_numbers_that_cannot_be_read_is_a_fault(self):
         cls = B.classify_meter('{"st":"ok","md":{"IKW_MX_TL":"001.968,26-12-08,02:30"}}')
-        self.assertEqual(cls['fault'], 'reply carries no readable numbers')
+        self.assertTrue(cls['fault'].startswith('md carries no number:'))
         self.assertFalse(cls['online'])
         self.assertFalse(B.readable_numbers({'IKW_MX_TL': '001.968,26-12-08,02:30'}))
         self.assertTrue(B.readable_numbers({'IKWH_TL': '11869.799'}))
@@ -263,7 +263,7 @@ class FaultTest(unittest.TestCase):
     def test_a_meter_reporting_its_own_error_status_is_online_and_a_fault(self):
         cls = B.classify_meter(METER_FAULT_ST)
         self.assertTrue(cls['online'])
-        self.assertEqual(cls['fault'], 'meter reports status MTR_ST=05')
+        self.assertEqual(cls['fault'], 'MTR_ST=05')
 
     def test_a_good_reading_is_no_fault(self):
         self.assertIsNone(B.classify_meter(METER_OK_ST)['fault'])
@@ -271,14 +271,14 @@ class FaultTest(unittest.TestCase):
     def test_the_fault_row_names_the_modem_the_meter_and_the_attempts(self):
         modems = {'XL00002_4GR4': {'group': 'with_meters', 'meter_reads': [
             {'serial': '10386202', 'model': 'LUN-LSM10', 'online': True, 'fault': None, 'attempts': 1},
-            {'serial': '10387333', 'model': 'LUN-LSM10', 'online': False, 'fault': 'no reply', 'attempts': 3},
+            {'serial': '10387333', 'model': 'LUN-LSM10', 'online': False, 'fault': 'timeout', 'attempts': 3},
             {'serial': '40104474', 'model': 'LUN-LSM40', 'online': True,
-             'fault': 'meter reports status MTR_ST=05', 'attempts': 1}]}}
+             'fault': 'MTR_ST=05', 'attempts': 1}]}}
         rows = B.fault_rows(modems)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0], {'gateway': 'XL00002_4GR4', 'meter': '10387333', 'model': 'LUN-LSM10',
-                                   'what': 'no reply', 'attempts': 3})
-        self.assertEqual(rows[1]['what'], 'meter reports status MTR_ST=05')
+                                   'what': 'timeout', 'attempts': 3})
+        self.assertEqual(rows[1]['what'], 'MTR_ST=05')
 
     def test_a_silent_modem_and_an_empty_list_produce_no_fault_rows(self):
         modems = {'XL00265_4GR4': {'group': 'no_reply', 'meter_reads': []},
@@ -287,7 +287,7 @@ class FaultTest(unittest.TestCase):
 
     def test_the_four_counts(self):
         modems = {'XL00002_4GR4': {'group': 'with_meters', 'meter_reads': [
-                      {'online': True, 'fault': None}, {'online': False, 'fault': 'no reply'}]},
+                      {'online': True, 'fault': None}, {'online': False, 'fault': 'timeout'}]},
                   'XL00003_4GR4': {'group': 'no_meters', 'meter_reads': []},
                   'XL00265_4GR4': {'group': 'no_reply', 'meter_reads': []}}
         tally = B.meter_tally(modems)
@@ -298,14 +298,14 @@ class FaultTest(unittest.TestCase):
 
     def test_the_faults_csv_is_one_row_per_failed_meter(self):
         rows = [{'gateway': 'XL00002_4GR4', 'meter': '10387333', 'model': 'LUN-LSM10',
-                 'what': 'no reply', 'attempts': 3}]
+                 'what': 'timeout', 'attempts': 3}]
         with tempfile.TemporaryDirectory() as d:
             stamped, latest = B.write_faults_export(d, rows, stamp='20261208T074000Z')
             self.assertEqual(os.path.basename(stamped), 'faults-20261208T074000Z.csv')
             with open(latest, encoding='utf-8') as f:
                 self.assertEqual(f.read(),
                                  'gateway,meter,model,what,attempts\n'
-                                 'XL00002_4GR4,10387333,LUN-LSM10,no reply,3\n')
+                                 'XL00002_4GR4,10387333,LUN-LSM10,timeout,3\n')
 
     def test_a_meter_read_counts_its_attempts(self):
         broker = FakeBroker({('XL00002_4GR4', 'cmd'): [INFO_OK, None, None, METER_OK_ST],
