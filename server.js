@@ -2148,6 +2148,19 @@ async function handleCore(req, res) {
         const token = crypto.randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, u.id, Date.now() + 14 * 86400_000);
         return json(res, 200, { ok: true }, { 'Set-Cookie': `sid=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${14 * 86400}${isHttps(req) ? '; Secure' : ''}` });
       }
+      // read-only: the fleet ids the night job polls, for a build that holds the upload key.
+      // Same Bearer key as the upload routes, no session, no writes, nothing built.
+      if (p === '/api/legacy/fleet-ids' && method === 'GET') {
+        const ip = clientIp(req); if (rateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
+        if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
+        const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        let ids = []; let mtime = null;
+        try {
+          ids = fs.readFileSync(fp, 'utf8').split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+          mtime = fs.statSync(fp).mtime.toISOString();
+        } catch (e) { return json(res, 404, { error: 'no fleet list yet', detail: e.message }); }
+        return json(res, 200, { count: ids.length, mtime, ids });
+      }
       const user = currentUser(req);
       if (p === '/api/logout' && method === 'POST') { const t = parseCookies(req).sid; if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'sid=; HttpOnly; Path=/; Max-Age=0' }); }
       if (!user) return json(res, 401, { error: 'login required' });

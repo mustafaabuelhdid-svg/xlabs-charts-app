@@ -146,6 +146,18 @@ test('gateway history returns every attempt the job recorded for one device, new
   assert.equal(unknown.body.attempts, 0);
 });
 
+test('the fleet ids are readable with the upload key, in the shape the build asks for', async () => {
+  const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
+  fs.writeFileSync(path.join(nd, 'fleet-ids.txt'), '# xLabs fleet ids: a comment line, not an id.\nXL00001_4GR4\nXL01402_4GR4\nXL01800_4GR4\n');
+  const r = await call('GET', '/api/legacy/fleet-ids', undefined, { Authorization: 'Bearer ' + key });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.ids, ['XL00001_4GR4', 'XL01402_4GR4', 'XL01800_4GR4'], 'the comment line is not an id');
+  assert.equal(r.body.count, 3);
+  assert.ok(r.body.mtime, 'the list carries when it was last written');
+  assert.equal((await call('GET', '/api/legacy/fleet-ids', undefined, { Cookie: '' })).status, 401, 'no key, no list');
+  assert.equal((await call('GET', '/api/legacy/fleet-ids', undefined, { Authorization: 'Bearer wrong-key', Cookie: '' })).status, 401);
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);
