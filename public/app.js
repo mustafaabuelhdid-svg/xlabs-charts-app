@@ -1273,11 +1273,11 @@ async function viewLegacySurvey() {
           h('input', { class: 'inp', type: 'number', value: f.workers, disabled: running ? true : null,
             oninput: (e) => {
               const raw = Number(e.currentTarget.value) || 0;
-              if (raw > 50) { f.workers = 50; state.svMsg = L('الحد الأقصى 50 وركر على السيرفر ده، والرقم اتحط 50. فوق كده الذاكرة مش هتساع.', '50 workers is the most this server carries; the number was set to 50. Above that the memory does not fit.'); }
+              if (raw > 25) { f.workers = 25; state.svMsg = L('السيرفر ده بيشيل حوالي 25 وركر: حد الكونتينر 954 ميجا، والوركر حوالي 20 ميجا، وعملية السيرفر نفسها 67 ميجا. الرقم اتحط 25 — الـ50 محتاجة سيرفر أكبر.', 'this box holds about 25 workers: the container ceiling is 954 MB, a worker is about 20 MB, and the server process itself is 67 MB. The number was set to 25 — 50 needs a bigger box.'); }
               else { f.workers = Math.max(1, raw); state.svMsg = ''; }
               render();
             } }),
-          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('كل وركر اتصاله لوحده — من 1 لـ 50', 'each worker its own connection — 1 to 50'))),
+          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('كل وركر اتصاله لوحده — من 1 لـ 25 (حد السيرفر)', 'each worker its own connection — 1 to 25 (this box)'))),
         field(L('مهلة رد المودم (ث)', 'Gateway reply timeout (s)'), 'timeout', null, 'number'),
         field(L('محاولات لكل مودم', 'Attempts per gateway'), 'attempts', null, 'number'),
         field(L('مهلة رد العداد (ث)', 'Meter reply timeout (s)'), 'meter_timeout', null, 'number'),
@@ -1286,7 +1286,7 @@ async function viewLegacySurvey() {
         ? L('المعاينة: ', 'preview: ') + fmt(ids.length) + ' ' + L('موديم', 'gateways') + ' · ' + ids[0] + ' ... ' + ids[ids.length - 1]
         : L('اكتب أرقام أو مدى زي 1-500', 'type numbers or a range like 1-500')),
       (() => {
-        const w = Math.max(1, Math.min(50, Number(f.workers) || 10));
+        const w = Math.max(1, Math.min(25, Number(f.workers) || 10));
         const perGw = (Number(f.timeout) || 30) * (Number(f.attempts) || 1);
         const mainMin = Math.round((ids.length / w) * perGw / 60);
         const partialMin = Math.round(PARTIAL_MAX_TRIES * perGw / 60);
@@ -1294,7 +1294,7 @@ async function viewLegacySurvey() {
         return h('div', { style: 'margin:var(--s-1) 0 0' },
           h('p', { class: 'muted', style: 'margin:0;font-size:var(--fs-tiny)' },
             L('كل وركر عملية لوحده بحوالي 20 ميجا: ', 'each worker is its own process at about 20 MB: ')
-            + w + ' × 20 MB ≈ ' + fmt(w * 20) + ' MB · ' + L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about ')
+            + w + ' × 20 MB ≈ ' + fmt(w * 20) + L(' MB من 954 MB (حد الكونتينر) + 67 MB للسيرفر نفسه · ', ' MB of the 954 MB container ceiling, plus 67 MB for the server itself · ') + L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about ')
             + fmt(mainMin) + ' ' + L('دقيقة', 'minutes')),
           h('p', { class: 'muted', style: 'margin:2px 0 0;font-size:var(--fs-tiny)' },
             L('وبعدها لوحده من غير أي ضغطة: الجزئي بيتعاد لحد 10 محاولات (+', 'then on its own, nobody presses anything: a partial is retried up to 10 tries (+')
