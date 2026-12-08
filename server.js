@@ -2408,7 +2408,7 @@ async function handleCore(req, res) {
       // Same Bearer key as the upload routes, no session, no writes, nothing built.
       // ---- Gateway survey: his own tool, run here. A list of gateways, split across N workers, read only. ----
       if (p === '/api/survey/start' && method === 'POST') {
-        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         if (surveyState.child) return json(res, 409, { error: 'busy', message: 'في سيرفي شغال دلوقتي، استنى يخلص أو أوقفه' });
         const b = await readBody(req, 20000);
         const numbers = String(b.numbers || '').replace(/[^0-9,\-\s]/g, '').slice(0, 2000);
@@ -2433,7 +2433,7 @@ async function handleCore(req, res) {
         child.stderr.on('data', (x) => { try { fs.writeSync(out, x); } catch {} });
         surveyState.child = child; surveyState.log = logPath; surveyState.startedAt = new Date().toISOString();
         child.on('close', (code) => { try { fs.closeSync(out); } catch {} surveyState.child = null; surveyState.exit = code; });
-        try { audit(user.email || 'admin', 'survey-start', 'survey', numbers, null, { suffix, workers }); } catch {}
+        try { audit((currentUser(req)||{}).email || 'admin', 'survey-start', 'survey', numbers, null, { suffix, workers }); } catch {}
         return json(res, 200, { ok: true, numbers, suffix, workers, timeout, attempts, meter_timeout: meterTimeout, meter_attempts: meterAttempts });
       }
       if (p === '/api/survey/state' && method === 'GET') {
@@ -2448,7 +2448,7 @@ async function handleCore(req, res) {
         return json(res, 200, Object.assign({ available: true }, st));
       }
       if (p === '/api/survey/control' && method === 'POST') {
-        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 2000);
         const dir = path.join(DATA_DIR, 'survey'); fs.mkdirSync(dir, { recursive: true });
         const ctl = { paused: !!b.paused, stop: !!b.stop };
@@ -2457,7 +2457,7 @@ async function handleCore(req, res) {
         return json(res, 200, Object.assign({ ok: true }, ctl));
       }
       if (p === '/api/survey/clear' && method === 'POST') {
-        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         if (surveyState.child) return json(res, 409, { error: 'busy' });
         const dir = path.join(DATA_DIR, 'survey');
         for (const f of ['state.json', 'export.csv', 'control.json']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
