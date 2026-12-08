@@ -1878,7 +1878,8 @@ async function handle(req, res) {
 }
 async function handleCore(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
-  if (p === '/healthz') return json(res, 200, { ok: true });
+  if (p === '/healthz') return json(res, 200, { ok: true, commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
+    deployed_at: process.env.RAILWAY_DEPLOYMENT_ID || null });
   if (p.startsWith('/api/')) {
     if (method !== 'GET' && !sameOrigin(req) && !req.headers.authorization) return json(res, 403, { error: 'bad origin' });
     try {
