@@ -2518,6 +2518,35 @@ async function handleCore(req, res) {
         } catch (e) { return json(res, 500, { error: e.message }); }
         finally { try { if (jdb) jdb.close(); } catch {} }
       }
+      if (p === '/api/night/gateway-history' && method === 'GET') {
+        // read-only: every attempt the job ever recorded for one device, newest run first, next to the state
+        // the job holds for it. Nothing is written and no table is created: a missing table is reported, not made.
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const qs = new URL(req.url, 'http://x').searchParams;
+        const gw = String(qs.get('gw') || '').replace(/[^A-Za-z0-9_\-]/g, '').slice(0, 40).toUpperCase();
+        if (!gw) return json(res, 400, { error: 'gw required', note: 'one gateway id, for example XL00002_4GR4' });
+        const lim = Math.min(200, Math.max(1, Number(qs.get('limit')) || 60));
+        const fp = path.join(NIGHT_DIR, 'xlabs_night_job_state.db');
+        if (!fs.existsSync(fp)) return json(res, 200, { gateway: gw, known: false, attempts: 0, note: 'no job state database yet', runs: [] });
+        let jdb = null;
+        try {
+          try { jdb = new DatabaseSync(fp, { readOnly: true }); } catch { jdb = new DatabaseSync(fp); }
+          const has = (t) => !!jdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t);
+          if (!has('gateway_checks')) return json(res, 200, { gateway: gw, known: false, attempts: 0, note: 'no gateway_checks table yet: no run has written one', runs: [] });
+          const rows = has('runs')
+            ? jdb.prepare('SELECT gc.*, r.mode AS run_mode, r.status AS run_status, r.started_ms AS run_started_ms, r.ended_ms AS run_ended_ms FROM gateway_checks gc LEFT JOIN runs r ON r.id = gc.run_id WHERE gc.gwid=? ORDER BY gc.run_id DESC LIMIT ?').all(gw, lim)
+            : jdb.prepare('SELECT gc.* FROM gateway_checks gc WHERE gc.gwid=? ORDER BY gc.run_id DESC LIMIT ?').all(gw, lim);
+          const state = has('gateways') ? (jdb.prepare('SELECT * FROM gateways WHERE gwid=?').get(gw) || null) : null;
+          const meters = has('meter_checks') ? jdb.prepare('SELECT * FROM meter_checks WHERE gwid=? ORDER BY run_id DESC, serial LIMIT ?').all(gw, lim) : [];
+          const deviceMeters = has('device_meters') ? jdb.prepare('SELECT * FROM device_meters WHERE gwid=? ORDER BY serial').all(gw) : [];
+          const byResult = {};
+          for (const r of rows) { const k = String(r.result || 'unknown'); byResult[k] = (byResult[k] || 0) + 1; }
+          return json(res, 200, { gateway: gw, known: rows.length > 0 || !!state, attempts: rows.length,
+            first_run: rows.length ? rows[rows.length - 1].run_id : null, last_run: rows.length ? rows[0].run_id : null,
+            by_result: byResult, state, runs: rows, meters, device_meters: deviceMeters });
+        } catch (e) { return json(res, 500, { error: e.message }); }
+        finally { try { if (jdb) jdb.close(); } catch {} }
+      }
       if (p === '/api/night/new-modems' && method === 'GET') {
         // a report for the modems added today only: who answered, what was read, and what is still a problem
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });

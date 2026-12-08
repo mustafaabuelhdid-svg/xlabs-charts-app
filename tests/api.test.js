@@ -115,6 +115,37 @@ test('the new-modems report picks the field run that actually covered those mode
   assert.equal(r.body.problems[0].reason, 'missing meter type');
 });
 
+test('gateway history returns every attempt the job recorded for one device, newest run first', async () => {
+  const nd = path.join(dir, 'nightjob'); fs.mkdirSync(nd, { recursive: true });
+  const { DatabaseSync } = require('node:sqlite');
+  const jdb = new DatabaseSync(path.join(nd, 'xlabs_night_job_state.db'));
+  jdb.exec('CREATE TABLE IF NOT EXISTS gateways (gwid TEXT PRIMARY KEY, status TEXT, attempts INTEGER, note TEXT)');
+  jdb.exec('CREATE TABLE IF NOT EXISTS device_meters (gwid TEXT, serial TEXT, model TEXT, read_ms INTEGER, run_id INTEGER)');
+  jdb.exec("INSERT OR REPLACE INTO gateways VALUES ('XL00002_4GR4','online',3,'info reply on attempt 1')");
+  jdb.exec("INSERT OR REPLACE INTO device_meters VALUES ('XL00002_4GR4','10386202','LUN-LSM10',1,9)");
+  jdb.exec("INSERT OR REPLACE INTO runs VALUES (6,'field',1,2,'done'), (9,'survey',3,4,'done')");
+  jdb.exec("INSERT OR REPLACE INTO gateway_checks VALUES (6,'XL00002_4GR4','offline','no reply to attempt 3 of 3'), (9,'XL00002_4GR4','online','info reply on attempt 1')");
+  jdb.close();
+  const r = await call('GET', '/api/night/gateway-history?gw=XL00002_4GR4');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.gateway, 'XL00002_4GR4');
+  assert.equal(r.body.known, true);
+  assert.equal(r.body.attempts, 2);
+  assert.equal(r.body.runs[0].run_id, 9, 'newest run first');
+  assert.equal(r.body.runs[0].run_mode, 'survey');
+  assert.equal(r.body.runs[1].result, 'offline');
+  assert.equal(r.body.by_result.offline, 1);
+  assert.equal(r.body.by_result.online, 1);
+  assert.equal(r.body.state.status, 'online');
+  assert.equal(r.body.device_meters.length, 1);
+  const bare = await call('GET', '/api/night/gateway-history');
+  assert.equal(bare.status, 400);
+  const unknown = await call('GET', '/api/night/gateway-history?gw=XL99999_4GR4');
+  assert.equal(unknown.status, 200);
+  assert.equal(unknown.body.known, false);
+  assert.equal(unknown.body.attempts, 0);
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);

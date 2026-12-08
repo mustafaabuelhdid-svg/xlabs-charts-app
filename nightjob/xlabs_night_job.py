@@ -1435,6 +1435,21 @@ def run_summary(cfg, store, args):
     return 0
 
 
+def probe_reply_line(gwid, body, rtt):
+    """One line for a probe's meter-list read: the round trip when the device answered, NO REPLY when it did not.
+    A silent device has no round-trip time at all, so a missing reply is never formatted as a number."""
+    if not body:
+        return 'probe %s: NO REPLY' % gwid
+    return 'probe %s: reply after %.2fs' % (gwid, rtt or 0.0)
+
+
+def probe_meter_line(gwid, serial, mt, body, rtt):
+    """The same line for the single meter read a probe can do, so a dead meter reads as NO REPLY too."""
+    if not body:
+        return 'meter read %s/%s mt=%r: NO REPLY' % (gwid, serial, mt)
+    return 'meter read %s/%s mt=%r: reply after %.2fs' % (gwid, serial, mt, rtt or 0.0)
+
+
 def run_probe(cfg, store, args):
     """One gateway, one meter-list read: print exactly what the device replies, so a missing meter list can be
     seen instead of guessed. Read-only: a read/config carrying an empty meter list, nothing written."""
@@ -1451,14 +1466,14 @@ def run_probe(cfg, store, args):
         return 2
     try:
         body, rtt = job.request(gwid, 'config', build_meter_list_read(gwid), 15)
-        print('probe %s: reply after %.2fs' % (gwid, rtt), flush=True)
+        print(probe_reply_line(gwid, body, rtt), flush=True)
         print('raw: %s' % (json.dumps(body, ensure_ascii=False)[:1500] if body else 'NO REPLY'), flush=True)
         n = job.read_meter_list(gwid, 1, force=True)
         serial = (os.environ.get('PROBE_SERIAL') or '').strip()
         if serial:
             mt = (os.environ.get('PROBE_MT') or '').strip()
             body2, rtt2 = job.request(gwid, 'cmd', build_meter_read(gwid, serial, mt), 15)
-            print('meter read %s/%s mt=%r: reply after %.2fs' % (gwid, serial, mt, rtt2), flush=True)
+            print(probe_meter_line(gwid, serial, mt, body2, rtt2), flush=True)
             print('raw meter: %s' % (json.dumps(body2, ensure_ascii=False)[:1200] if body2 else 'NO REPLY'), flush=True)
         print('meter list rows stored: %s' % n, flush=True)
         rows = store.all('SELECT serial, model FROM device_meters WHERE gwid=? ORDER BY serial LIMIT 10', (gwid,))
