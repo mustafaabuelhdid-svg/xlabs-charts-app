@@ -2456,6 +2456,14 @@ async function handleCore(req, res) {
         try { audit((currentUser(req)||{}).email || 'admin', 'survey-start', 'survey', numbers, null, { suffix, workers }); } catch {}
         return json(res, 200, { ok: true, numbers, suffix, workers, timeout, attempts, meter_timeout: meterTimeout, meter_attempts: meterAttempts });
       }
+      if (p === '/api/survey/log' && method === 'GET') {
+        // what the supervisor printed, so a run that stops early says why instead of freezing the page
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        let txt = '';
+        try { txt = fs.readFileSync(surveyState.log || '', 'utf8'); } catch {}
+        const lines = txt.split('\n').filter((x) => x.trim());
+        return json(res, 200, { log: String(surveyState.log || '').split('/').pop(), lines: lines.slice(-120), exit: surveyState.exit, started: surveyState.startedAt });
+      }
       if (p === '/api/survey/state' && method === 'GET') {
         const dir = path.join(DATA_DIR, 'survey');
         const statePath = path.join(dir, 'state.json'), excelPath = path.join(dir, 'export.csv');
