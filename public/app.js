@@ -1291,15 +1291,17 @@ async function viewLegacySurvey() {
         const mainMin = Math.round((ids.length / w) * perGw / 60);
         const partialMin = Math.round(PARTIAL_MAX_TRIES * perGw / 60);
         const offlineMin = Math.round(RETRY_OFFLINE_TRIES * perGw / 60);
+        // a small run is under a minute, not zero minutes: say that rather than round it away
+        const mins = (m) => (m < 1 ? L('أقل من دقيقة', 'less than a minute') : fmt(m) + ' ' + L('دقيقة', 'minutes'));
         return h('div', { style: 'margin:var(--s-1) 0 0' },
           h('p', { class: 'muted', style: 'margin:0;font-size:var(--fs-tiny)' },
             L('كل وركر عملية لوحده بحوالي 20 ميجا: ', 'each worker is its own process at about 20 MB: ')
             + w + ' × 20 MB ≈ ' + fmt(w * 20) + L(' MB من 954 MB (حد الكونتينر) + 67 MB للسيرفر نفسه · ', ' MB of the 954 MB container ceiling, plus 67 MB for the server itself · ') + L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about ')
-            + fmt(mainMin) + ' ' + L('دقيقة', 'minutes')),
+            + mins(mainMin)),
           h('p', { class: 'muted', style: 'margin:2px 0 0;font-size:var(--fs-tiny)' },
             L('وبعدها لوحده من غير أي ضغطة: الجزئي بيتعاد لحد 10 محاولات (+', 'then on its own, nobody presses anything: a partial is retried up to 10 tries (+')
-            + fmt(partialMin) + L(' دقيقة لكل موديم جزئي) والأوفلاين 3 محاولات زيادة (+', ' minutes per partial gateway) and an offline gets 3 more tries (+')
-            + fmt(offlineMin) + L(' دقيقة لكل أوفلاين)', ' minutes per offline gateway)')));
+            + mins(partialMin) + L(' لكل موديم جزئي) والأوفلاين 3 محاولات زيادة (+', ' per partial gateway) and an offline gets 3 more tries (+')
+            + mins(offlineMin) + L(' لكل أوفلاين)', ' per offline gateway)')));
       })(),
       state.svMsg ? h('p', { class: 'notice' }, state.svMsg) : null,
       h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)' },
