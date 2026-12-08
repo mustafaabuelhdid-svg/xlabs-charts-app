@@ -1,0 +1,7 @@
+# The WhatsApp cycle, twice a day, Cairo time. The jobs run on a machine that has the logged-in browser profile.
+CRON_TZ=Africa/Cairo
+EXPORT_FILE=/downloads/legacy-modem-whatsapp-export.txt
+LAST_IDS=/downloads/legacy-modem-last-ids.json
+LEGACY_KEY_FILE=/secure/path/legacy-key.txt
+30 17 * * * cd /path/to/legacy-pipeline && /usr/bin/python3 run_wa_cycle.py >> /var/log/wa-cycle.log 2>&1
+30 20 * * * cd /path/to/legacy-pipeline && /usr/bin/python3 run_wa_cycle.py >> /var/log/wa-cycle.log 2>&1

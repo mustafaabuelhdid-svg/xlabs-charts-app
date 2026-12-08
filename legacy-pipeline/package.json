@@ -1,0 +1,1 @@
+{ "name": "legacy-pipeline", "private": true, "type": "commonjs", "scripts": { "test": "node --test test_wa_normalize.js" } }

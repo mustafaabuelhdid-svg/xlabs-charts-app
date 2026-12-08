@@ -1,0 +1,6 @@
+xlabs-platform package (Mustafa's copy + the two fixes of 2026-12-08)
+base: xlabs-platform-full-8207173a.zip (survey, nightly, fleet-state, legacy-pipeline)
+fixes: read_meter_list never deletes device_meters on an explicit empty list; schedule priorities and per-run caps
+new: nightjob/test_meter_list.py, GET /api/night/schedule-plan, schedule test in tests/api.test.js
+prepared: 2026-12-08 (Africa/Cairo)
+secrets: none. connection values are environment variables, see env.example.bat

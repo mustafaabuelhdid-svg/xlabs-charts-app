@@ -34,6 +34,42 @@ after(() => { proc && proc.kill(); fs.rmSync(dir, { recursive: true, force: true
 
 test('healthz is ok', async () => { const r = await call('GET', '/healthz'); assert.equal(r.status, 200); });
 
+test('the night schedule ranks the daily readout first and caps every run before the next slot', async () => {
+  const r = await call('GET', '/api/night/schedule-plan?at=21:00');
+  assert.equal(r.status, 200);
+  const p = r.body;
+  // priority: daily readout, then the full survey, then the retry, then a field sweep
+  assert.deepEqual(p.priority, { daily: 1, survey: 2, nightly: 3, field: 4 });
+  assert.equal(p.margin_minutes, 2);
+  const cap = (body, m) => body.caps.find((x) => x.mode === m);
+  // at 21:00 the retry and the sweep both stop at 21:58, two minutes before the 22:00 sweep slot
+  assert.equal(cap(p, 'nightly').cap_at, '21:58');
+  assert.equal(cap(p, 'nightly').margin_minutes, 2);
+  assert.equal(cap(p, 'field').cap_at, '21:58');
+  assert.equal(cap(p, 'field').cap_minutes, 58);
+  // the daily readout is capped by the next daily, and a survey stops before the next survey slot
+  assert.equal(cap(p, 'daily').cap_at, '17:43');
+  assert.equal(cap(p, 'survey').cap_at, '22:58');
+  assert.equal(cap(p, 'survey').cap_minutes, 118);
+  // every cap sits at least the margin before the slot it must not delay
+  for (const m of ['daily', 'survey', 'nightly', 'field']) assert.ok(cap(p, m).margin_minutes >= p.margin_minutes, m);
+  // at 23:00 on a survey night the survey owns the night: no sweep slot caps it, only its runaway stop does
+  const r2 = await call('GET', '/api/night/schedule-plan?at=23:00');
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.survey_due_tonight, true);
+  assert.equal(cap(r2.body, 'survey').cap_minutes, 720);
+  assert.equal(cap(r2.body, 'field').cap_at, '00:58');
+  assert.ok(cap(r2.body, 'survey').cap_minutes > cap(r2.body, 'field').cap_minutes, 'the survey is never cut by a field slot');
+  // a sweep slot with no room before the next higher run is marked, so it is skipped instead of squeezed in
+  const slot = (body, t) => body.field_slots.find((x) => x.time === t);
+  assert.equal(slot(p, '22:00').no_room, true);
+  assert.equal(slot(p, '22:00').room_minutes, 60);
+  const r3 = await call('GET', '/api/night/schedule-plan?at=18:00');
+  assert.equal(slot(r3.body, '19:00').no_room, false);
+  assert.equal(slot(r3.body, '19:00').room_minutes, 120);
+  assert.equal((await call('GET', '/api/night/schedule-plan?at=25:99')).status, 400);
+});
+
 test('protected endpoints reject anonymous calls', async () => {
   for (const u of ['/api/pulls?scope=water', '/api/proj-building']) { const r = await call('GET', u, undefined, { Cookie: '' }); assert.equal(r.status, 401, u); }
   assert.equal((await ingest(pull(mk(3, (i) => '1' + i, 'X')), 'wrong')).status, 401);
@@ -184,4 +220,21 @@ test('audit log records user create / rename / role / password / delete without 
   const r = await fetch(B + '/api/db/export?table=history', { headers: { Cookie: cookie } }); const t = await r.text();
   for (const a of ['user-create', 'user-rename', 'user-role', 'user-password-change', 'user-delete']) assert.ok(t.includes(a), a);
   assert.ok(!t.includes('Secret-pass-1') && !t.includes('Another-pass-2'), 'no password in the audit log');
+});
+
+test('broker survey: a fleet-state file fills dashboard, modems and meters with no meter sheet; offline modem meters are not blamed on the meter', async () => {
+  const st = { generated_at: '2026-12-08T02:00:00', source: 'broker survey run 1', complete: true,
+    gateways: [
+      { gwid: 'XL90001_4GR4', status: 'online', meters: [{ serial: '9001', model: 'M', state: 'online', error: '' }, { serial: '9002', model: 'M', state: 'problem', error: 'Handshake request timeout' }] },
+      { gwid: 'XL90002_4GR4', status: 'offline', meters: [{ serial: '9003', model: 'M', state: 'never_read', error: 'modem is offline' }] }],
+    buckets: { online: 1, meter_problem: 1, never_read: 1, modem_offline: 1 } };
+  assert.equal((await call('POST', '/api/fleet-state', st, { Authorization: 'Bearer ' + key, Cookie: '' })).body.ok, true);
+  const d = (await call('GET', '/api/legacy/dash?all=1')).body;
+  assert.equal(d.available, true);
+  assert.deepEqual([d.modems.total, d.modems.online, d.modems.offline], [2, 1, 1]);
+  assert.deepEqual([d.meters.total, d.meters.online, d.meters.problem, d.meters.never_read], [3, 1, 1, 1]);
+  assert.equal(d.meter_problems[0].err, 'Handshake request timeout');
+  const m = (await call('GET', '/api/legacy/meters?all=1')).body.meters;
+  const off = m.find((x) => x.serial === '9003');
+  assert.equal(off.status, 'offline'); assert.equal(off.problem, 'modem is offline'); assert.equal(off.kind, 'never_read');
 });

@@ -1,0 +1,17 @@
+# /etc/systemd/system/wa-listener.service  (the listener runs all the time; the cycle runs at 17:30 and 20:30)
+[Unit]
+Description=xLabs read-only WhatsApp listener
+After=network-online.target
+
+[Service]
+WorkingDirectory=/path/to/legacy-pipeline
+Environment=PIPELINE_TMP=/var/lib/xlabs-wa
+Environment=WA_AUTH_DIR=/var/lib/xlabs-wa/auth
+Environment=WA_GROUP_NAME=Legacy Modem
+Environment=WA_NAMES_FILE=/var/lib/xlabs-wa/wa-names.json
+ExecStart=/usr/bin/node wa_listener.js
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

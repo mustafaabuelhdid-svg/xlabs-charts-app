@@ -215,7 +215,8 @@ const nightMarkStale = () => {
     if (r.changes) console.log('night: marked ' + r.changes + ' stale running run(s) as interrupted');
   } catch (e) { console.error('night stale mark:', e.message); }
 };
-const nightCairoDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+const nightCairoDayOf = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+const nightCairoDay = () => nightCairoDayOf(Date.now());
 const nightCairoHM = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
 // the readout json is the same shape the final-survey part uses, so the dashboard numbers come from one place
 const nightIngest = (jsonText) => {
@@ -234,7 +235,7 @@ const NIGHT_SCAN_TO = 2000;
 const NIGHT_SCAN_BATCH = 2500;
 const nightStatus = () => ({ running: nightState.running, mode: nightState.running ? nightState.mode : '',
   started_at: nightState.running ? nightState.startedAt : '', started_ms: nightState.running ? nightState.startedMs : 0,
-  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), pull: nightLastRun('pull'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
+  python: nightPy, daily: nightLastRun('daily'), full: nightLastRun('full'), field: nightLastRun('field'), pull: nightLastRun('pull'), survey: nightLastRun('survey'), nightly: nightLastRun('nightly'), schedule: NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS).join(',') });
 const nightStart = (mode, byUser) => {
   if (nightState.running) return { error: 'busy', running: nightState.mode, started_at: nightState.startedAt };
   // lock across restarts: a run whose heartbeat is still fresh is live somewhere, so a second run must not start
@@ -242,7 +243,7 @@ const nightStart = (mode, byUser) => {
   if (live) return { error: 'busy', running: live.mode, started_at: live.started_at, run_id: live.id, lock: 'heartbeat' };
   if (!nightPy) return { error: 'no_python', note: 'python3 is not in the image' };
   if (!nightReady()) return { error: 'setup_failed' };
-  const m = mode === 'full' ? 'full' : mode === 'field' ? 'field' : mode === 'pull' ? 'pull' : mode === 'discover' ? 'discover' : mode === 'scan' ? 'scan' : 'daily';
+  const m = mode === 'full' ? 'full' : mode === 'field' ? 'field' : mode === 'pull' ? 'pull' : mode === 'discover' ? 'discover' : mode === 'scan' ? 'scan' : mode === 'survey' ? 'survey' : mode === 'nightly' ? 'nightly' : 'daily';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const logPath = path.join(NIGHT_DIR, 'logs', m + '-' + stamp + '.log');
   const out = fs.openSync(logPath, 'a');
@@ -256,6 +257,9 @@ const nightStart = (mode, byUser) => {
     // a device pull runs in batches inside the day: a gateway read today is skipped, and nothing new starts at the window edge
     if (m === 'discover') jobArgs.push('--listen-seconds', String(NIGHT_LISTEN_SECONDS));
     if (m === 'scan') jobArgs.push('--scan-from', String(NIGHT_SCAN_FROM), '--scan-to', String(NIGHT_SCAN_TO), '--batch', String(NIGHT_SCAN_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightFieldDeadlineMs()));
+    // the survey is the whole chain in one run: scan for new modems, every modem online/offline, each online modem's own meter list, every meter read with its own model
+    if (m === 'nightly') jobArgs.push('--scan-first', '--scan-from', String(NIGHT_SCAN_FROM), '--scan-to', String(NIGHT_SCAN_TO), '--batch', String(NIGHT_SCAN_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightRunDeadlineMs('nightly')));
+    if (m === 'survey') jobArgs.push('--scan-first', '--scan-from', String(NIGHT_SCAN_FROM), '--scan-to', String(NIGHT_SCAN_TO), '--batch', String(NIGHT_SCAN_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightRunDeadlineMs('survey')));
     if (m === 'pull') jobArgs.push('--batch', String(NIGHT_PULL_BATCH), '--day-start-ms', String(cairoWallMs(nightCairoDay(), '00:00')), '--deadline-ms', String(nightFieldDeadlineMs()));
     child = require('child_process').spawn('python3', jobArgs, { cwd: NIGHT_DIR, env: Object.assign({}, process.env, { NIGHT_RUN_ID: String(id) }) });
   } catch (e) {
@@ -267,13 +271,26 @@ const nightStart = (mode, byUser) => {
   child.stdout.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.stderr.on('data', (b) => { try { fs.writeSync(out, b); } catch {} });
   child.on('close', (code) => {
-    let readout = null; let note = '';
+    let readout = null; let note = ''; let ingestedOk = false;
     if (code === 0 && m === 'scan') {
       try { const r = JSON.parse(fs.readFileSync(report + '.json', 'utf8'));
         note = 'gateway scan: ' + r.asked + ' ids asked, ' + r.answered + ' answered, ' + r.answered_total + ' answered ids known'; } catch { note = 'gateway scan finished'; }
     } else if (code === 0 && m === 'pull') {
       try { const r = JSON.parse(fs.readFileSync(report + '.json', 'utf8'));
         note = 'device pull: ' + r.gateways_read + '/' + r.batch + ' gateways read, ' + r.gateways_answered + ' answered, ' + r.meters_found + ' meters, ' + r.meters_with_model + ' with a model'; } catch { note = 'device pull finished'; }
+    } else if (code === 0 && (m === 'survey' || m === 'nightly')) {
+      // only a whole survey reaches the dashboard: the job writes fleet-state.json for a whole run and
+      // fleet-state.partial.json for a stopped one, so half a survey can never replace the last whole one
+      try {
+        const r = JSON.parse(fs.readFileSync(report + '.json', 'utf8'));
+        if (!r.complete) note = m + ' stopped early (' + r.stopped + '): the dashboard keeps the last whole survey';
+        else {
+          const ing = fleetIngest(JSON.parse(fs.readFileSync(path.join(NIGHT_DIR, 'fleet-state.json'), 'utf8')));
+          SURVEY_MEM.clear(); MODEM_BLD.clear(); MODEM_CNT.clear();
+          ingestedOk = true;
+          note = m + ': ' + ing.modems + ' modems (' + ing.modems_online + ' online, ' + ing.modems_offline + ' offline), ' + ing.meters + ' meters (' + r.meters_online + ' online, ' + r.meters_problem + ' problem, ' + r.meters_never_read + ' not asked, ' + r.meters_modem_offline + ' of them on offline modems)';
+        }
+      } catch (e) { note = 'survey finished but was not ingested: ' + e.message; }
     } else if (code === 0 && m === 'field') {
       // a field sweep reports what it touched; it is not the daily readout and never moves the daily numbers
       try { note = 'field run: ' + (JSON.parse(fs.readFileSync(report + '.json', 'utf8')).stopped || 'finished'); } catch { note = 'field run finished'; }
@@ -283,7 +300,7 @@ const nightStart = (mode, byUser) => {
     try { fs.closeSync(out); } catch {}
     // a field run has no daily readout to ingest, so its success is its exit code, not the presence of a readout
     try { db.prepare('UPDATE night_runs SET status=?, finished_at=CURRENT_TIMESTAMP, exit_code=?, readout=?, note=?, heartbeat=NULL WHERE id=?')
-      .run(code === 0 && (m === 'field' || m === 'pull' || m === 'scan' || readout) ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
+      .run(code === 0 && (((m === 'survey' || m === 'nightly') && ingestedOk) || m === 'field' || m === 'pull' || m === 'scan' || readout) ? 'done' : 'failed', code == null ? -1 : code, readout ? JSON.stringify(readout) : null, note, id); } catch {}
     nightState.running = false; nightState.mode = ''; nightState.child = null; nightState.runId = null;
   });
   return { ok: true, id, mode: m, log: logPath };
@@ -412,21 +429,118 @@ const nightReset = () => {
 // owner says how the sheet reaches the volume (a path, or a download link), so nothing fetches it yet.
 // the field sweep runs once a day at 08:00 Cairo and has to stop inside its window: 08:00 to 20:00
 const NIGHT_FIELD_SLOT = '08:00';
+// owner schedule (2026-12-08): the nightly retry every day at 21:00 Cairo, the full survey from scratch every 48 hours (23:00 Cairo)
+const NIGHT_RETRY_SLOT = '21:00';
+const NIGHT_SURVEY_SLOT = '23:00';
+const NIGHT_SURVEY_EVERY_HOURS = 48;
 // the field sweep runs every hour on the hour inside the window: 08:00, 09:00 ... 20:00 Cairo
 // the field sweep runs every 3 hours, eight times a day, starting 07:00 Cairo
 const NIGHT_FIELD_SLOTS = ['07:00', '10:00', '13:00', '16:00', '19:00', '22:00', '01:00', '04:00'];
 const NIGHT_FIELD_MAX_MINUTES = 165; // never more than the gap to the next slot
 const nightTomorrow = (day) => new Date(Date.parse(day + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
-// the next scheduled run of any kind: a field run stops before it so it can never block it
-const nightNextSlotMs = () => {
-  const now = Date.now(); const day = nightCairoDay(); let best = Infinity;
-  for (const hm of NIGHT_FIELD_SLOTS.concat(NIGHT_SLOTS)) for (const d of [day, nightTomorrow(day)]) {
-    const ms = cairoWallMs(d, hm);
-    if (ms > now + 60000 && ms < best) best = ms;
+// priority of every scheduled run, lowest number first: the daily readout outranks everything, then the full
+// survey when it is due, then the retry, and a field sweep comes last. A slot never queues behind a run of the
+// same or higher priority: it is skipped, so two runs can never fight for the same night.
+const NIGHT_PRIORITY = { daily: 1, survey: 2, nightly: 3, field: 4 };
+const NIGHT_SLOT_MARGIN_MINUTES = 2; // a run stops this long before the slot it must not delay
+const NIGHT_FIELD_MIN_MINUTES = 60; // a field sweep is skipped when the next higher run is this close
+const NIGHT_RUN_HARD_MAX_HOURS = 12; // a safety stop for a runaway run, never the plan
+const nightScheduledSlots = () => ([
+  ...NIGHT_SLOTS.map((hm) => ({ hm, mode: 'daily' })),
+  { hm: NIGHT_SURVEY_SLOT, mode: 'survey' },
+  { hm: NIGHT_RETRY_SLOT, mode: 'nightly' },
+  ...NIGHT_FIELD_SLOTS.map((hm) => ({ hm, mode: 'field' })),
+]);
+const nightPrio = (mode) => NIGHT_PRIORITY[mode] || 9;
+// the slots a run must not delay: everything of higher or equal priority. The retry is also capped by the next
+// field slot, because a scheduled sweep keeps its own slot; the survey is never cut by a field slot, so it can
+// run through the night and take as long as it needs.
+const nightCapSlots = (mode) => {
+  const mine = nightPrio(mode);
+  return nightScheduledSlots().filter((s) => nightPrio(s.mode) <= mine || (mode === 'nightly' && s.mode === 'field'));
+};
+// the full survey only runs every 48 hours, so its 23:00 slot is not a real deadline on the other nights
+const nightSurveyDueTonight = (nowMs = Date.now()) => {
+  try {
+    const day = nightCairoDayOf(nowMs);
+    nightSlotTable(); nightTable();
+    if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(day + ' ' + NIGHT_SURVEY_SLOT + ' survey')) return false;
+    const last = db.prepare("SELECT started_at FROM night_runs WHERE mode='survey' AND status='done' ORDER BY id DESC LIMIT 1").get();
+    const lastMs = last ? Date.parse(String(last.started_at).replace(' ', 'T') + 'Z') : 0;
+    return !lastMs || nowMs - lastMs >= (NIGHT_SURVEY_EVERY_HOURS - 1) * 3600000;
+  } catch { return true; }
+};
+const nightNextSlotMs = (mode = 'field', nowMs = Date.now()) => {
+  const now = nowMs; const day = nightCairoDayOf(now); let best = Infinity;
+  const surveyRuns = nightSurveyDueTonight(now);
+  for (const s of nightCapSlots(mode)) {
+    if (s.mode === 'survey' && !surveyRuns) continue;
+    for (const d of [day, nightTomorrow(day)]) {
+      const ms = cairoWallMs(d, s.hm);
+      if (ms > now + 60000 && ms < best) best = ms;
+    }
   }
   return Number.isFinite(best) ? best : now + NIGHT_FIELD_MAX_MINUTES * 60000;
 };
-const nightFieldDeadlineMs = () => Math.min(nightNextSlotMs() - 120000, Date.now() + NIGHT_FIELD_MAX_MINUTES * 60000);
+// the next long run that outranks a field sweep (the survey or the retry): a sweep that cannot fit before one
+// of those is skipped, not squeezed in. A short daily readout is handled by the sweep's own cap instead, so the
+// 19:00 sweep still runs and simply stops at 19:58, two minutes before the 20:00 readout.
+const nightNextLongSlotMs = (nowMs = Date.now()) => {
+  const now = nowMs; const day = nightCairoDayOf(now); let best = Infinity;
+  const surveyRuns = nightSurveyDueTonight(now);
+  for (const s of nightScheduledSlots()) {
+    if (s.mode !== 'survey' && s.mode !== 'nightly') continue;
+    if (s.mode === 'survey' && !surveyRuns) continue;
+    for (const d of [day, nightTomorrow(day)]) { const ms = cairoWallMs(d, s.hm); if (ms > now + 60000 && ms < best) best = ms; }
+  }
+  return best;
+};
+const nightRunDeadlineMs = (mode, nowMs = Date.now()) => {
+  const now = nowMs;
+  const cap = nightNextSlotMs(mode, now) - NIGHT_SLOT_MARGIN_MINUTES * 60000;
+  // the two long runs get a runaway stop; a readout or a sweep never needs one
+  const hard = (mode === 'survey' || mode === 'nightly') ? now + NIGHT_RUN_HARD_MAX_HOURS * 3600000 : Infinity;
+  return Math.min(Math.max(cap, now + 60000), hard);
+};
+const nightFieldDeadlineMs = () => Math.min(nightRunDeadlineMs('field'), Date.now() + NIGHT_FIELD_MAX_MINUTES * 60000);
+const nightCairoHHMM = (ms) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+// the whole plan in one object: the slots, their priority, and the cap each mode would get right now
+// the next few sweep slots, so the plan can say which of them has no room left before a higher run
+const nightNextFieldSlots = (nowMs, count = 6) => {
+  const day = nightCairoDayOf(nowMs); const out = [];
+  for (const d of [day, nightTomorrow(day)]) for (const hm of NIGHT_FIELD_SLOTS) {
+    const ms = cairoWallMs(d, hm);
+    if (ms > nowMs) out.push({ ms, hm });
+  }
+  return out.sort((a, b) => a.ms - b.ms).slice(0, count);
+};
+const nightPlan = (nowMs = Date.now()) => {
+  const now = nowMs;
+  const modes = ['daily', 'survey', 'nightly', 'field'];
+  return {
+    now: nightCairoHHMM(now),
+    day: nightCairoDayOf(now),
+    survey_due_tonight: nightSurveyDueTonight(now),
+    priority: NIGHT_PRIORITY,
+    margin_minutes: NIGHT_SLOT_MARGIN_MINUTES,
+    field_min_minutes: NIGHT_FIELD_MIN_MINUTES,
+    hard_max_hours: NIGHT_RUN_HARD_MAX_HOURS,
+    slots: nightScheduledSlots().map((s) => ({ time: s.hm, mode: s.mode, priority: nightPrio(s.mode) })),
+    caps: modes.map((m) => {
+      const nextMs = nightNextSlotMs(m, now); const ms = nightRunDeadlineMs(m, now);
+      return { mode: m, priority: nightPrio(m), next_slot: nightCairoHHMM(nextMs), cap_at: nightCairoHHMM(ms),
+        cap_minutes: Math.round((ms - now) / 60000), margin_minutes: Math.round((nextMs - ms) / 60000) };
+    }),
+    // a sweep slot with no room before the next long run is skipped, not squeezed in
+    field_slots: nightNextFieldSlots(now).map(({ ms, hm }) => {
+      const higher = nightNextLongSlotMs(ms);
+      const room = Number.isFinite(higher) ? higher - ms : Infinity;
+      const noRoom = room <= NIGHT_FIELD_MIN_MINUTES * 60000;
+      return { time: hm, minutes_from_now: Math.round((ms - now) / 60000), no_room: noRoom,
+        room_minutes: Number.isFinite(room) ? Math.round(room / 60000) : null };
+    }),
+  };
+};
 const NIGHT_FIELD_END = '20:00';
 // Cairo wall clock -> absolute ms, so the job needs no timezone of its own
 const cairoWallMs = (day, hm) => {
@@ -540,32 +654,74 @@ const nightDailyDue = () => {
   }
   return '';
 };
+// the retry (every day 21:00) and the full survey (every 48 hours, 23:00): each is due for 30 minutes from its slot, once
+const nightExtraDue = () => {
+  const day = nightCairoDay(); const now = Date.now(); nightSlotTable(); nightTable();
+  const inWin = (hm) => { const ms = cairoWallMs(day, hm); return now >= ms && now <= ms + NIGHT_DAILY_GRACE_MINUTES * 60000; };
+  if (inWin(NIGHT_SURVEY_SLOT) && !db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(day + ' ' + NIGHT_SURVEY_SLOT + ' survey')) {
+    const last = db.prepare("SELECT started_at FROM night_runs WHERE mode='survey' AND status='done' ORDER BY id DESC LIMIT 1").get();
+    const lastMs = last ? Date.parse(String(last.started_at).replace(' ', 'T') + 'Z') : 0;
+    // 47h, not 48: a slot that starts a few minutes late must not push the next survey a whole day out
+    if (!lastMs || now - lastMs >= (NIGHT_SURVEY_EVERY_HOURS - 1) * 3600000) return { mode: 'survey', slot: day + ' ' + NIGHT_SURVEY_SLOT + ' survey', hm: NIGHT_SURVEY_SLOT };
+  }
+  if (inWin(NIGHT_RETRY_SLOT) && !db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(day + ' ' + NIGHT_RETRY_SLOT + ' nightly'))
+    return { mode: 'nightly', slot: day + ' ' + NIGHT_RETRY_SLOT + ' nightly', hm: NIGHT_RETRY_SLOT };
+  return null;
+};
+// the slot that owns this minute: the daily readout first, then the survey or the retry when due, then a field slot
+const nightDueSlot = () => {
+  const day = nightCairoDay();
+  const dailySlot = nightDailyDue();
+  if (dailySlot) return { mode: 'daily', hm: dailySlot, prio: NIGHT_PRIORITY.daily, slot: day + ' ' + dailySlot };
+  const extra = nightExtraDue();
+  if (extra) return { mode: extra.mode, hm: extra.hm, prio: nightPrio(extra.mode), slot: extra.slot };
+  const hm = nightCairoHM();
+  if (NIGHT_FIELD_SLOTS.includes(hm)) return { mode: 'field', hm, prio: NIGHT_PRIORITY.field, slot: day + ' ' + hm + ' field' };
+  return null;
+};
+const nightSkipSlot = (due, why) => {
+  nightSlotTable();
+  // the slot is consumed: a skipped slot does not come back inside its window
+  try { db.prepare('INSERT OR IGNORE INTO night_slots(slot) VALUES(?)').run(due.slot); } catch {}
+  console.log('skipped the ' + due.hm + ' ' + due.mode + ' slot: ' + why);
+};
 const nightTick = () => {
   try {
     nightMarkStale();
-    const hm = nightCairoHM();
-    const dailySlot = nightDailyDue();
-    // the daily readout outranks a field sweep: a live sweep is stopped so the readout can start
-    if (dailySlot && nightState.running && nightState.mode === 'field' && nightState.child) {
-      try { nightState.child.kill('SIGTERM'); console.log('stopped the field sweep so the ' + dailySlot + ' readout can run'); } catch {}
-      setTimeout(() => { try { nightTick(); } catch {} }, 20000);
+    const due = nightDueSlot();
+    if (!due) return;
+    // a field sweep that cannot fit before the next run that outranks it is skipped, not squeezed in
+    if (due.mode === 'field') {
+      const nextHigher = nightNextLongSlotMs();
+      if (Number.isFinite(nextHigher) && nextHigher - Date.now() <= NIGHT_FIELD_MIN_MINUTES * 60000) {
+        nightSkipSlot(due, 'the next long run is less than ' + NIGHT_FIELD_MIN_MINUTES + ' minutes away');
+        return;
+      }
+    }
+    const live = nightState.running ? nightState.mode : ((nightLiveRun() || {}).mode || '');
+    if (live) {
+      if (nightPrio(live) > due.prio) {
+        // the due slot outranks the live run: the run is stopped so the slot can start on time
+        if (nightState.running && nightState.child) {
+          try { nightState.child.kill('SIGTERM'); console.log('stopped the ' + live + ' run so the ' + due.mode + ' slot can start'); } catch {}
+          setTimeout(() => { try { nightTick(); } catch {} }, 20000);
+        }
+        // a run held by another process cannot be stopped from here: the slot waits for its window instead
+        return;
+      }
+      // never two runs at once: a slot of the same or lower priority than the live run is skipped
+      nightSkipSlot(due, 'a ' + live + ' run is live');
       return;
     }
-    if (nightState.running) return;
-    if (nightLiveRun()) return; // another process is running the job: the slot skips itself
-    const field = NIGHT_FIELD_SLOTS.includes(hm) && !dailySlot;
-    if (!field && !dailySlot) return;
-    const when = dailySlot || hm;
-    const slot = nightCairoDay() + ' ' + when + (field ? ' field' : '');
-    nightSlotTable();
-    if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(slot)) return;
-    db.prepare('INSERT INTO night_slots(slot) VALUES(?)').run(slot);
-    if (field) {
+    if (due.mode === 'field') {
       try { const t = nightFieldTargets(); console.log('field targets: ' + t.gateways + ' offline modems, ' + t.meters + ' problem meters'); }
       catch (e) { console.error('nightTick targets:', e.message); }
     }
-    const r = nightStart(field ? 'field' : 'daily', 'schedule ' + when);
-    if (r.error) console.error('scheduled ' + (field ? 'field' : 'daily') + ' did not start:', r.error, r.note || '');
+    nightSlotTable();
+    if (db.prepare('SELECT 1 FROM night_slots WHERE slot=?').get(due.slot)) return;
+    db.prepare('INSERT INTO night_slots(slot) VALUES(?)').run(due.slot);
+    const r = nightStart(due.mode, 'schedule ' + due.hm);
+    if (r.error) console.error('scheduled ' + due.mode + ' did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
 setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref();
@@ -1476,6 +1632,7 @@ const nightMeterScope = (fl, sheet) => {
 // a finished daily run whose readout belongs to today (Cairo): only then does the night job drive the screen
 const nightDoneToday = () => {
   try {
+    { const fl0 = fleetState(); if (fl0 && /^broker survey/.test(String(fl0.source || ''))) return null; }
     nightTable();
     const r = db.prepare("SELECT * FROM night_runs WHERE mode='daily' AND status='done' AND readout IS NOT NULL ORDER BY id DESC LIMIT 1").get();
     if (!r) return null;
@@ -2122,7 +2279,28 @@ async function handleCore(req, res) {
         if (!scope) return json(res, 400, { error: 'اختار الفترة صح (من - إلى)' });
         const plan = legacySheetPlan('meter', scope, day);
         const head = legacySheetHead(plan.days, plan.key);
-        if (!head.cols.length) return json(res, 200, { available: false, all: !!scope.all, modems: null, meters: null });
+        if (!head.cols.length) {
+          // no meter sheet uploaded: the broker survey alone is enough to fill the dashboard
+          const flo = fleetState();
+          if (!flo) return json(res, 200, { available: false, all: !!scope.all, modems: null, meters: null });
+          const probsO = db.prepare("SELECT gwid, serial, model, err FROM fleet_meters WHERE run_id=? AND state='problem' ORDER BY gwid, serial").all(flo.id);
+          const neverO = db.prepare("SELECT count(*) c FROM fleet_meters WHERE run_id=? AND state='never_read'").get(flo.id).c;
+          const noListO = db.prepare("SELECT count(*) c FROM fleet_modems WHERE run_id=? AND status='online' AND meters=0").get(flo.id).c;
+          const reviewO = db.prepare("SELECT count(DISTINCT gwid) c FROM fleet_meters WHERE run_id=? AND state='problem'").get(flo.id).c;
+          const bO = flo.buckets || {};
+          return json(res, 200, { available: true, all: !!scope.all, source: 'fleet',
+            fleet: { id: flo.id, at: flo.at, source: flo.source, modems_total: flo.modems_total, modems_online: flo.modems_online, modems_offline: flo.modems_offline,
+              meters_total: flo.meters_total, meters_online: flo.meters_online, meters_problem: flo.meters_problem, meters_never_read: neverO, buckets: bO },
+            modems: { total: flo.modems_total, online: flo.modems_online, offline: flo.modems_offline, meters_online: flo.meters_online,
+              meters_offline: flo.meters_problem + neverO, problems: reviewO, review: reviewO, unknown_meters: noListO, surveyed: flo.modems_total },
+            meters: { total: flo.meters_total, offline_modems: Number(bO.modem_offline) || 0, online: flo.meters_online, problem: flo.meters_problem,
+              never_read: neverO, known: flo.meters_total, offline: flo.meters_problem + neverO, in_error: flo.meters_problem },
+            survey: { at: flo.at, total: flo.modems_total, online: flo.modems_online, offline: flo.modems_offline, meters: flo.meters_total,
+              meters_online: flo.meters_online, meters_problem: flo.meters_problem, meters_never_read: neverO, meters_offline: flo.meters_problem + neverO,
+              meters_core: flo.meters_total, meters_in_error: flo.meters_problem, fleet: true },
+            meter_problems: probsO.map((x) => ({ gwid: x.gwid, serial: x.serial, model: x.model || '', building: '', more_buildings: 0, unit: '', err: x.err || '', kind: 'meter', result: 'timeout', detail: x.err || '' })),
+            meter_problem_total: probsO.length, by_project: [], modems_list: [] });
+        }
         const ix = (name) => head.cols.findIndex((x) => String(x).toLowerCase() === name.toLowerCase());
         const iModem = ix('Gateway Name (Modem)'); const iBuild = ix('Building Number'); const iProj = ix('Project');
         const modems = new Map(); const buildings = new Set(); const byProj = new Map(); let rows = 0; let metersOfflineModems = 0;
@@ -2246,6 +2424,20 @@ async function handleCore(req, res) {
         return json(res, 200, out);
       }
       if (p === '/api/night/status' && method === 'GET') return json(res, 200, nightStatus());
+      if (p === '/api/night/schedule-plan' && method === 'GET') {
+        // read-only: the slot table, its priority order, and the cap each mode gets. ?at=HH:MM (Cairo, today)
+        // or ?at=<timestamp> asks the same question for a chosen moment
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const at = String(new URL(req.url, 'http://x').searchParams.get('at') || '');
+        let nowMs = Date.now();
+        if (at) {
+          const hm = /^([01]?\d|2[0-3]):[0-5]\d$/.test(at) ? at.padStart(5, '0') : '';
+          const t = hm ? cairoWallMs(nightCairoDay(), hm) : Date.parse(at);
+          if (!Number.isFinite(t)) return json(res, 400, { error: 'at must be HH:MM (Cairo, today) or a timestamp' });
+          nowMs = t;
+        }
+        return json(res, 200, Object.assign(nightPlan(nowMs), { at: at || null }));
+      }
       if (p === '/api/night/targets' && method === 'GET') {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         // what the 08:00 field sweep would touch right now: the day's offline modems and every problem meter
@@ -2276,7 +2468,7 @@ async function handleCore(req, res) {
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 20_000);
         const rawMode = String(b.mode || 'daily');
-        const mode = ['full', 'field', 'pull', 'discover', 'scan'].indexOf(rawMode) >= 0 ? rawMode : 'daily';
+        const mode = ['full', 'field', 'pull', 'discover', 'scan', 'survey', 'nightly'].indexOf(rawMode) >= 0 ? rawMode : 'daily';
         const r = nightStart(mode, user.name || user.email || '');
         if (r.error === 'busy') return json(res, 409, { error: 'busy', running: r.running, started_at: r.started_at, message: 'في مسح شغال دلوقتي، استنى يخلص' });
         if (r.error) return json(res, 400, { error: r.error, note: r.note || '' });

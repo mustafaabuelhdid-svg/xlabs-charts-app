@@ -1226,8 +1226,9 @@ async function viewLegacyDash() {
   const nightCard = (() => {
     if (!night) return null;
     const run = night.running ? { mode: night.mode, started_at: night.started_at } : null;
-    const last = night.daily && night.full ? (String(night.daily.started_at || '') > String(night.full.started_at || '') ? night.daily : night.full) : (night.daily || night.full);
-    let ro = null; try { ro = last && last.readout ? JSON.parse(last.readout) : null; } catch {}
+    const last = [night.survey, night.nightly, night.daily, night.full].filter(Boolean).sort((a, b) => String(b.started_at || '').localeCompare(String(a.started_at || '')))[0] || null;
+    const modeName = (m) => m === 'nightly' ? L('إعادة المحاولة الليلية', 'nightly retry') : m === 'survey' ? L('مسح البروكر', 'broker survey') : m === 'full' ? L('كامل', 'full') : L('يومي', 'daily');
+    let ro = null; try { ro = last && last.mode !== 'survey' && last.mode !== 'nightly' && last.readout ? JSON.parse(last.readout) : null; } catch {}
     const startBtn = (mode, label, cls) => h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), type: 'button', disabled: !!night.running || !night.python,
       onclick: async (e) => {
         const b = e.currentTarget; b.disabled = true; b.textContent = L('بيبدأ…', 'starting…');
@@ -1237,18 +1238,20 @@ async function viewLegacyDash() {
         state.nightMsg = ''; const poll = () => setTimeout(async () => { render(); if (window.__nightRunning) poll(); }, 5000); poll();
       } }, label);
     return h('div', { class: 'card w-full' },
-      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('مجدول ٥:٤٥ م و٨:٠٠ م (القاهرة)', 'scheduled 17:45 and 20:00 (Cairo)'))),
+      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('مسح كامل كل ٤٨ ساعة ١١:٠٠ م · إعادة محاولة كل يوم ٩:٠٠ م (القاهرة)', 'full survey every 48 h at 23:00 · nightly retry every day at 21:00 (Cairo)'))),
       h('div', { class: 'cardbody' },
         !night.python ? h('p', { class: 'notice' }, L('بايثون مش موجود في الصورة، فالمسح مش هيشتغل.', 'python3 is not in the image, so the job cannot run.')) : null,
-        run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + (run.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))
+        run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + modeName(run.mode) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))
           : (last ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' },
               (last.status === 'done' ? L('آخر مسح ناجح: ', 'last successful run: ') : last.status === 'interrupted' ? L('آخر مسح اتقطع (السيرفر اتعمله restart): ', 'last run was interrupted (the server restarted): ') : L('آخر مسح فشل: ', 'last run failed: '))
-              + (last.mode === 'full' ? L('كامل', 'full') : L('يومي', 'daily')) + ' · ' + String(last.finished_at || last.started_at || '').slice(0, 16)
+              + modeName(last.mode) + ' · ' + String(last.finished_at || last.started_at || '').slice(0, 16)
               + (last.note ? ' · ' + last.note : '')) : h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('مفيش مسح اتشغل لسه.', 'no run yet.'))),
         ro ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('أرقام آخر مسح: ', 'last run numbers: ') + fmt(ro.modems_online) + '/' + fmt(ro.modems_total) + ' ' + L('مودم أونلاين', 'modems online') + ' · ' + L('عدادات ', 'meters ') + fmt(ro.meters_online) + '/' + fmt(ro.meters_total) + ' · ' + L('أوفلاين ', 'offline ') + fmt(ro.meters_offline) + ' · ' + L('فيها مشكلة ', 'with a problem ') + fmt(ro.meters_offline_meter_side)) : null,
         state.nightMsg ? h('p', { class: 'notice' }, state.nightMsg) : null,
         isAdmin
           ? h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' },
+              startBtn('survey', L('مسح البروكر: المودمات والعدادات', 'Broker survey: modems and meters'), 'primary'),
+              startBtn('nightly', L('إعادة المحاولة (الجديد والأوفلاين والمشاكل)', 'Retry (new, offline, problems)'), ''),
               startBtn('daily', L('شغّل دلوقتي', 'Run now'), 'on'),
               startBtn('full', L('المسح الكامل (تقيل)', 'Full sweep (heavy)'), ''),
               h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))

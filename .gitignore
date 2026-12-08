@@ -9,3 +9,5 @@ nightjob/*.db-shm
 nightjob/*.db-wal
 nightjob/logs/
 nightjob/readout-*
+__pycache__/
+*.pyc

@@ -313,12 +313,24 @@ def selftest_selection():
                 and field_gateways_without_model(store, [('XL00001_4GR4', '111', 'LUN-LSM10')], 1) == []
                 and meters_missing_model(store, [('XL00001_4GR4', '999', None),
                                                  ('XL00001_4GR4', '111', 'LUN-LSM10')]) == 1))
-    j3 = Job(dict(cfg, topic_prefix='xlabs'), store, 5)
-    j3.strict_no_model = True
-    j3.check_meter('XL00001_4GR4', '999', '', 1)
-    out.append(('field: a meter with no model is its own failure and no read is sent',
-                store.one("SELECT result, detail FROM meter_checks WHERE run_id=5 AND serial='999'")
-                == ('no_model', NO_MODEL_LABEL) and j3.pub_ok == 0))
+    dg = [{'gwid': 'A', 'meters': [{'serial': '1', 'state': 'online', 'error': ''},
+                                   {'serial': '2', 'state': 'problem', 'error': 'Meter timeout'}]},
+          {'gwid': 'B', 'meters': [{'serial': '1', 'state': 'problem', 'error': 'Meter timeout'},
+                                   {'serial': '3', 'state': 'never_read', 'error': 'modem is offline'}]}]
+    db_ = dedupe_fleet_state(dg, {'online': 0, 'meter_problem': 0, 'never_read': 0, 'modem_offline': 0,
+                                  'list_not_read': 0, 'not_read_in_run': 0})
+    out.append(('fleet state: a serial listed on two modems is counted once, in its best state',
+                db_['online'] == 1 and db_['meter_problem'] == 1 and db_['never_read'] == 1
+                and db_['modem_offline'] == 1 and db_['duplicate_serials'] == 1
+                and [len(g['meters']) for g in dg] == [2, 1]))
+    pl = build_meter_read('XL00001_4GR4', '999', '')
+    try:
+        check_publish('xlabs/gw/XL00001_4GR4/cmd', pl, 'xlabs/gw')
+        gate_ok = True
+    except ReadOnlyViolation:
+        gate_ok = False
+    out.append(('field: a meter with no model is still asked (mt empty), through the read-only gate',
+                pl.get('mt') == '' and pl.get('cmd') == 'read' and gate_ok))
     os.remove(tpath)
     store.db.close()
     for q in (db, f):
@@ -557,6 +569,7 @@ DEFAULTS = {
     'broker_seen_file': 'broker-seen.json',
     'scan_progress_file': 'scan-progress.json',
     'scan_fleet_file': 'fleet-scanned.txt',
+    'fleet_state_file': 'fleet-state.json',
     'new_items_file': 'new_items.txt',
     'meter_map_file': '',
     'fleet_source_url': '',
@@ -878,7 +891,8 @@ def seed_state(store, cfg):
         data = json.load(f)
     ts = now_ms()
     store.many('INSERT OR REPLACE INTO gateways (gwid, status, checked_ms, note) VALUES (?,?,?,?)',
-               [(g['gwid'], g.get('status', 'unknown'), ts, 'from seed') for g in data.get('gateways', [])])
+               [(g['gwid'], g.get('status') if g.get('status') in ('online', 'offline') else 'unknown', ts, 'from seed')
+                for g in data.get('gateways', [])])
     store.many('INSERT OR REPLACE INTO meters (gwid, serial, model, first_seen_ms, last_seen_ms, '
                'last_result, last_result_ms, last_detail, last_err) VALUES (?,?,?,?,?,?,?,?,?)',
                [(m['gwid'], str(m['serial']), m.get('model'), ts, ts,
@@ -1106,8 +1120,15 @@ class Job:
                                 'model=COALESCE(excluded.model, device_meters.model), '
                                 'read_ms=excluded.read_ms, run_id=excluded.run_id',
                                 [(g, se, mo, ts, self.run_id) for g, se, mo, _a, _b in rows])
+            if rows:
+                # the modem's list is the truth, but only when it carries meters: a meter it no longer
+                # reports is no longer on that modem
+                self.store.ex('DELETE FROM device_meters WHERE gwid=? AND run_id<>?', (gwid, self.run_id))
+            # an explicit empty list is "not known", not "no meters": nothing is deleted for it, so a modem
+            # that answers with an empty config can never wipe a list we already hold
             self.store.ex('INSERT INTO events (ts_ms, gwid, kind, detail) VALUES (?,?,?,?)',
-                          (ts, gwid, 'meter_list', '%d meters' % len(rows)))
+                          (ts, gwid, 'meter_list',
+                           '%d meters' % len(rows) if rows else 'empty meter list, nothing deleted'))
             return len(rows)
         return None
 
@@ -1772,7 +1793,7 @@ def field_gateways_without_model(store, mtrs, run_id):
     """The gateways whose targeted meters have no model, so their list is worth re-reading. A gateway that
     did not answer this run is left out: a modem that is not there has no list to read."""
     failed = {g for (g,) in store.all(
-        "SELECT gwid FROM gateway_checks WHERE run_id=? AND result<>'answered'", (run_id,))}
+        "SELECT gwid FROM gateway_checks WHERE run_id=? AND result<>'online'", (run_id,))}
     need = []
     for gwid, serial, model in mtrs:
         if gwid in failed or gwid in need:
@@ -1842,7 +1863,7 @@ def run_field(cfg, store, args):
                          (run_id,))[0]
     asked_gw = store.one('SELECT count(*) FROM gateway_checks WHERE run_id=?', (run_id,))[0]
     asked_m = store.one('SELECT count(*) FROM meter_checks WHERE run_id=?', (run_id,))[0]
-    answered_gw = store.one("SELECT count(*) FROM gateway_checks WHERE run_id=? AND result='answered'",
+    answered_gw = store.one("SELECT count(*) FROM gateway_checks WHERE run_id=? AND result='online'",
                             (run_id,))[0]
     answered_m = store.one("SELECT count(*) FROM meter_checks WHERE run_id=? AND result='answered'",
                            (run_id,))[0]
@@ -1852,7 +1873,7 @@ def run_field(cfg, store, args):
         "WHERE run_id=? AND result<>'answered' GROUP BY k ORDER BY 2 DESC", (run_id,))}
     g_fail = {str(k): n for k, n in store.all(
         "SELECT COALESCE(NULLIF(TRIM(detail), ''), result) AS k, count(*) FROM gateway_checks "
-        "WHERE run_id=? AND result<>'answered' GROUP BY k ORDER BY 2 DESC", (run_id,))}
+        "WHERE run_id=? AND result<>'online' GROUP BY k ORDER BY 2 DESC", (run_id,))}
     rep = {'mode': 'field', 'generated_at': stamp(),
            'run_id': run_id, 'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None),
            'targets_gateways': len(gws), 'targets_meters': len(mtrs),
@@ -1875,11 +1896,411 @@ def run_field(cfg, store, args):
     return 0
 
 
+
+# ---------------------------------------------------------------------------
+# survey: the whole chain, broker -> modems -> meters -> the dashboard's fleet file
+# ---------------------------------------------------------------------------
+
+def _gw_num(g):
+    m = re.search(r'(\d+)', str(g))
+    return (int(m.group(1)) if m else 10 ** 9, str(g))
+
+
+def survey_fleet_ids(cfg, store):
+    """Every modem the broker is known to carry: the live fleet list, every id that answered a scan, every id
+    heard on the broker. Nothing comes from a sheet."""
+    seen, ids = set(), []
+
+    def add(g):
+        g = str(g or '').strip()
+        if g and g not in seen:
+            seen.add(g)
+            ids.append(g)
+
+    for g in read_fleet(cfg.get('gateways_file')):
+        add(g)
+    for (g,) in store.all('SELECT gwid FROM scan_ids WHERE answered=1'):
+        add(g)
+    for (g,) in store.all('SELECT gwid FROM broker_seen'):
+        add(g)
+    # a scan only finds modems that answer, so a modem that went offline would silently leave the list. Every
+    # modem this state ever held stays in the fleet (it is asked, and shown offline if it does not answer).
+    for (g,) in store.all('SELECT gwid FROM gateways'):
+        add(g)
+    for (g,) in store.all('SELECT DISTINCT gwid FROM device_meters'):
+        add(g)
+    try:
+        with open(cfg.get('seed_file') or '', encoding='utf-8') as f:
+            for g in (json.load(f).get('gateways') or []):
+                add(g.get('gwid'))
+    except Exception:
+        pass
+    return sorted(ids, key=_gw_num)
+
+
+def dedupe_fleet_state(gateways, b):
+    """One serial is one meter. A serial listed on two modems is kept once, in its best state (online, then
+    problem, then never_read), and the buckets are recounted from what is kept."""
+    rank = {'online': 3, 'problem': 2, 'never_read': 1}
+    best = {}
+    for gi, g in enumerate(gateways):
+        for mi, m in enumerate(g['meters']):
+            k = str(m['serial'])
+            if k not in best or rank.get(m['state'], 0) > rank.get(best[k][2]['state'], 0):
+                best[k] = (gi, mi, m)
+    keep = {(gi, mi) for gi, mi, _ in best.values()}
+    dropped = 0
+    nb = {x: 0 for x in b}
+    for gi, g in enumerate(gateways):
+        kept = [m for mi, m in enumerate(g['meters']) if (gi, mi) in keep]
+        dropped += len(g['meters']) - len(kept)
+        g['meters'] = kept
+        for m in kept:
+            if m['state'] == 'online':
+                nb['online'] += 1
+            elif m['state'] == 'problem':
+                nb['meter_problem'] += 1
+            else:
+                nb['never_read'] += 1
+                e = m.get('error') or ''
+                if e == 'modem is offline':
+                    nb['modem_offline'] += 1
+                elif e == 'meter list not read':
+                    nb['list_not_read'] += 1
+                else:
+                    nb['not_read_in_run'] += 1
+    nb['duplicate_serials'] = dropped
+    return nb
+
+
+def build_fleet_state(store, run_id, fleet, list_state):
+    """The record the dashboard ingests (POST /api/fleet-state shape), built only from what this run asked the
+    broker, the modems and the meters. One meter, one state:
+      online      the meter answered the read with st ok
+      problem     the modem is online and the meter did not answer; the error is the device's own words
+                  (or 'Meter timeout' when nothing came back)
+      never_read  the meter was not asked: its modem is offline ('modem is offline'), the modem's list could not
+                  be read ('meter list not read'), or the run stopped before this meter ('not read in this run')
+    list_state: gwid -> True (list read this run) / False (modem online, list not read)."""
+    checked = {g: st for g, st in store.all('SELECT gwid, status FROM gateways')}
+    gateways, b = [], {'online': 0, 'meter_problem': 0, 'never_read': 0, 'modem_offline': 0,
+                       'list_not_read': 0, 'not_read_in_run': 0}
+    for gwid in fleet:
+        status = 'online' if checked.get(gwid) == 'online' else 'offline'
+        meters = []
+        if status == 'offline':
+            rows = store.all('SELECT serial, model FROM device_meters WHERE gwid=? ORDER BY serial', (gwid,)) \
+                or store.all('SELECT serial, model FROM meters WHERE gwid=? ORDER BY serial', (gwid,))
+            for serial, model in rows:
+                meters.append({'serial': str(serial), 'model': model, 'state': 'never_read',
+                               'error': 'modem is offline'})
+                b['modem_offline'] += 1
+                b['never_read'] += 1
+        elif list_state.get(gwid):
+            rows = store.all('SELECT dm.serial, dm.model, mc.result, mt.state, mt.last_err FROM device_meters dm '
+                             'LEFT JOIN meter_checks mc ON mc.run_id=? AND mc.gwid=dm.gwid AND mc.serial=dm.serial '
+                             'LEFT JOIN meters mt ON mt.gwid=dm.gwid AND mt.serial=dm.serial '
+                             'WHERE dm.gwid=? AND dm.run_id=? ORDER BY dm.serial', (run_id, gwid, run_id))
+            for serial, model, result, mstate, err in rows:
+                if result == 'answered':
+                    meters.append({'serial': str(serial), 'model': model, 'state': 'online', 'error': ''})
+                    b['online'] += 1
+                elif result is None:
+                    meters.append({'serial': str(serial), 'model': model, 'state': 'never_read',
+                                   'error': 'not read in this run'})
+                    b['never_read'] += 1
+                    b['not_read_in_run'] += 1
+                else:
+                    meters.append({'serial': str(serial), 'model': model, 'state': 'problem',
+                                   'error': err or mstate or 'Meter timeout'})
+                    b['meter_problem'] += 1
+        else:
+            rows = store.all('SELECT serial, model FROM device_meters WHERE gwid=? ORDER BY serial', (gwid,))
+            for serial, model in rows:
+                meters.append({'serial': str(serial), 'model': model, 'state': 'never_read',
+                               'error': 'meter list not read'})
+                b['never_read'] += 1
+                b['list_not_read'] += 1
+        gateways.append({'gwid': gwid, 'status': status, 'meters': meters})
+    b = dedupe_fleet_state(gateways, b)
+    return {'generated_at': stamp(), 'source': 'broker survey run %s' % run_id,
+            'complete': True, 'gateways': gateways, 'buckets': b}
+
+
+def run_survey(cfg, store, args):
+    """The whole chain the owner asked for, read-only, in one run:
+      0. (optional) scan the id range so modems new on the broker join the fleet
+      1. ask every modem on the broker whether it is online (info), with retries
+      2. every online modem reports its own meter list: serial and model, straight from the device
+      3. every meter in those lists is read with its own model: it answers (online) or the device's words say why not
+      4. a modem that did not answer is offline, and its meters are not asked: they are listed as 'modem is offline'
+    Output: fleet-state.json, the exact record /api/fleet-state ingests. A run that stopped early writes
+    fleet-state.partial.json instead, so half a survey can never replace a whole one on the dashboard."""
+    import copy
+    if getattr(args, 'scan_first', False):
+        sargs = copy.copy(args)
+        sargs.report = None
+        print('survey step 0: scanning the id range for new modems', flush=True)
+        run_scan(cfg, store, sargs)
+    fleet = survey_fleet_ids(cfg, store)
+    if args.only_gateways:
+        only = {g.strip() for g in args.only_gateways.split(',') if g.strip()}
+        fleet = [g for g in fleet if g in only] or sorted(only, key=_gw_num)
+    if not fleet:
+        print('survey: no modems known (fleet list empty and nothing scanned)', file=sys.stderr)
+        return 2
+    store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)', [(g, 'unknown') for g in fleet])
+    run_id = open_run(store, 'survey', resume=False)
+    job = Job(cfg, store, run_id)
+    job.deadline_ms = int(args.deadline_ms) if args.deadline_ms else None
+    job.strict_no_model = True
+    attempts = int(cfg['attempts'])
+    started = time.time()
+    list_state = {}
+    try:
+        try:
+            job.connect()
+        except Exception as e:
+            print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', run_id))
+            return 2
+        print('connected to %s, %d modems to check' % (cfg['broker'], len(fleet)), flush=True)
+        # 1. modems: online or offline (no meter list yet, it is read in step 2 so the answer is this run's own)
+        job.run_gateway_phase(fleet, attempts, False, 'survey 1, every modem on the broker')
+        online = [g for g, st in gateway_rows(store, ('online',)) if g in set(fleet)]
+        # 2. each online modem reports its own meter list, serial and model
+        def pull_list(gwid):
+            if job.abort_reason or job.past_deadline():
+                return
+            n = job.read_meter_list(gwid, attempts, force=True)
+            list_state[gwid] = n is not None
+        queue, qlock = list(online), threading.Lock()
+
+        def lworker():
+            while not job.abort_reason and not job.past_deadline():
+                with qlock:
+                    if not queue:
+                        return
+                    gwid = queue.pop(0)
+                pull_list(gwid)
+        n_workers = max(1, min(int(cfg['concurrency']), len(online)))
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(lambda _: lworker(), range(n_workers)))
+        print('survey 2: meter lists read from %d of %d online modems' %
+              (sum(1 for v in list_state.values() if v), len(online)), flush=True)
+        # 3. every meter of those lists, read with the model the modem itself reported
+        items = []
+        for gwid in online:
+            if list_state.get(gwid):
+                items.extend(store.all('SELECT gwid, serial, model FROM device_meters WHERE gwid=? AND run_id=? '
+                                       'ORDER BY serial', (gwid, run_id)))
+        job.run_meter_phase(items, attempts, 'survey 3, every meter of every online modem')
+        store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                 (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+    st = build_fleet_state(store, run_id, fleet, list_state)
+    n_on = sum(1 for g in st['gateways'] if g['status'] == 'online')
+    # a run that stopped early, or that saw no modem at all (the broker, not the fleet, is the problem), is never
+    # allowed to replace the last whole survey
+    complete = not job.abort_reason and not job.past_deadline() and n_on > 0
+    st['complete'] = complete
+    st['stopped'] = job.abort_reason or ('finished' if complete else 'no modem answered')
+    out = cfg.get('fleet_state_file') or 'fleet-state.json'
+    target = out if complete else (out[:-5] if out.endswith('.json') else out) + '.partial.json'
+    with open(target + '.part', 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(target + '.part', target)
+    b = st['buckets']
+    rep = {'mode': 'survey', 'generated_at': st['generated_at'], 'run_id': run_id,
+           'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None), 'complete': complete,
+           'modems_total': len(st['gateways']), 'modems_online': n_on,
+           'modems_offline': len(st['gateways']) - n_on,
+           'online_modems_list_not_read': sum(1 for g in st['gateways']
+                                              if g['status'] == 'online' and not list_state.get(g['gwid'])),
+           'meters_online': b['online'], 'meters_problem': b['meter_problem'],
+           'meters_never_read': b['never_read'], 'meters_modem_offline': b['modem_offline'],
+           'meter_problem_reasons': {str(k): n for k, n in store.all(
+               "SELECT COALESCE(NULLIF(TRIM(last_err),''), state, 'Meter timeout') k, count(*) FROM meters "
+               "WHERE last_result IS NOT NULL AND last_result NOT IN ('answered','modem_offline') "
+               "AND (gwid, serial) IN (SELECT gwid, serial FROM meter_checks WHERE run_id=?) GROUP BY k ORDER BY 2 DESC",
+               (run_id,))},
+           'stopped': st['stopped'], 'file': target,
+           'minutes': round((time.time() - started) / 60.0, 1),
+           'published': job.pub_ok, 'failed': job.pub_fail, 'disconnects': job.disconnects}
+    if args.report:
+        with open(args.report + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+    print('survey done (run %d): %d modems, %d online, %d offline | meters: %d online, %d problem, %d never read '
+          '(%d of them because their modem is offline) | %s -> %s (%.1f minutes)'
+          % (run_id, rep['modems_total'], n_on, rep['modems_offline'], b['online'], b['meter_problem'],
+             b['never_read'], b['modem_offline'], 'WHOLE' if complete else 'PARTIAL, not for the dashboard',
+             target, rep['minutes']), flush=True)
+    return 0
+
+
+
+def build_fleet_state_from_store(store, fleet):
+    """The same dashboard record as build_fleet_state, but from the latest known result of every modem and meter in
+    the state, so a nightly retry that touched only part of the fleet still produces the whole picture."""
+    status_of = {g: st for g, st in store.all('SELECT gwid, status FROM gateways')}
+    meters_of_gw = {}
+    for gwid, serial, model, result, mstate, err in store.all(
+            'SELECT dm.gwid, dm.serial, dm.model, mt.last_result, mt.state, mt.last_err FROM device_meters dm '
+            'LEFT JOIN meters mt ON mt.gwid=dm.gwid AND mt.serial=dm.serial ORDER BY dm.gwid, dm.serial'):
+        meters_of_gw.setdefault(gwid, []).append((serial, model, result, mstate, err))
+    gateways, b = [], {'online': 0, 'meter_problem': 0, 'never_read': 0, 'modem_offline': 0,
+                       'list_not_read': 0, 'not_read_in_run': 0}
+    for gwid in fleet:
+        status = 'online' if status_of.get(gwid) == 'online' else 'offline'
+        meters = []
+        for serial, model, result, mstate, err in meters_of_gw.get(gwid, []):
+            if status == 'offline':
+                meters.append({'serial': str(serial), 'model': model, 'state': 'never_read', 'error': 'modem is offline'})
+                b['modem_offline'] += 1
+                b['never_read'] += 1
+            elif result == 'answered':
+                meters.append({'serial': str(serial), 'model': model, 'state': 'online', 'error': ''})
+                b['online'] += 1
+            elif result is None or result == 'modem_offline':
+                meters.append({'serial': str(serial), 'model': model, 'state': 'never_read', 'error': 'not read yet'})
+                b['never_read'] += 1
+                b['not_read_in_run'] += 1
+            else:
+                meters.append({'serial': str(serial), 'model': model, 'state': 'problem',
+                               'error': err or mstate or 'Meter timeout'})
+                b['meter_problem'] += 1
+        gateways.append({'gwid': gwid, 'status': status, 'meters': meters})
+    b = dedupe_fleet_state(gateways, b)
+    return {'generated_at': stamp(), 'complete': True, 'gateways': gateways, 'buckets': b}
+
+
+def run_nightly(cfg, store, args):
+    """The 21:00 run. Read-only, and it touches exactly this, all of it, not one chosen meter:
+      1. what is new: modems that appeared on the broker since the last survey, plus new_items.txt
+      2. every modem currently offline is asked again (3 tries)
+      3. every modem that is online now has its own meter list read, and all its meters are read
+      4. every meter that did not answer on an online modem is read again (3 tries), handshake failures included
+    Then the dashboard record is rebuilt from the whole state, so the screen shows the full fleet."""
+    import copy
+    known_before = {g for g, st in store.all('SELECT gwid, status FROM gateways') if st in ('online', 'offline')}
+    if getattr(args, 'scan_first', False):
+        sargs = copy.copy(args)
+        sargs.report = None
+        print('nightly step 0: scanning the id range for new modems', flush=True)
+        run_scan(cfg, store, sargs)
+    new_items = read_new_items(cfg.get('new_items_file'))
+    store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)', [(g, 'unknown') for g in {x[0] for x in new_items}])
+    fleet = survey_fleet_ids(cfg, store)
+    if not fleet:
+        print('nightly: no modems known', file=sys.stderr)
+        return 2
+    store.many('INSERT OR IGNORE INTO gateways (gwid, status) VALUES (?,?)', [(g, 'unknown') for g in fleet])
+    new_gws = [g for g in fleet if g not in known_before]
+    new_gws += [g for g in sorted({x[0] for x in new_items}) if g not in new_gws]
+    offline = [g for g, st in gateway_rows(store, ('offline',)) if g in set(fleet)]
+    targets = list(dict.fromkeys(new_gws + offline))
+    print('nightly: %d modems in the fleet, %d new, %d offline to ask again' % (len(fleet), len(new_gws), len(offline)),
+          flush=True)
+    run_id = open_run(store, 'nightly', resume=False)
+    job = Job(cfg, store, run_id)
+    job.deadline_ms = int(args.deadline_ms) if args.deadline_ms else None
+    job.strict_no_model = True
+    attempts = int(cfg['attempts'])
+    started = time.time()
+    try:
+        try:
+            job.connect()
+        except Exception as e:
+            print('cannot reach the broker: %s' % e, file=sys.stderr, flush=True)
+            store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?', (now_ms(), 'aborted', run_id))
+            return 2
+        print('connected to %s' % cfg['broker'], flush=True)
+        job.run_gateway_phase(targets, attempts, False, 'nightly 1, new and offline modems')
+        came_online = [g for g in targets if (store.one('SELECT status FROM gateways WHERE gwid=?', (g,)) or [''])[0] == 'online']
+        # the modem's own list, read fresh, for every modem that is online now and was new or offline
+        queue, qlock = list(came_online), threading.Lock()
+
+        def worker():
+            while not job.abort_reason and not job.past_deadline():
+                with qlock:
+                    if not queue:
+                        return
+                    gwid = queue.pop(0)
+                job.read_meter_list(gwid, attempts, force=True)
+        n_workers = max(1, min(int(cfg['concurrency']), len(came_online)))
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(lambda _: worker(), range(n_workers)))
+        items = []
+        for gwid in came_online:
+            items.extend(store.all('SELECT gwid, serial, model FROM meters WHERE gwid=? ORDER BY serial', (gwid,)))
+        items += [(g, s, m) for g, s, m in new_items if s is not None]
+        job.run_meter_phase(items, attempts, 'nightly 2, every meter of the new and returned modems')
+        # every meter that did not answer on a modem that is online: all of them, handshake included
+        online_set = {g for g, st in gateway_rows(store, ('online',))}
+        prob = [r for r in problem_meters(store, None, include_handshake=True) if r[0] in online_set]
+        job.run_meter_phase(prob, attempts, 'nightly 3, every meter that did not answer, three tries')
+        store.ex('UPDATE runs SET ended_ms=?, status=? WHERE id=?',
+                 (now_ms(), 'aborted' if job.abort_reason else 'done', run_id))
+    finally:
+        try:
+            job.client.loop_stop()
+            job.client.disconnect()
+        except Exception:
+            pass
+    st = build_fleet_state_from_store(store, fleet)
+    n_on = sum(1 for g in st['gateways'] if g['status'] == 'online')
+    complete = not job.abort_reason and not job.past_deadline() and n_on > 0
+    st['complete'] = complete
+    st['source'] = 'broker survey nightly run %s' % run_id
+    st['stopped'] = job.abort_reason or ('finished' if complete else 'no modem answered')
+    out = cfg.get('fleet_state_file') or 'fleet-state.json'
+    target = out if complete else (out[:-5] if out.endswith('.json') else out) + '.partial.json'
+    with open(target + '.part', 'w', encoding='utf-8') as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(target + '.part', target)
+    b = st['buckets']
+    rep = {'mode': 'nightly', 'generated_at': st['generated_at'], 'run_id': run_id,
+           'server_run_id': (os.environ.get('NIGHT_RUN_ID') or None), 'complete': complete,
+           'new_modems': len(new_gws), 'offline_asked_again': len(offline),
+           'came_online': len(came_online), 'problem_meters_retried': len(prob),
+           'modems_total': len(st['gateways']), 'modems_online': n_on, 'modems_offline': len(st['gateways']) - n_on,
+           'meters_online': b['online'], 'meters_problem': b['meter_problem'],
+           'meters_never_read': b['never_read'], 'meters_modem_offline': b['modem_offline'],
+           'stopped': st['stopped'], 'file': target, 'minutes': round((time.time() - started) / 60.0, 1),
+           'published': job.pub_ok, 'failed': job.pub_fail, 'disconnects': job.disconnects}
+    if args.report:
+        with open(args.report + '.json', 'w', encoding='utf-8') as f:
+            json.dump(rep, f, ensure_ascii=False, indent=1)
+    print('nightly done (run %d): %d new, %d offline asked again (%d came online), %d problem meters retried | '
+          '%d modems %d online | meters %d online, %d problem, %d not asked | %s (%.1f minutes)'
+          % (run_id, len(new_gws), len(offline), len(came_online), len(prob), len(st['gateways']), n_on,
+             b['online'], b['meter_problem'], b['never_read'], 'WHOLE' if complete else 'PARTIAL', rep['minutes']),
+          flush=True)
+    return 0
+
+
 def readout(store, cfg):
     counts = dict(store.all('SELECT status, count(*) FROM gateways GROUP BY status'))
     fleet = len(read_fleet(cfg.get('gateways_file'))) or store.one('SELECT count(*) FROM gateways')[0]
     meters = store.all('SELECT gwid, serial, model, last_result, last_err, last_rqid, state, '
-                       'state_reason FROM meters')
+                       'state_reason FROM meters ORDER BY gwid, serial')
+    # one meter is one serial: the same serial listed on two modems is counted once. If it answered
+    # anywhere it is online, and the copy that timed out on the other modem is not a second fault.
+    best = {}
+    for row in meters:
+        k = str(row[1])
+        rank = 2 if row[3] == 'answered' else (1 if row[3] is not None else 0)
+        if k not in best or rank > best[k][0]:
+            best[k] = (rank, row)
+    duplicate_serials = len(meters) - len(best)
+    meters = [v[1] for v in best.values()]
+    gw_status = dict(store.all('SELECT gwid, status FROM gateways'))
+    known_not_in_fleet = sorted(set(gw_status) - set(read_fleet(cfg.get('gateways_file'))))
     online = [(g, str(s)) for g, s, m, r, e, q, st, sr in meters if r == 'answered']
     online_by_gw = {}
     for gwid, serial in online:
@@ -1889,6 +2310,7 @@ def readout(store, cfg):
                if r is not None and r != 'answered']
     meter_side = [x for x in offline if online_by_gw.get(x[0], 0) > 0]
     gateway_side = [x for x in offline if online_by_gw.get(x[0], 0) == 0]
+    online_unconfirmed = [1 for g, s in online if gw_status.get(g) != 'online']
     no_list = [g for g, st in gateway_rows(store, ('online',))
                if store.one('SELECT count(*) FROM meters WHERE gwid=?', (g,))[0] == 0]
     return {
@@ -1896,7 +2318,11 @@ def readout(store, cfg):
         'modems_total': fleet,
         'modems_online': counts.get('online', 0),
         'modems_offline': counts.get('offline', 0),
-        'modems_unknown': counts.get('unknown', 0),
+        'modems_unknown': sum(v for k, v in counts.items() if k not in ('online', 'offline')),
+        'meters_duplicate_serials': duplicate_serials,
+        'meters_online_on_unconfirmed_modems': len(online_unconfirmed),
+        'known_modems_not_in_fleet_list': len(known_not_in_fleet),
+        'known_modems_not_in_fleet_list_ids': known_not_in_fleet,
         'online_gateways_without_meter_list': len(no_list),
         'meters_total': len(meters),
         'meters_online': len(online),
@@ -1946,6 +2372,15 @@ def print_readout(rep, path=None):
     if rep['online_gateways_without_meter_list']:
         lines.append('   %d online gateways still have no meter list, so their meters are unknown, not clean.'
                      % rep['online_gateways_without_meter_list'])
+    if rep.get('meters_duplicate_serials'):
+        lines.append('   %d meter rows were the same serial listed on two modems; each serial is counted once.'
+                     % rep['meters_duplicate_serials'])
+    if rep.get('meters_online_on_unconfirmed_modems'):
+        lines.append('   %d online meters sit on modems not confirmed online yet (they answered, so the modem is alive; its status is re-checked in the next survey).'
+                     % rep['meters_online_on_unconfirmed_modems'])
+    if rep.get('known_modems_not_in_fleet_list'):
+        lines.append('   WARNING: %d modems we know are not in the fleet list, so they are not being polled.'
+                     % rep['known_modems_not_in_fleet_list'])
     text = '\n'.join(lines)
     print(text, flush=True)
     if path:
@@ -2008,7 +2443,7 @@ def fleet_check(cfg):
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Read-only nightly check of an xLabs gateway fleet.')
     ap.add_argument('mode', nargs='?', default='daily',
-                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan', 'probe', 'summary'])
+                    choices=['daily', 'full', 'readout', 'selftest', 'fleet', 'field', 'pull', 'discover', 'scan', 'probe', 'summary', 'survey', 'nightly'])
     ap.add_argument('--config', default=DEFAULT_CONFIG)
     ap.add_argument('--report', default=None, help='write the readout to this file and <file>.json')
     ap.add_argument('--only-gateways', default='', help='comma-separated ids, for a small test run')
@@ -2027,6 +2462,8 @@ def main(argv=None):
                     help='pull: a gateway read at or after this time today is skipped')
     ap.add_argument('--deadline-ms', type=int, default=0,
                     help='pull: nothing new starts after this time')
+    ap.add_argument('--scan-first', action='store_true',
+                    help='survey: scan the id range first so modems new on the broker join the fleet')
     args = ap.parse_args(argv)
 
     if args.mode == 'selftest':
@@ -2062,6 +2499,10 @@ def main(argv=None):
         return run_pull(cfg, store, args)
     if args.mode == 'field':
         return run_field(cfg, store, args)
+    if args.mode == 'survey':
+        return run_survey(cfg, store, args)
+    if args.mode == 'nightly':
+        return run_nightly(cfg, store, args)
 
     seeded_gw, seeded_m = seed_state(store, cfg)
     if seeded_gw or seeded_m:

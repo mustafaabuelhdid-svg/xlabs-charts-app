@@ -53,7 +53,7 @@ python3 -m pip install -r xlabs_night_job_requirements.txt
 python3 xlabs_night_job.py selftest
 ```
 
-`selftest` needs no network and no broker. It prints 31 checks and fails loudly if anything
+`selftest` needs no network and no broker. It prints 50 checks and fails loudly if anything
 other than a read could ever be published, or if the nightly run would ever read a meter that
 it is not supposed to touch.
 
@@ -84,6 +84,8 @@ the same time; meters on one gateway are always read one after another.
 ```
 python3 xlabs_night_job.py daily      # the nightly run
 python3 xlabs_night_job.py full       # every meter of every online modem, only on the button
+python3 xlabs_night_job.py survey     # the full survey from scratch: scan, every modem, every meter list, every meter. Scheduled every 48 h at 23:00 Cairo
+python3 xlabs_night_job.py nightly    # the retry: what is new, every offline modem, every meter that did not answer. Scheduled every day at 21:00 Cairo
 python3 xlabs_night_job.py daily --plan    # say exactly what tonight would touch, no connection
 python3 xlabs_night_job.py readout    # print the numbers from stored state, no network
 python3 xlabs_night_job.py selftest   # prove the read-only guard, no network
@@ -184,3 +186,9 @@ The dashboard gets one state per meter, and the state is never invented:
 `Handshake request timeout` is a modem that could not finish talking to the meter. It is kept
 apart from `Meter timeout` (silence), it is not retried on a schedule, and it is retried only
 by the Run now button. Api Status and Disabled from the sheet are never used as a device reason.
+
+## Counting rules (2026-12-08)
+
+- One serial is one meter. A serial listed on two modems is counted once, in its best state (online, then problem, then not read).
+- A gateway status the job does not know (the seed once held `heard`) is treated as not yet checked and is asked in the next survey.
+- The readout warns when modems it knows are not in `fleet-ids.txt`, since those are not polled.
