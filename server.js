@@ -2456,6 +2456,20 @@ async function handleCore(req, res) {
         try { audit((currentUser(req)||{}).email || 'admin', 'survey-start', 'survey', numbers, null, { suffix, workers }); } catch {}
         return json(res, 200, { ok: true, numbers, suffix, workers, timeout, attempts, meter_timeout: meterTimeout, meter_attempts: meterAttempts });
       }
+      if (p === '/api/survey/sys' && method === 'GET') {
+        // what this box actually has, so a worker count is chosen from the real headroom and not from a guess
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const rd = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return null; } };
+        const meminfo = {};
+        for (const line of String(rd('/proc/meminfo') || '').split('\n')) {
+          const m = /^(\w+):\s+(\d+) kB$/.exec(line); if (m) meminfo[m[1]] = Math.round(Number(m[2]) / 1024);
+        }
+        const cg = { max: rd('/sys/fs/cgroup/memory.max'), current: rd('/sys/fs/cgroup/memory.current'),
+          v1_limit: rd('/sys/fs/cgroup/memory/memory.limit_in_bytes'), v1_usage: rd('/sys/fs/cgroup/memory/memory.usage_in_bytes') };
+        const proc = require('process').memoryUsage();
+        return json(res, 200, { meminfo, cgroup: cg, node: { rss_mb: Math.round(proc.rss / 1048576), heap_mb: Math.round(proc.heapUsed / 1048576) },
+          os: { total_mb: Math.round(require('os').totalmem() / 1048576), free_mb: Math.round(require('os').freemem() / 1048576), cpus: require('os').cpus().length } });
+      }
       if (p === '/api/survey/log' && method === 'GET') {
         // what the supervisor printed, so a run that stops early says why instead of freezing the page
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
