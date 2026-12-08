@@ -2652,6 +2652,12 @@ async function handleCore(req, res) {
             meters_problem: fl.meters_problem, meters_never_read: fl.meters_never_read, buckets: fl.buckets };
           out.modems = Object.assign({}, out.modems, { total: fl.modems_total, online: fl.modems_online, offline: fl.modems_offline,
             meters_online: fl.meters_online, meters_offline: fl.meters_problem + fl.meters_never_read, problems: fl.meters_problem });
+          // the fleet is the list we keep (fleet-ids.txt), not the count the last survey walked: the card shows both,
+          // so a walk list that is narrower than the fleet can never pass for the fleet itself
+          try {
+            const flIds = fs.readFileSync(path.join(NIGHT_DIR, 'fleet-ids.txt'), 'utf8').split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+            if (flIds.length) { out.modems.fleet_total = flIds.length; out.modems.surveyed = Number(out.modems.surveyed) || Number(fl.modems_total) || null; }
+          } catch {}
           out.meters = Object.assign({}, out.meters, { offline_modems: Number(fl.buckets && fl.buckets.modem_offline) || 0, total: fl.meters_total, online: fl.meters_online,
             problem: fl.meters_problem, never_read: neverN, known: fl.meters_total,
             offline: fl.meters_problem + neverN, in_error: fl.meters_problem });

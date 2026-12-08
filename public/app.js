@@ -1008,8 +1008,11 @@ const lfModemsCard = (d, L) => {
     h('div', { class: 'cardbody' }, !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
       { label: L('أونلاين', 'Online'), value: S.online, meters: d.modems ? d.modems.meters_online : null },
       { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null }], true, S.total,
-      h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = false; render(); } },
-        L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—')), L)));
+      h('div', { style: 'display:flex;gap:var(--s-2) var(--s-4);flex-wrap:wrap;align-items:center' },
+        (d.modems && d.modems.fleet_total != null) ? h('span', { class: 'meta' },
+          L('الأسطول', 'fleet') + ' ' + fmt(d.modems.fleet_total) + ' · ' + L('اتمسحوا', 'scanned') + ' ' + fmt(d.modems.surveyed != null ? d.modems.surveyed : S.total)) : null,
+        h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = false; render(); } },
+          L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—'))), L)));
 };
 /* the Meters block, whole: table, pie, legend, the meters-with-a-problem table, and the online/offline detail */
 const lfMetersCard = (d, open, onPage, L) => {
