@@ -114,8 +114,13 @@ class StateTest(unittest.TestCase):
                 'counts': {'with_meters': 1, 'no_meters': 1, 'no_reply': 1, 'list_unread': 0},
                 'modems_asked': 3, 'meters_asked': 2, 'meters_answered': 2, 'meters_failed': 0,
                 'meters_no_model': 0, 'no_meters_export': 'out/no-meters.txt',
+                'tally': {'meters_online': 2, 'meters_offline': 0, 'meters_in_fault': 0,
+                          'modems_read_fine': 1, 'modems_no_reply': 1,
+                          'modems_empty_list': 1, 'modems_list_unread': 0},
+                'faults': [], 'faults_export': 'out/faults.csv',
                 'modems': {'XL00001_4GR4': {'group': 'with_meters', 'meters': [{'serial': '1'}, {'serial': '2'}],
-                                            'meter_reads': [{'result': 'answered'}, {'result': 'answered'}]},
+                                            'meter_reads': [{'result': 'answered', 'online': True, 'fault': None},
+                                                            {'result': 'answered', 'online': True, 'fault': None}]},
                            'XL00003_4GR4': {'group': 'no_meters', 'meters': [], 'meter_reads': []},
                            'XL00004_4GR4': {'group': 'no_reply', 'detail': 'no reply to attempt 3 of 3',
                                             'meters': [], 'meter_reads': []}}}
@@ -125,6 +130,10 @@ class StateTest(unittest.TestCase):
         self.assertIn('scan: 4 ids asked, 2 answered, 1 added on top', text)
         self.assertIn('1 with meters, 1 answered with no meters, 1 no reply', text)
         self.assertIn('no_meters list to hand over: 1 ids', text)
+        self.assertIn('meters online 2, meters offline 0, meters in fault 0', text)
+        self.assertIn('modems read fine 1, modems with an empty list 1, modems with no reply 1, meters in fault 0',
+                      text)
+        self.assertIn('faults list: 0 rows in out/faults.csv', text)
 
     def test_the_sheet_rows_come_from_what_the_device_answered(self):
         rows = {r['gateway']: r for r in P.sheet_rows(self.state())}

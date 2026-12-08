@@ -137,6 +137,13 @@ def state_text(state):
              'meters asked %d: %d answered, %d failed, %d with no model'
              % (state['meters_asked'], state['meters_answered'], state['meters_failed'],
                 state['meters_no_model']),
+             'meters online %d, meters offline %d, meters in fault %d'
+             % (state['tally']['meters_online'], state['tally']['meters_offline'],
+                state['tally']['meters_in_fault']),
+             'modems read fine %d, modems with an empty list %d, modems with no reply %d, meters in fault %d'
+             % (state['tally']['modems_read_fine'], state['tally']['modems_empty_list'],
+                state['tally']['modems_no_reply'], state['tally']['meters_in_fault']),
+             'faults list: %d rows in %s' % (len(state['faults']), state['faults_export']),
              'no_meters list to hand over: %d ids in %s' % (c['no_meters'], state['no_meters_export']),
              'wall time %.1fs' % state['seconds']]
     return '\n'.join(lines) + '\n'
@@ -147,10 +154,12 @@ def sheet_rows(state):
     value: a modem that did not answer says so, and a modem with no meters says it has none."""
     rows = []
     for gid, m in sorted(state['modems'].items()):
+        reads = m.get('meter_reads') or []
         rows.append({'gateway': gid, 'state': m.get('group'),
                      'meters_on_modem': len(m.get('meters') or []),
-                     'meters_read': sum(1 for r in m.get('meter_reads') or [] if r.get('result') == 'answered'),
-                     'meters_failed': sum(1 for r in m.get('meter_reads') or [] if r.get('result') != 'answered'),
+                     'meters_read': sum(1 for r in reads if r.get('online')),
+                     'meters_offline': sum(1 for r in reads if not r.get('online')),
+                     'meters_in_fault': sum(1 for r in reads if r.get('fault')),
                      'detail': m.get('detail') or ''})
     return rows
 
@@ -284,6 +293,7 @@ def main(argv=None):
         groups, counts = B.summarize(report['modems'])
         meters = [dict(r, gwid=g) for g, m in report['modems'].items() for r in (m.get('meter_reads') or [])]
         stamped, latest = B.write_no_meters_export(args.out_dir, groups['no_meters'], stamp=stamp)
+        fstamped, flatest = B.write_faults_export(args.out_dir, B.fault_rows(report['modems']), stamp=stamp)
         elapsed = time.time() - started
         state = {'finished': datetime.now(timezone.utc).isoformat(), 'seconds': round(elapsed, 1),
                  'fleet_ids': len(fleet), 'fleet_sync': ({k: sync[k] for k in ('found', 'before', 'after',
@@ -295,7 +305,10 @@ def main(argv=None):
                  'meters_answered': sum(1 for m in meters if m['result'] == 'answered'),
                  'meters_failed': sum(1 for m in meters if m['result'] != 'answered'),
                  'meters_no_model': sum(1 for m in meters if not (m.get('model') or '').strip()),
-                 'no_meters_export': stamped, 'no_meters_export_latest': latest}
+                 'tally': B.meter_tally(report['modems']),
+                 'faults': B.fault_rows(report['modems']),
+                 'no_meters_export': stamped, 'no_meters_export_latest': latest,
+                 'faults_export': fstamped, 'faults_export_latest': flatest}
         state_path = os.path.join(args.out_dir, 'fleet-state-%s.json' % stamp)
         with open(state_path + '.part', 'w', encoding='utf-8') as f:
             json.dump(state, f, ensure_ascii=False, indent=1)

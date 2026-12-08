@@ -246,9 +246,11 @@ def read_meter_list(broker, gwid, attempts):
 
 
 def read_meter(broker, gwid, serial, model, attempts):
-    """One meter read. Returns (result, detail, seconds, raw reply)."""
+    """One meter read. Returns (result, detail, seconds, raw reply, attempts used)."""
     detail, raw, rtt = '', None, None
+    used = 0
     for attempt in range(1, attempts + 1):
+        used = attempt
         timeout = METER_TIMEOUTS[min(attempt - 1, len(METER_TIMEOUTS) - 1)]
         body, rtt = broker.request(gwid, 'cmd', meter_read_payload(gwid, serial, model), timeout)
         raw = body
@@ -258,11 +260,110 @@ def read_meter(broker, gwid, serial, model, attempts):
         try:
             reply = json.loads(body)
         except ValueError:
-            return 'odd_reply', body[:120], rtt, body
+            return 'odd_reply', body[:120], rtt, body, used
         if reply.get('st') == 'ok':
-            return 'answered', '', rtt, body
+            return 'answered', '', rtt, body, used
         detail = reply.get('err') or 'error'
-    return 'error' if raw else 'timeout', detail, rtt, raw
+    return 'error' if raw else 'timeout', detail, rtt, raw, used
+
+
+def classify_meter(raw):
+    """Online or offline for one meter, from the device's own reply to that meter read, and nothing else.
+
+    online   a reply came back, the device said st=ok, and the reply carries numbers that can be read
+    fault    what is wrong with this meter, or None: no reply, an error status from the device, a reply whose
+             numbers cannot be read, or a meter reporting its own error status word (MTR_ST other than 00).
+             A meter that answers with a fault is still online: it is reporting a problem, not silence.
+    mtr_st   the device's own status word for the meter (MTR_ST), recorded exactly as it came.
+
+    There is no local meter registry in this decision: nothing but this reply is consulted."""
+    if not raw:
+        return {'online': False, 'fault': 'no reply', 'st': None, 'mtr_st': None, 'status_ok': None,
+                'why': 'no reply'}
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        return {'online': False, 'fault': 'reply was not json', 'st': None, 'mtr_st': None,
+                'status_ok': None, 'why': 'reply was not json'}
+    md = reply.get('md') or {}
+    st = reply.get('st')
+    mtr_st = md.get('MTR_ST')
+    if st != 'ok':
+        return {'online': False, 'fault': 'error status: %s' % (reply.get('err') or st or 'no st'),
+                'st': st, 'mtr_st': mtr_st, 'status_ok': None, 'why': 'st=%s' % st}
+    if not readable_numbers(md):
+        return {'online': False, 'fault': 'reply carries no readable numbers', 'st': st, 'mtr_st': mtr_st,
+                'status_ok': None, 'why': 'st=ok but nothing in md can be read as a number'}
+    fault = None
+    if mtr_st is not None and str(mtr_st) != '00':
+        fault = 'meter reports status MTR_ST=%s' % mtr_st
+    return {'online': True, 'fault': fault, 'st': st, 'mtr_st': mtr_st,
+            'status_ok': (str(mtr_st) == '00') if mtr_st is not None else None,
+            'why': 'st=ok with the meter\'s own reading'}
+
+
+def readable_numbers(md):
+    """Does this reading carry at least one number that can actually be read? A field like
+    '001.968,26-12-08,02:30' is a timestamp string, not a number, and does not count."""
+    for value in (md or {}).values():
+        try:
+            float(str(value).strip())
+            return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def fault_rows(modems):
+    """One row per meter that failed on a modem that did answer: modem id, meter serial, model, what happened,
+    and how many attempts. A modem that did not answer produces no row here at all: its meters are unknown, not
+    faulty. A modem with an empty list produces none either: it has no meters to fail."""
+    rows = []
+    for gwid in sorted(modems):
+        entry = modems[gwid]
+        if entry.get('group') == 'no_reply':
+            continue
+        for r in entry.get('meter_reads') or []:
+            if not r.get('fault'):
+                continue
+            rows.append({'gateway': gwid, 'meter': r.get('serial'), 'model': r.get('model') or '',
+                         'what': r['fault'], 'attempts': r.get('attempts')})
+    return rows
+
+
+def write_faults_export(out_dir, rows, stamp=None):
+    """The faults list as a csv to hand over: one row per meter that failed on a modem that answered."""
+    stamp = stamp or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    os.makedirs(out_dir, exist_ok=True)
+    lines = ['gateway,meter,model,what,attempts']
+    for r in rows:
+        cells = [str(r.get('gateway') or ''), str(r.get('meter') or ''), str(r.get('model') or ''),
+                 str(r.get('what') or '').replace(',', ';'), '' if r.get('attempts') is None else str(r['attempts'])]
+        lines.append(','.join(cells))
+    body = '\n'.join(lines) + '\n'
+    stamped = os.path.join(out_dir, 'faults-%s.csv' % stamp)
+    latest = os.path.join(out_dir, 'faults.csv')
+    for path in (stamped, latest):
+        with open(path + '.part', 'w', encoding='utf-8') as f:
+            f.write(body)
+        os.replace(path + '.part', path)
+    return stamped, latest
+
+
+def meter_tally(modems):
+    """Per run: meters online, meters offline, and the two modem cases that claim no meter at all."""
+    online = offline = 0
+    for entry in modems.values():
+        for r in entry.get('meter_reads') or []:
+            if r.get('online'):
+                online += 1
+            else:
+                offline += 1
+    groups, counts = summarize(modems)
+    faults = fault_rows(modems)
+    return {'meters_online': online, 'meters_offline': offline, 'meters_in_fault': len(faults),
+            'modems_read_fine': counts['with_meters'], 'modems_no_reply': counts['no_reply'],
+            'modems_empty_list': counts['no_meters'], 'modems_list_unread': counts['list_unread']}
 
 
 def read_one(broker, gwid, attempts, step='step6'):
@@ -285,12 +386,19 @@ def read_one(broker, gwid, attempts, step='step6'):
         return entry
     say(step, '%s: answered, %d meters on its own list -> group with_meters' % (gwid, len(meters)))
     for m in meters:
-        res, det, secs, _raw = read_meter(broker, gwid, m.get('serial'), m.get('model'), attempts)
+        res, det, secs, raw, used = read_meter(broker, gwid, m.get('serial'), m.get('model'), attempts)
+        cls = classify_meter(raw)
         entry['meter_reads'].append({'serial': str(m.get('serial')), 'model': m.get('model'),
-                                     'result': res, 'detail': det,
+                                     'result': res, 'detail': det, 'online': cls['online'],
+                                     'fault': cls['fault'], 'mtr_st': cls['mtr_st'],
+                                     'status_ok': cls['status_ok'], 'why': cls['why'], 'attempts': used,
                                      'seconds': round(secs, 2) if secs else None})
-        say(step, '%s/%s (%s): %s%s' % (gwid, m.get('serial'), m.get('model') or 'no model',
-                                        res, (' (%s)' % det) if det else ''))
+        say(step, '%s/%s (%s): %s%s -> %s%s%s' % (gwid, m.get('serial'), m.get('model') or 'no model',
+                                                  res, (' (%s)' % det) if det else '',
+                                                  'online' if cls['online'] else 'offline',
+                                                  (' MTR_ST=%s' % cls['mtr_st']) if cls['mtr_st'] is not None else '',
+                                                  (' FAULT: %s after %d attempt(s)' % (cls['fault'], used))
+                                                  if cls['fault'] else ''))
     return entry
 
 
@@ -433,13 +541,17 @@ def main(argv=None):
             topic = guard(prefix, first, 'cmd', payload)
             say('step5', 'topic: %s' % topic)
             say('step5', 'payload: %s' % json.dumps(payload, separators=(',', ':')))
-            result, detail, mrtt, raw = read_meter(broker, first, meter.get('serial'), meter.get('model'), args.attempts)
+            result, detail, mrtt, raw, used = read_meter(broker, first, meter.get('serial'),
+                                                         meter.get('model'), args.attempts)
             say('step5', 'result=%s%s after %s' % (result, (' (%s)' % detail) if detail else '',
                                                    ('%.2fs' % mrtt) if mrtt else ''))
             say('step5', 'raw meter reply: %s' % (raw[:900] if raw else 'no reply'))
+            cls = classify_meter(raw)
             report['modems'][first]['meter_reads'].append(
                 {'serial': str(meter.get('serial')), 'model': meter.get('model'), 'result': result,
-                 'detail': detail, 'seconds': round(mrtt, 2) if mrtt else None})
+                 'detail': detail, 'online': cls['online'], 'fault': cls['fault'],
+                 'mtr_st': cls['mtr_st'], 'status_ok': cls['status_ok'], 'why': cls['why'],
+                 'attempts': used, 'seconds': round(mrtt, 2) if mrtt else None})
         elif body is not None:
             say('step5', 'no meter read: %s is in group %s' % (first, group))
 
@@ -473,6 +585,8 @@ def main(argv=None):
     answered = [m for m in meters if m['result'] == 'answered']
     no_model = [m for m in meters if not (m.get('model') or '').strip()]
     elapsed = time.time() - started
+    tally = meter_tally(modems)
+    report['tally'] = tally
     report.update({'modems_asked': len(modems), 'modems_online': report['counts']['with_meters']
                    + report['counts']['no_meters'] + report['counts']['list_unread'],
                    'modems_offline': report['counts']['no_reply'],
@@ -489,6 +603,18 @@ def main(argv=None):
             % report['counts']['list_unread'])
     say('step7', 'meters asked %d: %d answered, %d failed, %d with no model'
         % (len(meters), len(answered), len(meters) - len(answered), len(no_model)))
+    say('step7', 'meters online %d, meters offline %d, meters in fault %d'
+        % (tally['meters_online'], tally['meters_offline'], tally['meters_in_fault']))
+    say('step7', 'modems read fine %d, modems with an empty list %d, modems with no reply %d, meters in fault %d'
+        % (tally['modems_read_fine'], tally['modems_empty_list'], tally['modems_no_reply'],
+           tally['meters_in_fault']))
+    faults = fault_rows(modems)
+    report['faults'] = faults
+    fstamped, flatest = write_faults_export(args.out_dir, faults)
+    report['faults_export'] = fstamped
+    report['faults_export_latest'] = flatest
+    say('step7', 'faults list: %d rows written to %s (and %s), separate from the no_meters list and from the '
+        'modems that did not answer' % (len(faults), os.path.abspath(fstamped), os.path.abspath(flatest)))
     say('step7', 'wall time %.1fs for %d modems = %.1f modems/min'
         % (elapsed, len(modems), report['modems_per_minute'] or 0))
     stamped, latest = write_no_meters_export(args.out_dir, groups['no_meters'])
