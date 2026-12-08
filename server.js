@@ -2553,9 +2553,12 @@ async function handleCore(req, res) {
             : jdb.prepare('SELECT id, mode, status, started_ms, ended_ms FROM runs ORDER BY id DESC LIMIT 1').get();
           if (!run) return json(res, 404, { error: 'no such run' });
           const gateways = jdb.prepare('SELECT result, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC').all(run.id);
-          const greasons = jdb.prepare("SELECT result, substr(coalesce(detail,''),1,80) AS reason, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC LIMIT 12").all(run.id);
+          // every reason, no cap: a capped list silently dropped categories and the list stopped adding up
+          const greasons = jdb.prepare("SELECT result, substr(coalesce(detail,''),1,80) AS reason, count(*) c FROM gateway_checks WHERE run_id=? GROUP BY 1,2 ORDER BY 3 DESC").all(run.id);
           const meters = jdb.prepare('SELECT result, count(*) c FROM meter_checks WHERE run_id=? GROUP BY result ORDER BY 2 DESC').all(run.id);
-          const mreasons = jdb.prepare("SELECT COALESCE(NULLIF(TRIM(mt.last_err),''), mc.result) AS reason, count(*) c FROM meter_checks mc LEFT JOIN meters mt ON mt.gwid=mc.gwid AND mt.serial=mc.serial WHERE mc.run_id=? GROUP BY 1 ORDER BY 2 DESC LIMIT 12").all(run.id);
+          // the reason is what this run's own check row recorded, the same source the run read uses, never the
+          // meter's stored last error: a meter that answered could still carry an old error and be counted wrong
+          const mreasons = jdb.prepare("SELECT COALESCE(NULLIF(TRIM(mc.detail),''), mc.result) AS reason, count(*) c FROM meter_checks mc WHERE mc.run_id=? GROUP BY 1 ORDER BY 2 DESC").all(run.id);
           const mtotal = jdb.prepare('SELECT count(*) c, count(DISTINCT gwid) g FROM meter_checks WHERE run_id=?').get(run.id);
           return json(res, 200, { run, gateways_by_result: gateways, gateway_reasons: greasons, meters_by_result: meters, meter_reasons: mreasons, meters_asked: mtotal.c, meter_gateways: mtotal.g });
         } catch (e) { return json(res, 500, { error: e.message }); }
