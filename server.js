@@ -173,6 +173,7 @@ const legacyReadSurvey = (name) => {
 // ---- the packaged night job: a read-only survey script run as a subprocess, never imported ----
 const NIGHT_SRC = path.join(__dirname, 'nightjob');
 const NIGHT_DIR = path.join(DATA_DIR, 'nightjob');
+const surveyState = { child: null, log: '', startedAt: '', exit: null };
 const NIGHT_FILES = ['xlabs_night_job.py', 'xlabs_night_job_config.json', 'xlabs_night_job_requirements.txt', 'gateways.txt', 'fleet-ids.txt', 'xlabs_night_job_seed.json', 'meter_map.csv', 'broker_read.py', 'fleet_sync.py'];
 const nightReady = () => {
   try {
@@ -182,6 +183,20 @@ const nightReady = () => {
     for (const f of NIGHT_FILES) {
       const d = path.join(NIGHT_DIR, f); const src = path.join(NIGHT_SRC, f);
       const refresh = f === 'xlabs_night_job.py' || f === 'broker_read.py' || f === 'meter_map.csv' || f === 'xlabs_night_job_config.json';
+      if (f === 'xlabs_night_job_config.json') {
+        // the image owns every key of the config except the broker credentials: a username or password written on
+        // the volume by hand is never overwritten by a deploy, so a deploy can never take the job's connection away
+        try {
+          let vol = {};
+          try { vol = JSON.parse(fs.readFileSync(d, 'utf8')) || {}; } catch {}
+          const img = JSON.parse(fs.readFileSync(src, 'utf8')) || {};
+          const merged = Object.assign({}, img);
+          for (const k of ['username', 'password']) if (String(vol[k] == null ? '' : vol[k]).trim()) merged[k] = vol[k];
+          const txt = JSON.stringify(merged, null, 1);
+          if (!fs.existsSync(d) || fs.readFileSync(d, 'utf8') !== txt) fs.writeFileSync(d, txt);
+        } catch (e) { console.error('nightjob config merge failed:', e.message); }
+        continue;
+      }
       if (!fs.existsSync(d)) fs.copyFileSync(src, d);
       else if (refresh) {
         try { const a = fs.readFileSync(src); const b = fs.readFileSync(d); if (!a.equals(b)) fs.copyFileSync(src, d); } catch {}
@@ -2391,6 +2406,72 @@ async function handleCore(req, res) {
       }
       // read-only: the fleet ids the night job polls, for a build that holds the upload key.
       // Same Bearer key as the upload routes, no session, no writes, nothing built.
+      // ---- Gateway survey: his own tool, run here. A list of gateways, split across N workers, read only. ----
+      if (p === '/api/survey/start' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (surveyState.child) return json(res, 409, { error: 'busy', message: 'في سيرفي شغال دلوقتي، استنى يخلص أو أوقفه' });
+        const b = await readBody(req, 20000);
+        const numbers = String(b.numbers || '').replace(/[^0-9,\-\s]/g, '').slice(0, 2000);
+        const suffix = String(b.suffix || '4GR4').replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || '4GR4';
+        const workers = Math.max(1, Math.min(50, Number(b.workers) || 5));
+        const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+        const timeout = num(b.timeout, 30, 1, 120), attempts = num(b.attempts, 1, 1, 5);
+        const meterTimeout = num(b.meter_timeout, 30, 1, 120), meterAttempts = num(b.meter_attempts, 1, 1, 5);
+        const dir = path.join(DATA_DIR, 'survey'); fs.mkdirSync(dir, { recursive: true });
+        const statePath = path.join(dir, 'state.json'), excelPath = path.join(dir, 'export.csv'), ctlPath = path.join(dir, 'control.json');
+        try { fs.unlinkSync(ctlPath); } catch {}
+        try { fs.unlinkSync(statePath); } catch {}
+        try { fs.unlinkSync(excelPath); } catch {}
+        const args = ['gateway_survey.py', '--numbers', numbers, '--suffix', suffix, '--workers', String(workers),
+          '--timeout', String(timeout), '--attempts', String(attempts), '--meter-timeout', String(meterTimeout),
+          '--meter-attempts', String(meterAttempts), '--out', statePath, '--excel', excelPath, '--control', ctlPath,
+          '--config', path.join(NIGHT_DIR, 'xlabs_night_job_config.json')];
+        const child = require('child_process').spawn('python3', args, { cwd: NIGHT_DIR, env: Object.assign({}, process.env) });
+        const logPath = path.join(dir, 'survey-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.log');
+        const out = fs.openSync(logPath, 'a');
+        child.stdout.on('data', (x) => { try { fs.writeSync(out, x); } catch {} });
+        child.stderr.on('data', (x) => { try { fs.writeSync(out, x); } catch {} });
+        surveyState.child = child; surveyState.log = logPath; surveyState.startedAt = new Date().toISOString();
+        child.on('close', (code) => { try { fs.closeSync(out); } catch {} surveyState.child = null; surveyState.exit = code; });
+        try { audit(user.email || 'admin', 'survey-start', 'survey', numbers, null, { suffix, workers }); } catch {}
+        return json(res, 200, { ok: true, numbers, suffix, workers, timeout, attempts, meter_timeout: meterTimeout, meter_attempts: meterAttempts });
+      }
+      if (p === '/api/survey/state' && method === 'GET') {
+        const dir = path.join(DATA_DIR, 'survey');
+        const statePath = path.join(dir, 'state.json'), excelPath = path.join(dir, 'export.csv');
+        let st = null;
+        try { st = JSON.parse(fs.readFileSync(statePath, 'utf8')); } catch {}
+        if (!st) return json(res, 200, { available: false, running: !!surveyState.child });
+        st.running = !!surveyState.child;
+        st.exit = surveyState.exit == null ? null : surveyState.exit;
+        st.excel = fs.existsSync(excelPath) ? { bytes: fs.statSync(excelPath).size, mtime: fs.statSync(excelPath).mtime.toISOString() } : null;
+        return json(res, 200, Object.assign({ available: true }, st));
+      }
+      if (p === '/api/survey/control' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 2000);
+        const dir = path.join(DATA_DIR, 'survey'); fs.mkdirSync(dir, { recursive: true });
+        const ctl = { paused: !!b.paused, stop: !!b.stop };
+        fs.writeFileSync(path.join(dir, 'control.json'), JSON.stringify(ctl));
+        if (ctl.stop && surveyState.child) { try { surveyState.child.kill('SIGTERM'); } catch {} }
+        return json(res, 200, Object.assign({ ok: true }, ctl));
+      }
+      if (p === '/api/survey/clear' && method === 'POST') {
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (surveyState.child) return json(res, 409, { error: 'busy' });
+        const dir = path.join(DATA_DIR, 'survey');
+        for (const f of ['state.json', 'export.csv', 'control.json']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+        for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) if (/\.w\d+\.json$/.test(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+        surveyState.exit = null;
+        return json(res, 200, { ok: true });
+      }
+      if (p === '/api/survey/export.xlsx' && method === 'GET') {
+        const csvPath = path.join(DATA_DIR, 'survey', 'export.csv');
+        if (!fs.existsSync(csvPath)) return json(res, 404, { error: 'مفيش تصدير لسه' });
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="gateway-survey.xlsx"', 'Cache-Control': 'no-store' });
+        return res.end(csvXlsxBuffer(fs.readFileSync(csvPath, 'utf8'), 'Gateway survey'));
+      }
       if (p === '/api/legacy/fleet-ids' && method === 'GET') {
         const ip = clientIp(req); if (readRateLimited(ip)) return json(res, 429, { error: 'too many attempts' });
         if (!ingestAuthorized(req)) { noteFail(ip, true); return json(res, 401, { error: 'unauthorized' }); }

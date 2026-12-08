@@ -495,7 +495,7 @@ function renderForceChange() {
 const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['daily', 'Daily Report', 'التقرير اليومي'],
   ['modems', 'Modems', 'المودمات'], ['meters', 'Meters', 'العدادات'], ['pulls', 'Pull log', 'سجل السحب'],
   ['users', 'Users', 'المستخدمين'], ['db', 'Database', 'قاعدة البيانات']];
-const TAB_SECTION = { dash: 'dash', 'legacy-dash': 'dash', legacy: 'daily', 'legacy-modems': 'modems', 'legacy-meters': 'meters', pulls: 'pulls', users: 'users', db: 'db' };
+const TAB_SECTION = { dash: 'dash', 'legacy-dash': 'dash', 'legacy-survey': 'dash', legacy: 'daily', 'legacy-modems': 'modems', 'legacy-meters': 'meters', pulls: 'pulls', users: 'users', db: 'db' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
 // projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
@@ -532,7 +532,7 @@ async function render() {
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacy, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacy, 'legacy-survey': viewLegacySurvey, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -894,6 +894,7 @@ function projNav() {
   const legList = h('div', { class: 'plist', id: 'leglist', hidden: !lo },
     [// owner request 2026-12-08: the Dashboard tab is gone from Legacy Modem; the counts it carried are
      // taken from somewhere else, so the section keeps Daily Report, Modems and Meters only
+      (state.me && state.me.role === 'admin') ? legItem('legacy-survey', 'Gateway survey') : null,
       canSection('modems') ? legItem('legacy-modems', 'Modems') : null,
       canSection('meters') ? legItem('legacy-meters', 'Meters') : null,
       canSection('daily') ? legItem('legacy', 'Daily Report') : null].filter(Boolean));
@@ -1199,6 +1200,133 @@ async function viewLegacyMeters() {
 }
 /* dashboard under Legacy Modem: totals are real, the online/offline split waits for its source (clear placeholder, no made-up numbers) */
 const dashPh = (what) => h('span', { class: 'muted' }, '—');
+/* Gateway survey: his own tool, here. A list of gateways read by N separate workers, five by default, each its
+   own connection; read only. The list comes from what he types in the numbers box, split across the workers. */
+const svParse = (text) => {
+  const out = []; const seen = new Set();
+  for (const part of String(text || '').replace(/\s+/g, '').split(',')) {
+    if (!part) continue;
+    const m = part.match(/^(\d+)-(\d+)$/);
+    if (m) {
+      const a = Number(m[1]); const b = Number(m[2]);
+      for (let n = Math.min(a, b); n <= Math.max(a, b); n++) if (!seen.has(n)) { seen.add(n); out.push(n); }
+      continue;
+    }
+    if (/^\d+$/.test(part) && !seen.has(Number(part))) { seen.add(Number(part)); out.push(Number(part)); }
+  }
+  return out;
+};
+const svId = (n, suffix) => 'XL' + String(n).padStart(5, '0') + '_' + suffix;
+const SV_PILL = (status, L) => {
+  const map = {
+    online: ['ok', L('أونلاين', 'Online')], partial: ['rev', L('جزئي', 'Partial')],
+    offline: ['unk', L('أوفلاين', 'Offline')], gateway_error: ['bad', L('خطأ مودم', 'Gateway error')],
+    unknown_gw: ['bad', L('رقم مش معروف', 'Unknown GW ID')], not_checked: ['', L('مش اتفحص', 'Not checked')],
+  };
+  const [cls, label] = map[status] || ['', status];
+  return h('span', { class: 'lpill ' + cls }, label);
+};
+async function viewLegacySurvey() {
+  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
+  const isAdmin = !!(state.me && state.me.role === 'admin');
+  const head = h('div', { class: 'hero' }, h('h1', {}, 'Gateway survey'),
+    h('div', { class: 'sub' }, L('يفحص قائمة موديمات واحد ورا التاني: الفيرموير، IMEI، ICCID، الإشارة، وقت التشغيل، وقراءة من كل عداد متسجل، ويتصدّر Excel بوقت القراءة. قراءة فقط، مفيش أي تغيير على الموديمات.',
+      'Check a list of gateways one by one for firmware, IMEI, ICCID, signal, uptime, and a reading from every configured meter, exported to Excel with the time of the reading. Read only, nothing on the gateways is changed.')));
+  if (!isAdmin) return [head, h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, L('الصفحة دي للأدمن بس.', 'this page is admin only.'))))];
+  const f = state.sv || (state.sv = { numbers: '1-5', suffix: '4GR4', workers: 5, timeout: 30, attempts: 1, meter_timeout: 30, meter_attempts: 1 });
+  const d = await api('/api/survey/state').catch(() => ({}));
+  const running = !!(d && d.running);
+  const ids = svParse(f.numbers).map((n) => svId(n, f.suffix || '4GR4'));
+  const field = (label, key, helper, type) => h('label', { style: 'display:flex;flex-direction:column;gap:4px;min-width:150px' },
+    h('span', { style: 'font-size:var(--fs-small);font-weight:600' }, label),
+    h('input', { class: 'inp', type: type || 'text', value: f[key], disabled: running ? true : null,
+      oninput: (e) => { f[key] = type === 'number' ? Number(e.currentTarget.value) : e.currentTarget.value; if (key === 'numbers' || key === 'suffix') render(); } }),
+    helper ? h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, helper) : null);
+  const go = async (url, body) => {
+    const r = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+      .then(async (x) => ({ ok: x.ok, j: await x.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} }));
+    state.svMsg = r.ok ? '' : (r.j.message || r.j.error || L('حصل خطأ', 'something went wrong'));
+    render();
+    if (r.ok) { const poll = () => setTimeout(async () => { render(); if (state.svBusy) poll(); }, 3000); state.svBusy = true; poll(); }
+  };
+  const form = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('الموديمات اللي هتتفحص', 'Gateways to check')), h('span', { class: 'meta' }, running ? L('شغال', 'running') : '')),
+    h('div', { class: 'cardbody' },
+      h('div', { style: 'display:flex;gap:var(--s-3);flex-wrap:wrap' },
+        field(L('أرقام الموديمات', 'Gateway numbers'), 'numbers', L('أرقام مفردة ومدى، بفواصل', 'Single numbers and ranges, separated by commas')),
+        field(L('لاحقة الموديل', 'Model suffix'), 'suffix', L('الجزء اللي بعد الشرطة، مثال 4GR4 أو RS44', 'The part after the underscore, e.g. 4GR4 or RS44')),
+        field(L('عدد الوركرز', 'Workers'), 'workers', L('كل وركر اتصاله لوحده', 'each worker its own connection'), 'number'),
+        field(L('مهلة رد المودم (ث)', 'Gateway reply timeout (s)'), 'timeout', null, 'number'),
+        field(L('محاولات لكل مودم', 'Attempts per gateway'), 'attempts', null, 'number'),
+        field(L('مهلة رد العداد (ث)', 'Meter reply timeout (s)'), 'meter_timeout', null, 'number'),
+        field(L('محاولات لكل عداد', 'Attempts per meter'), 'meter_attempts', null, 'number')),
+      h('p', { style: 'margin:var(--s-3) 0 0;font-size:var(--fs-small)' }, ids.length
+        ? L('المعاينة: ', 'preview: ') + fmt(ids.length) + ' ' + L('موديم', 'gateways') + ' · ' + ids[0] + ' ... ' + ids[ids.length - 1]
+        : L('اكتب أرقام أو مدى زي 1-500', 'type numbers or a range like 1-500')),
+      h('p', { class: 'muted', style: 'margin:var(--s-1) 0 0;font-size:var(--fs-tiny)' },
+        L('موديم ماردش على أي محاولة بيتسجل أوفلاين؛ أسوأ حالة لو كلهم أوفلاين حوالي ', 'a gateway that answers none of its attempts is recorded as offline; worst case if every gateway were offline about ')
+        + Math.round((ids.length / Math.max(1, Number(f.workers) || 5)) * ((Number(f.timeout) || 30) * (Number(f.attempts) || 1)) / 60) + ' ' + L('دقيقة', 'minutes')),
+      state.svMsg ? h('p', { class: 'notice' }, state.svMsg) : null,
+      h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)' },
+        h('button', { class: 'btn sm primary', type: 'button', disabled: running || !ids.length ? true : null,
+          onclick: () => go('/api/survey/start', f) }, L('ابدأ', 'Start')),
+        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { paused: !(d && d.paused) }) },
+          (d && d.paused) ? L('استمر', 'Resume') : L('وقفة', 'Pause')),
+        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { stop: true }) }, L('توقف', 'Stop')))));
+  if (!d || !d.available) return [head, form];
+  const c = d.counts || {}; const m = d.meters || {};
+  const pill = (label, value, cls) => h('span', { class: 'lpill ' + (cls || '') }, label + ' ' + fmt(value || 0));
+  const total = Number(d.total) || 0; const done = Number(d.done) || 0;
+  const bar = h('div', { style: 'height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin:var(--s-2) 0' },
+    h('div', { style: 'height:100%;width:' + (total ? Math.round((done / total) * 100) : 0) + '%;background:var(--accent)' }));
+  const flt = state.svFilter || 'all';
+  const rows = (d.gateways || []).filter((g) => {
+    const reads = g.reads || [];
+    if (flt === 'all') return true;
+    if (flt === 'problems') return g.status !== 'online';
+    if (flt === 'meter_timeout') return reads.some((r) => r.result === 'timeout');
+    if (flt === 'meter_error') return reads.some((r) => r.result !== 'answered' || r.fault);
+    return g.status === flt;
+  });
+  const body = rows.map((g) => {
+    const reads = g.reads || [];
+    return h('tr', {},
+      h('td', { dir: 'ltr' }, g.gwid),
+      h('td', { dir: 'ltr', style: 'font-size:var(--fs-small)' }, reads.length
+        ? reads.map((r) => 'reading meter ' + r.serial + ' (' + r.index + '/' + r.of + ')').join(' · ')
+        : (g.detail || '')),
+      h('td', {}, SV_PILL(g.status, L)));
+  });
+  const chips = [['all', L('الكل', 'All')], ['problems', L('المشاكل بس', 'Problems only')], ['offline', L('أوفلاين', 'Offline')],
+    ['partial', L('جزئي', 'Partial')], ['gateway_error', L('خطأ مودم', 'Gateway error')], ['meter_timeout', L('مهلة عداد', 'Meter timeout')],
+    ['meter_error', L('خطأ عداد', 'Meter error')], ['unknown_gw', L('رقم مش معروف', 'Unknown GW ID')], ['not_checked', L('مش اتفحص', 'Not checked')]];
+  const run = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('بيتفحص ', 'Checking ') + fmt(total) + ' ' + L('موديم', 'gateways')),
+      h('span', { class: 'meta' }, L('بدأ ', 'Started ') + String(d.started_at || '') + ' · ' + fmt(d.elapsed || 0) + 's')),
+    h('div', { class: 'cardbody' },
+      h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap' },
+        pill(L('أونلاين', 'online'), c.online, 'ok'), pill(L('جزئي', 'partial'), c.partial, 'rev'),
+        pill(L('أوفلاين', 'offline'), c.offline, 'unk'), pill(L('مش اتفحص', 'not checked'), c.not_checked, ''),
+        h('span', { class: 'muted' }, '·'), pill(L('عدادات ردت', 'meters answered'), m.answered, 'ok'),
+        pill(L('مهلة', 'timeout'), m.timeout, 'unk'), pill(L('خطأ', 'error'), m.error, 'bad')),
+      bar,
+      d.worker_state && d.worker_state.length ? h('p', { class: 'muted', style: 'font-size:var(--fs-tiny)' },
+        d.worker_state.map((w) => L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids)).join(' · ')) : null,
+      h('div', { class: 'toolbar', style: 'flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0' },
+        chips.map(([k, label]) => h('button', { class: 'btn sm' + (flt === k ? ' on' : ''), type: 'button', onclick: () => { state.svFilter = k; render(); } }, label)),
+        h('a', { class: 'btn sm', href: '/api/survey/export.xlsx' }, L('تصدير Excel', 'Export to Excel')),
+        h('button', { class: 'btn sm', type: 'button', disabled: running ? true : null, onclick: () => go('/api/survey/clear') }, L('مسح', 'Clear'))),
+      h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' },
+        h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Gateway')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الحالة', 'Status')))),
+        h('tbody', {}, body))))); 
+  const problems = (d.gateways || []).filter((g) => g.status !== 'online');
+  const side = h('div', { class: 'card' },
+    h('div', { class: 'cardhead' }, h('h3', {}, L('الموديمات والعدادات', 'Gateways and meters'))),
+    h('div', { class: 'cardbody' },
+      problems.length ? h('div', {}, problems.slice(0, 40).map((g) => h('div', { style: 'display:flex;justify-content:space-between;gap:var(--s-2);font-size:var(--fs-small)' },
+        h('span', { dir: 'ltr' }, g.gwid), SV_PILL(g.status, L)))) : h('p', { class: 'muted' }, L('مفيش مشاكل', 'No problems'))));
+  return [head, form, run, side];
+}
 async function viewLegacyDash() {
   // order fixed by the owner: header totals, then the Modems block, then the Meters block with its problem detail
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
