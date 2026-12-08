@@ -991,6 +991,74 @@ CREATE INDEX IF NOT EXISTS proj_upload_rows_u ON proj_upload_rows(upload_id);
 CREATE INDEX IF NOT EXISTS proj_upload_rows_p ON proj_upload_rows(project, problem);`);
 addCol('ALTER TABLE proj_upload_rows ADD COLUMN problem_label TEXT');
 addCol('ALTER TABLE proj_rows ADD COLUMN meter TEXT');
+// An upload writes the status onto the meter itself (proj_problems for the electric projects, water_problems for
+// Gardenia Water) so the project's meters screen shows it. Every change is recorded so deleting the batch puts the
+// meter back exactly as it was.
+addCol('ALTER TABLE proj_problems ADD COLUMN reason_raw TEXT');
+addCol('ALTER TABLE proj_problems ADD COLUMN src_upload INTEGER');
+addCol('ALTER TABLE water_problems ADD COLUMN problem_raw TEXT');
+addCol('ALTER TABLE proj_uploads ADD COLUMN matched INTEGER');
+addCol('ALTER TABLE proj_uploads ADD COLUMN unmatched INTEGER');
+db.exec(`CREATE TABLE IF NOT EXISTS proj_upload_applied(upload_id INTEGER NOT NULL, project TEXT NOT NULL, skey TEXT NOT NULL, serial TEXT, had INTEGER NOT NULL, prev_reason TEXT, prev_raw TEXT, prev_resolved INTEGER, prev_solved TEXT, prev_by TEXT, prev_updated TEXT, prev_status TEXT, applied TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(upload_id, project, skey))`);
+// every serial that belongs to a project, keyed so a typed number finds it with or without leading zeros (and SEE... by its digits)
+function uploadSerialIndex(pk) {
+  const idx = new Map();
+  const push = (v) => { const x = serialPlain(v); if (!x) return; const k = serialKey(pk, x); if (!idx.has(k)) idx.set(k, x); const d = x.replace(/[^0-9]/g, ''); if (d && !idx.has('#' + d)) idx.set('#' + d, x); };
+  try { for (const r of db.prepare("SELECT DISTINCT serial FROM proj_rows WHERE project=? AND serial IS NOT NULL AND serial<>''").all(pk)) push(r.serial); } catch {}
+  try { for (const r of db.prepare('SELECT serial FROM proj_meter_ref WHERE project=?').all(pk)) push(r.serial); } catch {}
+  try { for (const r of db.prepare('SELECT serial FROM proj_problems WHERE project=?').all(pk)) push(r.serial); } catch {}
+  if (pk === 'water') {
+    try { for (const r of db.prepare('SELECT serial FROM water_problems').all()) push(r.serial); } catch {}
+    try { for (const r of db.prepare("SELECT DISTINCT serial FROM shipments WHERE serial IS NOT NULL AND serial<>''").all()) push(r.serial); } catch {}
+  }
+  return idx;
+}
+function uploadSerialFind(pk, idx, typed) {
+  const v = serialPlain(typed); if (!v) return null;
+  const k = serialKey(pk, v); if (idx.has(k)) return idx.get(k);
+  const d = v.replace(/[^0-9]/g, ''); if (d && idx.has('#' + d)) return idx.get('#' + d);
+  return null;
+}
+function applyUploadStatus(pk, uploadId, records, by) {
+  const idx = uploadSerialIndex(pk); const seen = new Map(); let matched = 0, unmatched = 0;
+  for (const r of records) {
+    const sr = uploadSerialFind(pk, idx, r.serial);
+    if (!sr) { unmatched++; continue; }
+    matched++; if (!seen.has(sr)) seen.set(sr, { label: statusLabel(r.problem) || '', raw: String(r.problem == null ? '' : r.problem) });
+  }
+  const insA = db.prepare('INSERT OR REPLACE INTO proj_upload_applied(upload_id,project,skey,serial,had,prev_reason,prev_raw,prev_resolved,prev_solved,prev_by,prev_updated,prev_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  for (const [sr, v] of seen) {
+    const skey = serialKey(pk, sr);
+    if (pk === 'water') {
+      const p = db.prepare('SELECT problem, problem_raw, status, updated, source FROM water_problems WHERE serial=?').get(sr);
+      insA.run(uploadId, pk, skey, sr, p ? 1 : 0, p ? p.problem : null, p ? (p.problem_raw || null) : null, null, null, p ? (p.source || null) : null, p ? (p.updated || null) : null, p ? (p.status || null) : null);
+      db.prepare("INSERT INTO water_problems(serial,problem,problem_raw,status,updated,source) VALUES(?,?,?,'open',?,?) ON CONFLICT(serial) DO UPDATE SET problem=excluded.problem, problem_raw=excluded.problem_raw, status='open', updated=excluded.updated, source=excluded.source")
+        .run(sr, v.label || v.raw, v.raw || null, now, 'upload #' + uploadId);
+    } else {
+      const p = db.prepare('SELECT reason, reason_raw, resolved, solved_reason, by_user, updated FROM proj_problems WHERE project=? AND serial=?').get(pk, sr);
+      insA.run(uploadId, pk, skey, sr, p ? 1 : 0, p ? p.reason : null, p ? (p.reason_raw || null) : null, p ? (p.resolved ? 1 : 0) : null, p ? (p.solved_reason || null) : null, p ? (p.by_user || null) : null, p ? (p.updated || null) : null, null);
+      db.prepare('INSERT INTO proj_problems(project,serial,reason,reason_raw,resolved,by_user,updated,src_upload) VALUES(?,?,?,?,0,?,?,?) ON CONFLICT(project,serial) DO UPDATE SET reason=excluded.reason, reason_raw=excluded.reason_raw, resolved=0, by_user=excluded.by_user, updated=excluded.updated, src_upload=excluded.src_upload')
+        .run(pk, sr, v.label || v.raw, v.raw || null, by, now, uploadId);
+    }
+  }
+  return { matched, unmatched, meters: seen.size };
+}
+function undoUploadStatus(uploadId) {
+  const rows = db.prepare('SELECT * FROM proj_upload_applied WHERE upload_id=?').all(uploadId);
+  for (const a of rows) {
+    if (a.project === 'water') {
+      if (a.had) db.prepare('UPDATE water_problems SET problem=?, problem_raw=?, status=?, updated=?, source=? WHERE serial=?').run(a.prev_reason, a.prev_raw, a.prev_status, a.prev_updated, a.prev_by, a.serial);
+      else db.prepare('DELETE FROM water_problems WHERE serial=?').run(a.serial);
+    } else if (a.had) {
+      db.prepare('UPDATE proj_problems SET reason=?, reason_raw=?, resolved=?, solved_reason=?, by_user=?, updated=?, src_upload=NULL WHERE project=? AND serial=?').run(a.prev_reason, a.prev_raw, a.prev_resolved, a.prev_solved, a.prev_by, a.prev_updated, a.project, a.serial);
+    } else {
+      db.prepare('DELETE FROM proj_problems WHERE project=? AND serial=?').run(a.project, a.serial);
+    }
+  }
+  db.prepare('DELETE FROM proj_upload_applied WHERE upload_id=?').run(uploadId);
+  return rows.length;
+}
 db.exec(`CREATE TABLE IF NOT EXISTS solved_shipments(project TEXT NOT NULL, id TEXT NOT NULL, serial TEXT, unit TEXT, amount REAL, tx TEXT, solved_at TEXT, day TEXT, reopened_at TEXT, PRIMARY KEY(project, id));`);
 // Rule: a shipment present in the previous pull of the SAME project and gone from the new one = recharged = solved (history kept in audit)
 function markSolved(project, prevRows, newIds, day) {
@@ -1253,7 +1321,7 @@ function projTotals(project) {
   return { day: d, totals: [sh, mt, pm, ps] };
 }
 // Electricity dashboard: same numbers/shape as water, problems come only from the technician records (proj_problems)
-function projProbMap(pr) { return new Map(db.prepare('SELECT serial, reason, resolved, solved_reason FROM proj_problems WHERE project=?').all(pr).map((x) => [x.serial, x])); }
+function projProbMap(pr) { return new Map(db.prepare('SELECT serial, reason, reason_raw, resolved, solved_reason, by_user, updated, src_upload FROM proj_problems WHERE project=?').all(pr).map((x) => [x.serial, x])); }
 function projReports(pr) {
   const days = db.prepare('SELECT DISTINCT day FROM proj_rows WHERE project=? ORDER BY day').all(pr).map((x) => x.day); const pm = projProbMap(pr); const q = db.prepare('SELECT serial, unit, amount, tx FROM proj_rows WHERE project=? AND day=?');
   return days.map((d) => buildReport(q.all(pr, d).map((r) => { const e = r.serial && pm.get(r.serial); return { serial: r.serial, unit: r.unit, amount: r.amount, date: r.tx, problem: e ? (e.resolved ? SOLVED_KEY : e.reason) : 'N-A' }; }), d));
@@ -1265,7 +1333,7 @@ function projMeterLists(pr, dayWant) {
   const day = okDay ? want : (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; if (!day) return { day: null, meters: [] };
   const pm = projProbMap(pr); const by = new Map();
   for (const r of db.prepare('SELECT serial, unit, amount FROM proj_rows WHERE project=? AND day=?').all(pr, day)) { const k = r.serial || ('u:' + (r.unit || '')); const e = by.get(k) || { serial: r.serial || '', unit: r.unit || '', shipments: 0, amount: 0 }; e.shipments++; e.amount += Number(r.amount) || 0; by.set(k, e); }
-  return { day, meters: [...by.values()].map((m) => { const e = pm.get(m.serial); return Object.assign(m, e ? { group: e.resolved ? 'success' : 'field', reason: e.reason, solved_reason: e.solved_reason } : { group: 'progress' }); }) };
+  return { day, meters: [...by.values()].map((m) => { const e = pm.get(m.serial); return Object.assign(m, e ? { group: e.resolved ? 'success' : 'field', reason: e.reason, reason_raw: e.reason_raw || '', solved_reason: e.solved_reason, by_user: e.by_user || '', updated: e.updated || '', from_upload: !!e.src_upload } : { group: 'progress' }); }) };
 }
 // ---------- helpers ----------
 const hashPass = (pw) => { const salt = crypto.randomBytes(16); const h = crypto.scryptSync(pw, salt, 64); return salt.toString('hex') + ':' + h.toString('hex'); };
@@ -1584,6 +1652,7 @@ function problemMeters(date) {
   const by = new Map(); const man = manualSet(true);
   for (const x of db.prepare(`SELECT serial, unit, COUNT(*) n FROM shipments WHERE date=? AND serial IN (SELECT serial FROM visits WHERE manual=1 AND resolved=0) AND ${NOSTATUS} GROUP BY serial, unit`).all(date)) by.set(x.serial, { serial: x.serial, unit: x.unit, shipments: x.n, problem: 'manual-unresolved', top: 99999 });
   for (const x of rows) { if (man.has(x.serial)) continue; const e = by.get(x.serial) || { serial: x.serial, unit: x.unit, shipments: 0, problem: x.problem, top: 0 }; e.shipments += x.n; if (x.n > e.top) { e.top = x.n; e.problem = canonProblem(x.problem); e.unit = x.unit || e.unit; } by.set(x.serial, e); }
+  try { for (const x of db.prepare("SELECT serial, problem, problem_raw FROM water_problems WHERE status='open' AND source LIKE 'upload #%'").all()) { const e = by.get(x.serial); if (e) { e.problem = x.problem; e.problem_raw = x.problem_raw || ''; } else by.set(x.serial, { serial: x.serial, unit: '', shipments: 0, problem: x.problem, problem_raw: x.problem_raw || '', top: -1 }); } } catch {}
   return [...by.values()].map(({ top, ...e }) => e).sort((a, b) => b.shipments - a.shipments || String(a.serial).localeCompare(String(b.serial)));
 }
 function visitsList() {
@@ -3198,7 +3267,7 @@ async function handleCore(req, res) {
       if (p === '/api/proj-meter' && method === 'GET') { // lookup: a meter's charges in the project's latest pull + its current state
         const pr = String(url.searchParams.get('project') || ''); const typed = normDigits(String(url.searchParams.get('serial') || '')).trim(); const hits = ELEC_REASONS[pr] ? serialResolve(pr, typed) : []; const sr = hits[0] || typed; if (!ELEC_REASONS[pr] || !typed) return json(res, 400, { error: 'اختار المشروع ورقم العداد' });
         const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; const ssm = new Map(db.prepare('SELECT id, state, reason FROM proj_ship_status WHERE project=? AND serial=?').all(pr, sr).map((x) => [x.id, x])); const ships = (d ? db.prepare('SELECT id, unit, amount, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : []).map((x) => ({ ...x, st: ssm.get(x.id) || null }));
-        const st = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
+        const st = db.prepare('SELECT reason, reason_raw, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr) || null; return json(res, 200, { project: pr, serial: sr, day: d, shipments: ships, state: st });
       }
       if (p === '/api/proj-meter' && method === 'POST') {
         const b = await readBody(req); const pr = String(b.project || ''); const bTyped = normDigits(String(b.serial || '')).trim(); const sr = (ELEC_REASONS[pr] ? (serialResolve(pr, bTyped)[0] || bTyped) : bTyped); const state = String(b.state || ''); const reason = String(b.reason || '').trim();
@@ -3248,7 +3317,7 @@ async function handleCore(req, res) {
           out.recharges = db.prepare('SELECT id, tx, amount, recharged, docstatus, gone FROM recharges WHERE serial=? ORDER BY tx DESC LIMIT 100').all(sr);
         } else {
           const d = (db.prepare('SELECT MAX(day) d FROM proj_rows WHERE project=?').get(pr) || {}).d; out.day = d; out.shipments = d ? db.prepare('SELECT id, amount, unit, recharged, docstatus, tx FROM proj_rows WHERE project=? AND day=? AND serial=? ORDER BY tx DESC').all(pr, d, sr) : [];
-          const q = db.prepare('SELECT reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr); out.problem = q ? { state: q.resolved ? 'solved' : 'problem', reason: q.reason, solved_reason: q.solved_reason, by: q.by_user, updated: q.updated } : null;
+          const q = db.prepare('SELECT reason, reason_raw, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? AND serial=?').get(pr, sr); out.problem = q ? { state: q.resolved ? 'solved' : 'problem', reason: q.reason, reason_raw: q.reason_raw || '', solved_reason: q.solved_reason, by: q.by_user, updated: q.updated } : null;
           out.history = db.prepare("SELECT at, actor, action, old, new FROM audit WHERE entity='proj-meter' AND key=? ORDER BY id DESC LIMIT 100").all(pr + ':' + sr);
         }
         out.units = [...new Set(out.shipments.map((x) => x.unit).filter(Boolean))];
@@ -3265,7 +3334,7 @@ async function handleCore(req, res) {
       }
       if (p === '/api/proj-meters' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
-        return json(res, 200, { list: db.prepare('SELECT serial, reason, resolved, solved_reason, by_user, updated, solved_at FROM proj_problems WHERE project=? ORDER BY resolved, updated DESC LIMIT 500').all(pr) });
+        return json(res, 200, { list: db.prepare('SELECT serial, reason, reason_raw, resolved, solved_reason, by_user, updated, solved_at, src_upload FROM proj_problems WHERE project=? ORDER BY resolved, updated DESC LIMIT 500').all(pr) });
       }
       // ---- uploaded meter/problem lists (additive: nothing here reads or writes the ERP rows, proj_problems or the numbers) ----
       if (p === '/api/proj-upload' && method === 'POST') {
@@ -3282,21 +3351,24 @@ async function handleCore(req, res) {
         if (!parsed.records.length) return json(res, 400, { error: 'مفيش صفوف فيها بيانات في الملف' });
         const problems = [...new Set(parsed.records.map((r) => r.problem).filter(Boolean))];
         const labels = [...new Set(parsed.records.map((r) => statusLabel(r.problem)).filter(Boolean))];
-        db.exec('BEGIN'); let id;
+        db.exec('BEGIN'); let id; let applied = { matched: 0, unmatched: 0, meters: 0 };
         try {
           id = Number(db.prepare('INSERT INTO proj_uploads(project,by_user,filename,fmt,headers,rows,problems) VALUES(?,?,?,?,?,?,?)')
             .run(pr, (user && (user.email || user.name)) || '', name, isXlsx ? 'xlsx' : 'csv', JSON.stringify(parsed.used), parsed.records.length, problems.length).lastInsertRowid);
           const ir = db.prepare('INSERT INTO proj_upload_rows(upload_id,project,serial,modem,problem,problem_label,note,row_no) VALUES(?,?,?,?,?,?,?,?)');
           for (const r of parsed.records) ir.run(id, pr, r.serial, r.modem, r.problem, statusLabel(r.problem), r.note, r.row_no);
+          const ap = applyUploadStatus(pr, id, parsed.records, (user && (user.email || user.name)) || '');
+          db.prepare('UPDATE proj_uploads SET matched=?, unmatched=? WHERE id=?').run(ap.matched, ap.unmatched, id);
           db.exec('COMMIT');
+          applied = ap;
         } catch (e) { try { db.exec('ROLLBACK'); } catch {} return json(res, 400, { error: e.message }); }
         try { audit((user && user.email) || '', 'proj-upload', 'proj-upload', pr + ':' + id, null, { rows: parsed.records.length, problems: problems.length, file: name }); } catch {}
-        return json(res, 200, { ok: true, id, project: pr, rows: parsed.records.length, problems, labels, headers: parsed.used, missing: parsed.missing, format: isXlsx ? 'xlsx' : 'csv' });
+        return json(res, 200, { ok: true, id, project: pr, rows: parsed.records.length, problems, labels, headers: parsed.used, missing: parsed.missing, format: isXlsx ? 'xlsx' : 'csv', matched: applied.matched, unmatched: applied.unmatched, matched_meters: applied.meters });
       }
       if (p === '/api/proj-uploads' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || '');
         if (!UPLOAD_PROJECTS.includes(pr)) return json(res, 400, { error: 'مشروع غلط' });
-        const batches = db.prepare('SELECT id, at, by_user, filename, fmt, rows, problems FROM proj_uploads WHERE project=? ORDER BY id DESC LIMIT 200').all(pr);
+        const batches = db.prepare('SELECT id, at, by_user, filename, fmt, rows, problems, matched, unmatched FROM proj_uploads WHERE project=? ORDER BY id DESC LIMIT 200').all(pr);
         const counts = db.prepare("SELECT COALESCE(NULLIF(TRIM(problem_label),''),NULLIF(TRIM(problem),''),'') AS problem, count(*) AS c FROM proj_upload_rows WHERE project=? GROUP BY 1 ORDER BY 2 DESC").all(pr);
         const total = db.prepare('SELECT count(*) AS c FROM proj_upload_rows WHERE project=?').get(pr).c;
         const distinct = db.prepare("SELECT COUNT(DISTINCT LTRIM(TRIM(serial),'0')) AS c FROM proj_upload_rows WHERE project=?").get(pr).c;
@@ -3319,10 +3391,11 @@ async function handleCore(req, res) {
         const id = Number(url.searchParams.get('id') || 0);
         const b = id ? db.prepare('SELECT id, project, filename, rows FROM proj_uploads WHERE id=?').get(id) : null;
         if (!b) return json(res, 404, { error: 'الدفعة مش موجودة' });
-        db.prepare('DELETE FROM proj_upload_rows WHERE upload_id=?').run(id);
-        db.prepare('DELETE FROM proj_uploads WHERE id=?').run(id);
-        try { audit(user.email || '', 'proj-upload-delete', 'proj-upload', b.project + ':' + id, { rows: b.rows, file: b.filename }, null); } catch {}
-        return json(res, 200, { ok: true, id, deleted: b.rows });
+        let restored = 0;
+        try { db.exec('BEGIN'); restored = undoUploadStatus(id); db.prepare('DELETE FROM proj_upload_rows WHERE upload_id=?').run(id); db.prepare('DELETE FROM proj_uploads WHERE id=?').run(id); db.exec('COMMIT'); }
+        catch (e) { try { db.exec('ROLLBACK'); } catch {} return json(res, 400, { error: e.message }); }
+        try { audit(user.email || '', 'proj-upload-delete', 'proj-upload', b.project + ':' + id, { rows: b.rows, file: b.filename, meters_restored: restored }, null); } catch {}
+        return json(res, 200, { ok: true, id, deleted: b.rows, meters_restored: restored });
       }
       if (p === '/api/proj-dashboard' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
@@ -3373,8 +3446,8 @@ async function handleCore(req, res) {
         const NM = { water: 'Gardenia Water', station: 'Gardenia Station', sherouk: 'West Sherouk City', narges: 'Narges & Yasmin', taj: 'Taj City' };
         let date = ''; const rows = [];
         for (const k of keys) {
-          if (k === 'water') { const d = latestShipDate() || ''; if (d) { date = d; for (const x of problemMeters(d)) rows.push({ project: NM[k], serial: x.serial, unit: x.unit, problem: x.problem, shipments: x.shipments }); } }
-          else { const L = projMeterLists(k, url.searchParams.get('date')); if (L.day && !date) date = L.day; for (const m of L.meters.filter((x) => x.group === 'field')) rows.push({ project: NM[k], serial: m.serial, unit: m.unit, problem: m.reason || '', shipments: m.shipments }); }
+          if (k === 'water') { const d = latestShipDate() || ''; if (d) { date = d; for (const x of problemMeters(d)) rows.push({ project: NM[k], serial: x.serial, unit: x.unit, problem: x.problem, problem_raw: x.problem_raw || '', shipments: x.shipments }); } }
+          else { const L = projMeterLists(k, url.searchParams.get('date')); if (L.day && !date) date = L.day; for (const m of L.meters.filter((x) => x.group === 'field')) rows.push({ project: NM[k], serial: m.serial, unit: m.unit, problem: m.reason || '', problem_raw: m.reason_raw || '', shipments: m.shipments }); }
         }
         if (url.searchParams.get('format') === 'csv') {
           const withP = pk === 'all'; const lines = [[...(withP ? ['Project'] : []), 'Meter Serial Number', 'Customer Units', 'Problem', 'Charges'], ...rows.map((x) => [...(withP ? [x.project] : []), x.serial, x.unit, x.problem, x.shipments])];

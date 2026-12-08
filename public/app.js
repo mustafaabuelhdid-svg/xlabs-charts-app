@@ -555,6 +555,10 @@ async function waterReasonAdmin() {
   return h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('details', { class: 'pf-admin' }, h('summary', {}, 'إدارة الأسباب (للأدمن)'), block('problem', 'أسباب لم يُحل'), block('solved', 'أسباب تم الحل'), e2)));
 }
 async function viewDash() {
+  const out = await viewDashBase();
+  try { return [...(Array.isArray(out) ? out : [out]), await uploadCard('water')]; } catch { return out; }
+}
+async function viewDashBase() {
   await waterReasonsLoad();
   const d = await api('/api/dashboard' + (pdate('water') ? `?date=${encodeURIComponent(pdate('water'))}` : ''));
   setPdate('water', d.date);
@@ -662,7 +666,7 @@ async function pendingView() {
   out.append(find);
   if (d && d.available) {
     const SB = { success: ['ok', 'تم الحل'], field: ['bad', 'لم يُحل'] };
-    const cols = [{ h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'تاريخ الشحنة', v: (x) => String(x.sdate || '').slice(0, 40), num: true }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: 'الحالة', v: () => '', node: (x) => { x._c = x._c || meterCtl(x.serial, { state: x.status === 'success' || x.status === 'field' ? x.status : '', note: '' }); return x._c.st; } }, { h: 'نوع المشكلة', v: () => '', node: (x) => x._c.nt }, { h: '', v: () => '', node: (x) => h('span', { class: 'ship-act' }, x._c.btn, x._c.msg) }];
+    const cols = [{ h: 'رقم العداد', v: (x) => serialDisp(pk, x.serial), num: true }, { h: 'تاريخ الشحنة', v: (x) => String(x.sdate || '').slice(0, 40), num: true }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }, { h: 'الحالة', v: () => '', node: (x) => { x._c = x._c || meterCtl(x.serial, { state: x.status === 'success' || x.status === 'field' ? x.status : '', note: '' }); return x._c.st; } }, { h: 'نوع المشكلة', v: () => '', node: (x) => x._c.nt }, { h: '', v: () => '', node: (x) => h('span', { class: 'ship-act' }, x._c.btn, x._c.msg) }];
     const lt = listTable(d.rows, cols, { filter: [['all', 'الكل'], ['success', 'تم الحل'], ['field', 'لم يُحل'], ['none', 'بدون حالة']], test: (x, f) => (f === 'none' ? !x.status : x.status === f) });
     out.append(h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'العدادات اللي جاري العمل عليها'), h('span', { class: 'meta' }, dlNum(`${fmt(d.shipments)} شحنة`, 'progress', 'shipments', '', 'inhead'), ' · ', dlNum(`${fmt(d.meters)} عداد`, 'progress', 'meters', '', 'inhead'))), h('div', { class: 'cardbody' }, h('p', { class: 'rd-sub' }, 'ابحث برقم العداد، اختار حالته ونوع المشكلة واضغط حفظ. العداد بيروح تم الحل أو لم يُحل.'), lt))); }
   return out;
@@ -733,7 +737,7 @@ function listTable(rows, cols, opts = {}) {
 // "Problem meter serials sheet" card: one project (pk) or all of them; always shown, even with zero counts
 async function problemSheetCard(pk) {
   const d = await api('/api/problem-sheet?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : '')); const all = pk === 'all';
-    const cols = [...(all ? [{ h: 'المشروع', v: (x) => x.project }] : []), { h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
+    const cols = [...(all ? [{ h: 'المشروع', v: (x) => x.project }] : []), { h: 'رقم العداد', v: (x) => x.serial, num: true }, { h: 'الوحدة', v: (x) => x.unit }, { h: 'المشكلة', v: (x) => PLABEL[x.problem] || x.problem, node: (x) => { const lab = PLABEL[x.problem] || x.problem || ''; return x.problem_raw && x.problem_raw !== lab ? [h('div', {}, lab), h('div', { class: 'muted', style: 'font-size:var(--fs-small)', dir: 'ltr', title: x.problem_raw }, x.problem_raw)] : lab; } }, { h: 'عدد الشحنات', v: (x) => x.shipments, num: true }];
   return { d, card: h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'شيت عدادات المشاكل'), h('span', { class: 'meta' }, h('a', { class: 'btn sm', href: '/api/problem-sheet?format=csv&project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : ''), download: '' }, 'تنزيل CSV'))),
     h('div', { class: 'cardbody' }, statChips([['عدد العدادات', d.meters], ['إجمالي الشحنات', d.shipments]]), listTable(d.rows || [], cols))) };
 }
@@ -1360,7 +1364,7 @@ async function uploadCard(pk) {
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || 'error');
       st.problem = '';
-      st.msg = L('اترفع ' + fmt(j.rows) + ' صف · ' + (j.problems || []).length + ' مشكلة مختلفة', 'Uploaded ' + fmt(j.rows) + ' rows · ' + (j.problems || []).length + ' different problems');
+      st.msg = L('اترفع ' + fmt(j.rows) + ' صف · ' + (j.problems || []).length + ' مشكلة مختلفة · ' + fmt(j.matched) + ' صف لقى عداد في المشروع (' + fmt(j.matched_meters) + ' عداد) · ' + fmt(j.unmatched) + ' صف مفيش له عداد هنا', 'Uploaded ' + fmt(j.rows) + ' rows · ' + (j.problems || []).length + ' problems · ' + fmt(j.matched) + ' rows matched a meter in this project (' + fmt(j.matched_meters) + ' meters) · ' + fmt(j.unmatched) + ' rows matched nothing here');
       toast(L('الملف اترفع', 'File uploaded')); await render();
     } catch (e) { st.msg = e.message || 'error'; msg.textContent = st.msg; btn.disabled = false; }
   } }, L('ارفع الملف', 'Upload'));
@@ -1378,8 +1382,8 @@ async function uploadCard(pk) {
     : h('p', { class: 'notice' }, st.problem ? L('مفيش صفوف بالمشكلة دي.', 'No rows with this problem.') : L('لسه مفيش ملف مرفوع للمشروع ده. ارفع شيت الإكسل أو الـCSV فوق.', 'No file uploaded for this project yet. Upload the Excel or CSV sheet above.'));
   const batches = (d.batches || []).length
     ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' },
-      h('thead', {}, h('tr', {}, [L('الملف', 'File'), L('الوقت (UTC)', 'Time (UTC)'), L('صفوف', 'Rows'), L('مشاكل', 'Problems'), L('رفعه', 'Uploaded by'), ''].map((x) => h('th', {}, x)))),
-      h('tbody', {}, (d.batches || []).map((b) => h('tr', {}, h('td', { dir: 'ltr' }, b.filename || ''), h('td', { dir: 'ltr' }, String(b.at || '').slice(0, 16)), h('td', { class: 'num' }, fmt(b.rows)), h('td', { class: 'num' }, fmt(b.problems)), h('td', {}, b.by_user || ''),
+      h('thead', {}, h('tr', {}, [L('الملف', 'File'), L('الوقت (UTC)', 'Time (UTC)'), L('صفوف', 'Rows'), L('مشاكل', 'Problems'), L('على عداد', 'On a meter'), L('رفعه', 'Uploaded by'), ''].map((x) => h('th', {}, x)))),
+      h('tbody', {}, (d.batches || []).map((b) => h('tr', {}, h('td', { dir: 'ltr' }, b.filename || ''), h('td', { dir: 'ltr' }, String(b.at || '').slice(0, 16)), h('td', { class: 'num' }, fmt(b.rows)), h('td', { class: 'num' }, fmt(b.problems)), h('td', { class: 'num' }, b.matched == null ? '—' : fmt(b.matched) + ' / ' + fmt(b.rows)), h('td', {}, b.by_user || ''),
         h('td', {}, admin ? h('button', { class: 'btn sm', type: 'button', onclick: async () => {
           if (!confirm(L('تمسح الدفعة دي وكل صفوفها؟', 'Delete this upload and all its rows?'))) return;
           try { await api('/api/proj-upload-batch?id=' + b.id, { method: 'DELETE' }); toast(L('اتمسحت', 'Deleted')); await render(); } catch (e) { alert(e.message || 'error'); }
@@ -1538,13 +1542,13 @@ async function viewProjTab(kind, pk) {
   const p = PROJECTS.find((x) => x.key === pk); const tb = (cols, rows) => h('div', { class: 'tscroll' }, h('table', { class: 'tbl mini' }, h('thead', {}, h('tr', {}, cols.map((x) => h('th', {}, x)))), h('tbody', {}, rows)));
   const card = (title, body) => h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, title)), h('div', { class: 'cardbody' }, body));
   const f = (v) => { try { const o = JSON.parse(v); return o ? (o.state === 'solved' ? 'تم الحل' : o.state === 'problem' ? 'لم يُحل' : o.state || '') + (o.reason ? ' · ' + o.reason : '') : '—'; } catch { return v || '—'; } };
-  const seeMeter = (serial) => h('a', { href: '#', dir: 'ltr', onclick: (e) => { e.preventDefault(); state.tab = 'dash'; state.tabAnim = true; state.pendingSearch = serial; render(); } }, serial);
+  const seeMeter = (serial) => h('a', { href: '#', dir: 'ltr', onclick: (e) => { e.preventDefault(); state.tab = 'dash'; state.tabAnim = true; state.pendingSearch = serial; render(); } }, serialDisp(pk, serial));
   if (kind === 'meters') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => !m.resolved); const by = {}; L.forEach((m) => { by[m.reason] = (by[m.reason] || 0) + 1; });
     const sheet = (await problemSheetCard(pk)).card;
     return [h('div', { class: 'hero' }, h('h1', {}, 'عدادات المشاكل · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد لسه لم يُحل')),
       sheet,
       Object.keys(by).length ? card('حسب السبب', tb(['السبب', 'العدادات'], Object.entries(by).map(([k, v]) => h('tr', {}, h('td', {}, k), h('td', { class: 'num' }, fmt(v)))))) : null,
-      L.length ? card('العدادات', tb(['العداد', 'السبب', 'آخر تحديث', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : null]; }
+      L.length ? card('العدادات', tb(['العداد', 'السبب', 'آخر تحديث', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason || '', m.reason_raw && m.reason_raw !== m.reason ? h('div', { class: 'muted', style: 'font-size:var(--fs-small)', dir: 'ltr', title: m.reason_raw }, m.reason_raw) : null), h('td', { dir: 'ltr' }, (m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : null]; }
   if (kind === 'visits') { const L = (await api('/api/proj-meters?project=' + pk)).list.filter((m) => m.resolved);
     return [h('div', { class: 'hero' }, h('h1', {}, 'زيارات الفنيين · ' + p.name), h('div', { class: 'sub' }, L.length + ' عداد اتحل')),
       L.length ? card('العدادات اللي اتحلت', tb(['العداد', 'سبب المشكلة', 'سبب الحل', 'تاريخ الحل', 'بواسطة'], L.map((m) => h('tr', {}, h('td', {}, seeMeter(m.serial)), h('td', {}, m.reason || ''), h('td', {}, m.solved_reason || ''), h('td', { dir: 'ltr' }, (m.solved_at || m.updated || '').slice(0, 16)), h('td', {}, m.by_user || ''))))) : card('العدادات اللي اتحلت', h('p', { class: 'notice' }, 'مفيش عدادات اتحلت لسه.'))]; }
