@@ -2297,6 +2297,15 @@ async function handleCore(req, res) {
         if (!text) return json(res, 404, { error: 'no readout file for run ' + row.id });
         return json(res, 200, { run_id: row.id, mode: row.mode, readout: JSON.parse(text) });
       }
+      if (p === '/api/night/fleet-ids' && method === 'GET') {
+        // read-only: the fleet list the job actually polls, one id per line
+        if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const fp = path.join(NIGHT_DIR, 'fleet-ids.txt');
+        let text = '';
+        try { text = fs.readFileSync(fp, 'utf8'); } catch (e) { return json(res, 404, { error: 'no fleet list', detail: e.message }); }
+        const ids = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        return json(res, 200, { count: ids.length, bytes: text.length, ids });
+      }
       if (p === '/api/night/run-report' && method === 'GET') {
         // read-only: what one run ended as, modems and meters, with the reasons grouped by kind
         if (user.role !== 'admin') return json(res, 403, { error: 'admin only' });
