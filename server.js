@@ -2185,6 +2185,27 @@ setTimeout(function scanIdentityFix() {
 function scanReadState() {
   try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scan', 'state.json'), 'utf8')); } catch { return null; }
 }
+// A pass that was killed (the app restarted under it, or it was stopped hard) leaves the run marked unfinished, and the
+// Retry button refuses to start on an unfinished run. This closes it out from the run's own state file: nothing is read
+// from any modem and no meter answer is touched. Only a killed retry pass is closed; a killed first pass keeps the
+// modems it never read, which are not a retry target.
+function scanCloseRetry(done) {
+  const finish = () => { if (done) done(); };
+  try {
+    const dir = path.join(DATA_DIR, 'scan'); const sp = path.join(dir, 'state.json');
+    if (!fs.existsSync(sp) || SCAN.child) return finish();
+    const st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    if (!st || st.finished === true || !st.retry) return finish();
+    const child = spawn('python3', [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--close', '--state', sp, '--out-dir', dir], { cwd: __dirname, env: Object.assign({}, process.env) });
+    SCAN.child = child;
+    child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 400)));
+    child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
+    child.on('exit', (code) => { console.log('scan close exit ' + code); SCAN.child = null; finish(); });
+    child.on('error', (e) => { console.error('scan close failed: ' + e.message); SCAN.child = null; finish(); });
+  } catch (e) { console.error('scanCloseRetry failed:', e.message); finish(); }
+}
+// At boot: a retry pass that was killed under a restart is closed out, so the Retry button works again.
+setTimeout(function scanCloseKilledRetry() { scanCloseRetry(); }, 4000);
 // The modem column of a sheet, found by itself (owner 2026-12-09: the modem column is not necessarily the first
 // one, its header can be written in any spelling, and the position does not matter).
 // 1. a header cell that names it: modem / modems / modem no / gateway / gwid / مودم / موديم and the like
@@ -2816,7 +2837,12 @@ async function handleCore(req, res) {
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         const dir = path.join(DATA_DIR, 'scan');
         try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'control.json'), JSON.stringify({ stop: true })); } catch {}
-        if (SCAN.child) { try { SCAN.child.kill('SIGTERM'); } catch {} }
+        if (SCAN.child) {
+          const child = SCAN.child;
+          // a killed pass is closed out once the child is gone, so the Retry button can start again
+          child.once('exit', () => setTimeout(() => scanCloseRetry(), 500));
+          try { child.kill('SIGTERM'); } catch {}
+        } else scanCloseRetry();
         return json(res, 200, { ok: true });
       }
       if (p === '/api/scan/locations' && method === 'GET') {

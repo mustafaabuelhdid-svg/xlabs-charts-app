@@ -12,8 +12,10 @@ What it proves, and nothing else:
 """
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -194,6 +196,85 @@ def retry_case():
     return fails
 
 
+def stop_case():
+    """Stopping a pass: a stop signal finishes the reads in flight and writes the run as finished, so the Retry
+    button works again. A pass that is killed hard is closed out by --close from its own state."""
+    fails = []
+
+    def check(ok, msg):
+        print(('  ok   ' if ok else '  FAIL ') + msg)
+        if not ok:
+            fails.append(msg)
+
+    ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4']
+    gateways = {i: {'meters': [1, 2]} for i in ids}
+    for i in ids[:2]:
+        gateways[i] = {'meters': [1, 2], 'mute': {'1': 100}}      # meter 1 never answers, so a retry has targets
+    tmp = tempfile.mkdtemp()
+    state = os.path.join(tmp, 'state.json')
+    opts = type('O', (), {})()
+    opts.workers, opts.attempts, opts.timeout, opts.meter_timeout = 2, 1, 1.0, 1.0
+    opts.state, opts.out_dir, opts.control, opts.run_id = state, tmp, '', 'test'
+    r1 = ss.Runner(ids, opts)
+    r1.broker = FakeBroker(gateways)
+    r1.run()
+    first = json.load(open(state, encoding='utf-8'))
+    serials_before = sorted((r['gwid'], str(m['serial'])) for r in first['rows'] for m in r['meters'])
+    not_answered_before = sum(1 for r in first['rows'] for m in r['meters'] if not m.get('online'))
+    check(first['finished'] and not_answered_before == 2, 'the first pass leaves two meters unanswered (%d)' % not_answered_before)
+
+    class SlowBroker(FakeBroker):
+        def request(self, *a, **k):
+            time.sleep(0.6)
+            return FakeBroker.request(self, *a, **k)
+
+    opts.attempts = 10
+    r2 = ss.Runner.from_state(opts)
+    r2.broker = SlowBroker(gateways)
+    ss.install_stop_handler(r2)
+    th = threading.Thread(target=r2.run_retry, args=(10,))
+    th.start()
+    time.sleep(0.5)
+    os.kill(os.getpid(), signal.SIGTERM)          # the Stop button's own signal
+    th.join(30)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, signal.SIG_DFL)
+    stopped_state = json.load(open(state, encoding='utf-8'))
+    check(not th.is_alive() and r2.stopped, 'the stop signal ends the pass instead of killing the process')
+    check(stopped_state['finished'] is True and stopped_state['retry']['active'] is False
+          and stopped_state['retry']['step'] == 'stopped', 'the run is written as finished and the retry as stopped: %s'
+          % ({'finished': stopped_state['finished'], 'step': stopped_state['retry']['step']},))
+    check(sorted((r['gwid'], str(m['serial'])) for r in stopped_state['rows'] for m in r['meters']) == serials_before,
+          'no meter was dropped or added by the stop')
+    check(os.path.exists(os.path.join(tmp, 'meters.csv')), 'the meters sheet was written again on the way out')
+
+    # a pass killed hard (no signal handler): the run stays unfinished, and --close sets it right from the state
+    killed = json.load(open(state, encoding='utf-8'))
+    killed['finished'] = False
+    killed['retry'] = {'active': True, 'runs': 1, 'attempts': 10, 'step': 'meters_timeout', 'step_index': 3, 'steps': 4,
+                       'step_total': 2, 'step_done': 1, 'counts': {'meters_timeout': 2}}
+    json.dump(killed, open(state, 'w', encoding='utf-8'))
+    os.unlink(os.path.join(tmp, 'meters.csv'))
+    rc = ss.close_stopped(type('O', (), {'state': state, 'out_dir': tmp})())
+    closed = json.load(open(state, encoding='utf-8'))
+    check(rc == 0 and closed['finished'] is True and closed['retry']['active'] is False and closed['retry']['step'] == 'stopped',
+          '--close marks a killed retry pass finished, so the Retry button can start again')
+    check(sorted((r['gwid'], str(m['serial'])) for r in closed['rows'] for m in r['meters']) == serials_before
+          and sum(1 for r in closed['rows'] for m in r['meters'] if m.get('online')) == len(serials_before) - not_answered_before,
+          '--close touches no meter answer')
+    check(os.path.exists(os.path.join(tmp, 'meters.csv')), '--close writes the meters sheet from the state')
+
+    # a killed first pass is left alone: its never-read modems are not a retry target
+    firstpass = json.load(open(state, encoding='utf-8'))
+    firstpass['finished'] = False
+    firstpass['retry'] = None
+    json.dump(firstpass, open(state, 'w', encoding='utf-8'))
+    ss.close_stopped(type('O', (), {'state': state, 'out_dir': tmp})())
+    check(json.load(open(state, encoding='utf-8'))['finished'] is False, '--close leaves a killed first pass as it is')
+    print()
+    return fails
+
+
 def main():
     ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4', 'XL00005_4GR4']
     gateways = {
@@ -281,6 +362,8 @@ def main():
     fails += identity_case()
     print('== the Retry button')
     fails += retry_case()
+    print('== stopping a pass')
+    fails += stop_case()
     if fails:
         print('FAILED: %d' % len(fails))
         for f in fails:

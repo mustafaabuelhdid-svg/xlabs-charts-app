@@ -28,6 +28,7 @@ import json
 import os
 import queue
 import re
+import signal
 import sys
 import threading
 import time
@@ -35,6 +36,20 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import broker as br  # noqa: E402  (Broker, payloads, classify_meter, guard)
+
+def install_stop_handler(runner):
+    """A stop signal (the Stop button, or the app being shut down under the pass) ends the pass the same way the
+    stop control file does: the reads already in flight finish, then the run is written as finished. Without this a
+    kill leaves the run marked unfinished, and the Retry button refuses to start on an unfinished run."""
+    def on_stop(signum, _frame):
+        runner.stopped = True
+        print('stop signal %s: finishing the reads in flight' % signum, flush=True)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(s, on_stop)
+        except (ValueError, OSError):
+            pass
+
 
 INFO_KEYS = {
     'firmware': ('fw', 'firmware', 'fw_ver', 'firmware_version', 'ver'),
@@ -663,6 +678,34 @@ class Runner:
         return self.write_exports()
 
 
+def close_stopped(args):
+    """A pass that was killed (the app restarted under it, or it was stopped hard) leaves the run marked unfinished,
+    and the Retry button refuses to start on an unfinished run. This closes it out from what its own state file already
+    holds: nothing is read from any modem, no meter answer is touched, and the sheets are written again from the state.
+    Only a killed retry pass is closed. A killed first pass is left as it is, because the modems it never read are not
+    a retry target."""
+    with open(args.state, encoding='utf-8') as f:
+        st = json.load(f)
+    if st.get('finished') is True or not st.get('retry'):
+        print('close: nothing to close (finished=%s, retry=%s)' % (st.get('finished'), bool(st.get('retry'))), flush=True)
+        return 0
+    r = Runner.from_state(args)
+    # the state file is the authority for what the run was: keep its own run id and worker count in the written state
+    r.o.run_id = st.get('run_id') or getattr(r.o, 'run_id', '') or ''
+    r.o.workers = st.get('workers') or getattr(r.o, 'workers', None) or 10
+    info = dict(st.get('retry') or {})
+    info.update({'active': False, 'step': 'stopped'})
+    r.retry_info = info
+    r.stopped = True
+    r.finished = True
+    r.write_state()
+    r.write_exports()
+    meters = [m for row in r.rows for m in (row.get('meters') or [])]
+    print('close: the retry pass is closed as stopped: %d modems, %d meters answered, %d not answered'
+          % (len(r.rows), sum(1 for m in meters if m.get('online')), sum(1 for m in meters if not m.get('online'))), flush=True)
+    return 0
+
+
 def reclassify(args):
     """One-time: apply the meter identity rule to a finished run that was read before the rule existed. A meter whose
     stored reading names another meter (MTR_ID) stops counting as answered; nothing is read from any modem."""
@@ -763,6 +806,7 @@ def main(argv=None):
                     help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
     ap.add_argument('--reclassify', action='store_true', help='apply the meter identity rule to the finished run in --state, reading nothing')
     ap.add_argument('--finish', action='store_true', help='with --reclassify: mark the run finished again (it was finished when the pass began)')
+    ap.add_argument('--close', action='store_true', help='close out a retry pass that was killed: mark the run finished from its own state, read nothing')
     ap.add_argument('--probe', default='', help='read ONE modem and its meters once and write every raw reply to probe-<id>.json; touches no run data')
     ap.add_argument('--state', required=True)
     ap.add_argument('--out-dir', default='')
@@ -780,9 +824,12 @@ def main(argv=None):
         return run_probe(args)
     if args.reclassify:
         return reclassify(args)
+    if args.close:
+        return close_stopped(args)
 
     if args.retry:
         runner = Runner.from_state(args)
+        install_stop_handler(runner)
         user = os.environ.get('MQTT_USER') or ''
         password = os.environ.get('MQTT_PASS') or ''
         broker = br.Broker(args.host, args.port, args.prefix, user, password)
@@ -806,6 +853,7 @@ def main(argv=None):
     if not ids and args.numbers:
         ids = build_ids(parse_numbers(args.numbers), args.suffix)
     runner = Runner(ids, args)
+    install_stop_handler(runner)
     if not ids:
         runner.error = 'no modems in the request'
         runner.finished = True
