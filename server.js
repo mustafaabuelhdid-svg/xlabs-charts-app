@@ -2189,7 +2189,6 @@ async function handleCore(req, res) {
         const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows; const proj = Array.isArray(body) || !body.project ? 'water' : String(body.project).trim().toLowerCase(); const psrc = proj === 'water' ? 'erp-puller' : 'erp-puller:' + proj.slice(0, 20);
         const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
         const reject = (why) => { db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(cairoDay(), Array.isArray(rows) ? rows.length : 0, 0, 0, 0, psrc, 'rejected', why.slice(0, 200)); return json(res, 422, { ok: false, rejected: true, reason: why }); };
-        if (proj === 'water') return json(res, 410, { error: 'water is the legacy section and was removed' });
         if (proj !== 'water' && !PROJ_KEYS.includes(proj)) return reject('unknown project ' + proj.slice(0, 30) + ' (use ' + ['water', ...PROJ_KEYS].join('/') + ')');
         if (!Array.isArray(rows) || !rows.length || rows.length > 60000) return reject('need rows[] (1..60000)');
         const keys = Object.keys(rows[0] || {}); const bodyCols = Array.isArray(body.columns) ? body.columns : keys;
@@ -2253,7 +2252,6 @@ async function handleCore(req, res) {
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 4_000_000); const rows = Array.isArray(body) ? body : body.rows;
         const proj = Array.isArray(body) ? '' : String(body.project || '').trim().toLowerCase();
-        if (proj === 'water') return json(res, 410, { error: 'water is the legacy section and was removed' });
         if (!PROJ_KEYS.includes(proj)) return json(res, 400, { error: 'project must be one of ' + PROJ_KEYS.join('/') });
         if (!Array.isArray(rows) || !rows.length || rows.length > 20000) return json(res, 400, { error: 'need rows[] (1..20000) of {serial, problem, unit?}' });
         const seen = new Set(); const clean = [];
