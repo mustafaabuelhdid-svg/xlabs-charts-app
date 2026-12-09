@@ -85,6 +85,25 @@ def run_case(ids, gateways, workers=10, attempts=3, delay=0.02):
     return snap, rows, fb, elapsed, writes, res, met, dispatch
 
 
+def one_pass_case():
+    """attempts=1: the whole list once, nothing retried, and the sheet still one row per modem."""
+    ids = ['XL00001_4GR4', 'XL00002_4GR4']
+    gateways = {'XL00001_4GR4': {'silent': True}, 'XL00002_4GR4': {'meters': [201]}}
+    snap, rows, fb, elapsed, writes, res, met, dispatch = run_case(ids, gateways, attempts=1)
+    fails = []
+    if dispatch != ids:
+        fails.append('one pass only, in the input order: %s' % (dispatch,))
+    if snap['rows'][0]['status'] == 'online' or snap['rows'][0]['attempts'] != 1:
+        fails.append('with one attempt the silent modem is left as it is: %s' % (snap['rows'][0]['status'],))
+    if [r['الموديم'] for r in rows] != ids:
+        fails.append('the sheet carries both modems in order: %s' % ([r['الموديم'] for r in rows],))
+    for f in fails:
+        print('  FAIL ' + f)
+    if not fails:
+        print('  ok   attempts=1 is a single pass over the list, nothing retried, both modems in the sheet')
+    return fails
+
+
 def main():
     ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4', 'XL00005_4GR4']
     gateways = {
@@ -121,7 +140,24 @@ def main():
           % [(m['serial'], m['online']) for m in m4])
     check(snap['rows'][2]['meters_total'] == 0, 'the silent modem has no meters recorded (unknown, not zero)')
 
-    check(dispatch == ids, 'the queue handed the modems out in the input order: %s' % (dispatch,))
+    # phase one takes the whole list once, in the order it came in, and retries nothing inside the pass
+    check(dispatch[:5] == ids, 'phase one took the whole list once, in the input order: %s' % (dispatch[:5],))
+    # then only what failed is taken again, in the same order: attempt two over all of it, attempt three after
+    check(dispatch[5:] == ['XL00003_4GR4', 'XL00004_4GR4', 'XL00003_4GR4', 'XL00004_4GR4'],
+          'phase two took only the two that failed, in the input order, attempt two then attempt three: %s' % (dispatch[5:],))
+    check(snap['phase'] == 3 and snap['phases'] == 3,
+          'the state says which phase it is on: %s of %s' % (snap.get('phase'), snap.get('phases')))
+    info_calls = {}
+    for c in fb.calls:
+        if c[3] == 'info':
+            info_calls[c[1]] = info_calls.get(c[1], 0) + 1
+    check(info_calls.get('XL00001_4GR4') == 1,
+          'a modem that came through whole in phase one is asked once and never again: %s' % (info_calls.get('XL00001_4GR4'),))
+    check(info_calls.get('XL00003_4GR4') == 3, 'the silent modem is asked three times in all: %s' % (info_calls.get('XL00003_4GR4'),))
+    check(info_calls.get('XL00004_4GR4') == 3,
+          'the modem that lost a meter is asked three times in all: %s' % (info_calls.get('XL00004_4GR4'),))
+    check([r['الموديم'] for r in rows] == ids,
+          'the sheet still carries one row per modem, in the order he put them in: %s' % ([r['الموديم'] for r in rows],))
     serial_est = 0.02 * (3 + 1 + 3 + (3 + 2 + 2) + 2 + 3)  # rough: sum of calls in the worst case
     check(elapsed < 1.0, 'ten workers overlap: the run took %.2fs' % elapsed)
     check(len(writes) >= 5, 'the state file was written %d times during the run' % len(writes))

@@ -2604,7 +2604,7 @@ async function handleCore(req, res) {
         if (!st) return json(res, 200, { running: !!SCAN.child, state: null });
         if (String(url.searchParams.get('lean') || '') === '1') {
           const rows = (st.rows || []).filter((r) => r.status !== 'pending').map((r) => ({ idx: r.idx, gwid: r.gwid, status: r.status, attempts: r.attempts, meters_total: r.meters_total, meters_ok: r.meters_ok, detail: r.detail, seconds: r.seconds }));
-          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
+          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
         }
         return json(res, 200, { running: !!SCAN.child, state: st });
       }

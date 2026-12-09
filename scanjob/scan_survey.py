@@ -6,8 +6,11 @@ it whole - its info, the modem's own meter list, then one read per meter on that
 one. So the modems are taken one after another in the order they came in, up to N are in flight at once, no modem
 is ever split between two workers, and the order of the list is the order of the sheet.
 
-A modem that will not come through gets THREE whole attempts (each attempt is the whole modem from the top),
-then it is recorded as failed and the run moves on to the next one. The run never stops because of one modem.
+The run is two phases. Phase one takes the whole list once: every modem gets a single attempt, in order, and
+nothing is retried inside the pass, so a modem that is down never holds the queue. Only after the whole list has
+been through does phase two take the ones that failed, again in the order they came in: one pass for attempt two
+over all of them, and one last pass for attempt three over whatever is still down. Three whole attempts at most
+for a modem, and the run never stops because of one modem.
 
 Results are written to the state file the moment a modem finishes, so the page shows them as they arrive, and the
 export carries exactly the modems that came in, in the order they came in: none added, none dropped.
@@ -103,9 +106,13 @@ class Runner:
         self.ids = list(ids)
         self.o = opts
         self.broker = broker
-        self.q = queue.Queue()
-        for i, gid in enumerate(self.ids):
-            self.q.put((i, gid))
+        self.order = [(i, gid) for i, gid in enumerate(self.ids)]
+        self.q = queue.Queue()          # one queue object, filled again for each pass
+        self.best = {}                  # idx -> the best record any attempt of that modem produced
+        self.phase = 0                  # which attempt number is running now: 1 is the first pass over the list
+        self.phases = max(1, int(getattr(self.o, 'attempts', 3) or 3))
+        self.phase_total = len(self.order)
+        self.phase_done = 0
         self.lock = threading.Lock()
         self.wlock = threading.Lock()   # one writer at a time: the state and the sheets
         self.rows = [{'idx': i, 'gwid': gid, 'status': 'pending', 'attempts': 0, 'meters_total': 0,
@@ -132,6 +139,8 @@ class Runner:
                 'ok': sum(1 for r in rows if r['status'] == 'online'),
                 'failed': sum(1 for r in rows if r['status'] in ('failed', 'offline', 'gateway_error', 'unknown_gw')),
                 'elapsed': round(time.time() - self.started_ms, 1),
+                'phase': self.phase, 'phases': self.phases, 'phase_retry': self.phase > 1,
+                'phase_total': self.phase_total, 'phase_done': self.phase_done,
                 'in_flight': sorted(flight, key=lambda x: x['idx']),
                 'rows': rows,
             }
@@ -254,54 +263,55 @@ class Runner:
         rec['ok'] = ok_all
         return rec
 
-    def survey_modem(self, idx, gwid):
+    def one_attempt(self, idx, gwid, attempt):
+        """One whole attempt at one modem, and nothing more. The row keeps the best of every attempt it has had:
+        a later attempt never throws away a meter that already answered."""
         with self.lock:
-            self.rows[idx]['status'] = 'running'
-            self.rows[idx]['started_at'] = now_iso()
+            row = self.rows[idx]
+            row['status'] = 'running'
+            row['started_at'] = row.get('started_at') or now_iso()
         self.write_state()
         started = time.time()
-        best = None
-        attempts = 0
-        for attempt in range(1, self.o.attempts + 1):
-            attempts = attempt
-            if self.stopped:
-                break
-            rec = self.one_pass(idx, gwid, attempt)
-            # keep the best of what came back: a later attempt never throws away a meter that answered
-            if best is None:
-                best = rec
-            else:
-                best['firmware'] = best['firmware'] or rec['firmware']
-                best['imei'] = best['imei'] or rec['imei']
-                best['iccid'] = best['iccid'] or rec['iccid']
-                best['signal'] = best['signal'] if best['signal'] is not None else rec['signal']
-                best['uptime'] = best['uptime'] or rec['uptime']
-                if rec['meters']:
-                    merged = {m['serial']: m for m in best['meters']}
-                    for m in rec['meters']:
-                        old = merged.get(m['serial'])
-                        if not old or (m['online'] and not old.get('online')):
-                            merged[m['serial']] = m
-                    best['meters'] = list(merged.values())
-                best['detail'] = rec['detail'] or best['detail']
-                best['status'] = rec['status'] or best['status']
-                best['ok'] = best['ok'] or rec['ok']
-            self.write_state()
-            if rec['ok']:
-                break
+        rec = self.one_pass(idx, gwid, attempt)
+        best = self.best.get(idx)
+        if best is None:
+            best = rec
+        else:
+            best['firmware'] = best['firmware'] or rec['firmware']
+            best['imei'] = best['imei'] or rec['imei']
+            best['iccid'] = best['iccid'] or rec['iccid']
+            best['signal'] = best['signal'] if best['signal'] is not None else rec['signal']
+            best['uptime'] = best['uptime'] or rec['uptime']
+            if rec['meters']:
+                merged = {m['serial']: m for m in best['meters']}
+                for m in rec['meters']:
+                    old = merged.get(m['serial'])
+                    if not old or (m['online'] and not old.get('online')):
+                        merged[m['serial']] = m
+                best['meters'] = list(merged.values())
+            best['detail'] = rec['detail'] or best['detail']
+            best['status'] = rec['status'] or best['status']
+            best['ok'] = best['ok'] or rec['ok']
+        self.best[idx] = best
         with self.lock:
             row = self.rows[idx]
             row.update({'status': ('stopped' if self.stopped and not best['ok']
                                    else ('online' if best['ok'] else (best['status'] or 'failed'))),
-                        'attempts': attempts, 'detail': best['detail'],
+                        'attempts': attempt, 'detail': best['detail'],
                         'meters': best['meters'], 'meters_total': len(best['meters']),
                         'meters_ok': sum(1 for m in best['meters'] if m.get('online')),
                         'firmware': best['firmware'], 'imei': best['imei'], 'iccid': best['iccid'],
                         'signal': best['signal'], 'uptime': best['uptime'],
-                        'seconds': round(time.time() - started, 1), 'finished_at': now_iso()})
+                        'seconds': round((row.get('seconds') or 0) + (time.time() - started), 1),
+                        'finished_at': now_iso(),
+                        # what decides a retry: the modem came through whole, every meter on it answered.
+                        # It is kept apart from the status the page shows, so a modem that answered with a
+                        # meter missing is still taken again in the next phase.
+                        'answered_all': bool(best['ok'])})
         self.clear_flight(idx)
         self.write_state()
         self.write_exports()
+        return bool(best['ok'])
 
     def worker(self):
         while not self.stopped:
@@ -310,7 +320,7 @@ class Runner:
             except queue.Empty:
                 return
             try:
-                self.survey_modem(idx, gwid)
+                self.one_attempt(idx, gwid, self.phase)
             except Exception as exc:  # one modem never stops the run
                 with self.lock:
                     self.rows[idx].update({'status': 'failed', 'detail': 'خطأ: %s' % exc,
@@ -318,6 +328,8 @@ class Runner:
                 self.clear_flight(idx)
                 self.write_state()
             finally:
+                with self.lock:
+                    self.phase_done += 1
                 self.q.task_done()
 
     def fail_all(self, msg):
@@ -331,9 +343,20 @@ class Runner:
         self.write_state()
         self.write_exports()
 
-    def run(self):
+    def _refill(self, items):
+        """Fill the one queue again for the next pass, so the object itself stays the same."""
+        with self.q.mutex:
+            self.q.queue.clear()
+        for it in items:
+            self.q.put(it)
+
+    def run_phase(self, items, attempt):
+        """One pass over these modems, in this order, on the worker pool. Nothing is retried inside the pass."""
+        self.phase = attempt
+        self.phase_total = len(items)
+        self.phase_done = 0
+        self._refill(items)
         self.write_state()
-        self.write_exports()
         threads = [threading.Thread(target=self.worker, daemon=True) for _ in range(max(1, self.o.workers))]
         for t in threads:
             t.start()
@@ -347,6 +370,29 @@ class Runner:
                             self.stopped = True
                 except Exception:
                     pass
+        self.write_state()
+
+    def still_down(self):
+        """The modems that did not come through whole, in the order they were given."""
+        with self.lock:
+            return sorted([(r['idx'], r['gwid']) for r in self.rows if not r.get('answered_all')])
+
+    def run(self):
+        """Phase one takes the whole list once, in order. Then only what failed is taken again, in the same
+        order: one pass for attempt two over every one of them, and one last pass for attempt three over what
+        is still down. A modem gets three attempts at most, spread across the phases, never inline."""
+        self.write_state()
+        self.write_exports()
+        self.run_phase(list(self.order), 1)
+        for attempt in range(2, self.phases + 1):
+            if self.stopped:
+                break
+            left = self.still_down()
+            if not left:
+                break
+            print('phase %d: %d modems still down, taken again in the order they came in' % (attempt, len(left)),
+                  flush=True)
+            self.run_phase(left, attempt)
         with self.lock:
             self.finished = True
         self.write_state()
@@ -366,7 +412,8 @@ def main(argv=None):
     ap.add_argument('--numbers', default='', help='single numbers and ranges, e.g. 1,2,5-9')
     ap.add_argument('--suffix', default='4GR4')
     ap.add_argument('--workers', type=int, default=10)
-    ap.add_argument('--attempts', type=int, default=3, help='whole attempts per modem, then it is left')
+    ap.add_argument('--attempts', type=int, default=3,
+                    help='whole attempts per modem at most: one pass over the whole list, then the failed ones again')
     ap.add_argument('--timeout', type=float, default=20.0, help='one reply wait for info and the meter list')
     ap.add_argument('--meter-timeout', type=float, default=30.0, help='one reply wait for a meter read')
     ap.add_argument('--state', required=True)

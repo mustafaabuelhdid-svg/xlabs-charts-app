@@ -1187,10 +1187,13 @@ async function viewScan() {
     chips.replaceChildren(...[
       ['إجمالي', st ? st.total : 0], ['خلص', st ? st.done : 0], ['تمام', st ? st.ok : 0],
       ['فشل', st ? st.failed : 0], ['ثانية', st ? Math.round(st.elapsed || 0) : 0], ['وركرز', st ? st.workers : Number(wrkIn.value) || 10],
+      ...(st && st.phase ? [['مرحلة', st.phase + '/' + (st.phases || 1)]] : []),
     ].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, fmt(v)), h('span', {}, k))));
     const fl = (st && st.in_flight) || [];
-    flight.textContent = fl.length ? ('شغال دلوقتي: ' + fl.map((x) => x.gwid + ' (محاولة ' + x.attempt + ' · ' + x.step + ')').join(' · '))
-      : (running ? 'بيبدأ...' : (st && st.finished ? 'خلص المسح' : ''));
+    // which phase he is watching: the first pass over the whole list, then the pass over what failed
+    const ph = (st && st.phase) ? ('المرحلة ' + st.phase + ' من ' + (st.phases || 1) + (st.phase_retry ? ' (إعادة اللي فشل)' : ' (المرور الأول)') + ' · ' + fmt(st.phase_done || 0) + '/' + fmt(st.phase_total || 0)) : '';
+    flight.textContent = (ph ? ph + ' · ' : '') + (fl.length ? ('شغال دلوقتي: ' + fl.map((x) => x.gwid + ' (محاولة ' + x.attempt + ' · ' + x.step + ')').join(' · '))
+      : (running ? 'بيبدأ...' : (st && st.finished ? 'خلص المسح' : '')));
     if (st && st.error) flight.textContent = st.error;
   }
 
@@ -1257,7 +1260,7 @@ async function viewScan() {
   });
 
   const card = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'المسح الجديد'), h('span', { class: 'meta' }, '3 محاولات لكل موديم · الترتيب محفوظ · الرن مايقفش')),
+    h('div', { class: 'cardhead' }, h('h3', {}, 'المسح الجديد'), h('span', { class: 'meta' }, 'مرور أول على القايمة كلها، وبعدين المرحلة التانية للموديمات اللي فشلت · 3 محاولات كحد أقصى · الترتيب محفوظ')),
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
