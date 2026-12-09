@@ -2226,7 +2226,8 @@ function locModemValues(metersCsv, loc) {
   for (const r of rows.slice(1)) { if (!r[0]) continue; if (!per.has(r[0])) per.set(r[0], []); per.get(r[0]).push(locValue(loc, r[1])); }
   const out = new Map(); let multi = 0;
   for (const [modem, vals] of per) {
-    const bs = vals.filter((v) => v[1] === 'building' || v[1] === 'building_na').map((v) => v[0]);
+    const bs = vals.filter((v) => v[1] === 'building').map((v) => v[0]); // a literal #N/A is not a building when a real one exists
+    if (!bs.length && vals.some((v) => v[1] === 'building_na')) { out.set(modem, '#N/A'); continue; }
     if (bs.length) {
       const cnt = new Map(); for (const b of bs) cnt.set(b, (cnt.get(b) || 0) + 1);
       let best = bs[0]; for (const [b, n] of cnt) if (n > cnt.get(best)) best = b;
