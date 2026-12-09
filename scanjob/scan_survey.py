@@ -858,8 +858,8 @@ def main(argv=None):
     ap.add_argument('--workers', type=int, default=10)
     ap.add_argument('--attempts', type=int, default=3,
                     help='whole attempts per modem at most: one pass over the whole list, then the failed ones again')
-    ap.add_argument('--timeout', type=float, default=20.0, help='one reply wait for info and the meter list')
-    ap.add_argument('--meter-timeout', type=float, default=60.0, help='one reply wait for a meter read')
+    ap.add_argument('--timeout', type=float, default=30.0, help='the most one reply wait for info and the meter list may be; the per-attempt steps are 8, 12 then 30 seconds')
+    ap.add_argument('--meter-timeout', type=float, default=60.0, help='the most one meter read may wait; the per-attempt steps are 40, 50 then 60 seconds')
     ap.add_argument('--retry', action='store_true',
                     help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
     ap.add_argument('--reclassify', action='store_true', help='apply the meter identity rule to the finished run in --state, reading nothing')

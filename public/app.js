@@ -1310,8 +1310,8 @@ async function viewScan() {
   // Owner request 2026-12-09: the two reply waits belong to the Retry flow only. A normal Start run keeps the standard
   // settings and shows nothing new; pressing Retry opens this box with the modem seconds and the meter seconds, and he
   // sets them before the pass starts.
-  const retryMtIn = h('input', { class: 'inp', type: 'number', min: '5', max: '120', step: '1', value: '20', style: 'max-width:90px', title: 'How long one modem gets to answer during the retry' });
-  const retryMtrIn = h('input', { class: 'inp', type: 'number', min: '10', max: '300', step: '1', value: '60', style: 'max-width:90px', title: 'How long one meter gets to answer during the retry' });
+  const retryMtIn = h('input', { class: 'inp', type: 'number', min: '5', max: '30', step: '1', value: '30', style: 'max-width:90px', title: 'How long one modem gets to answer during the retry: at most 30 seconds' });
+  const retryMtrIn = h('input', { class: 'inp', type: 'number', min: '10', max: '60', step: '1', value: '60', style: 'max-width:90px', title: 'How long one meter gets to answer during the retry: at most 60 seconds' });
   const retryBox = h('div', { class: 'toolbar', style: 'justify-content:flex-start;display:none' },
     h('span', { class: 'lbl' }, 'Modem seconds'), retryMtIn,
     h('span', { class: 'lbl' }, 'Meter seconds'), retryMtrIn,
@@ -1422,8 +1422,8 @@ async function viewScan() {
     if (!(n >= 1 && n <= 50)) { alert('Type how many attempts, from 1 to 50'); return; }
     const mt = Math.floor(Number(retryMtIn.value));
     const mtr = Math.floor(Number(retryMtrIn.value));
-    if (!(mt >= 5 && mt <= 120)) { alert('Modem seconds: type from 5 to 120'); return; }
-    if (!(mtr >= 10 && mtr <= 300)) { alert('Meter seconds: type from 10 to 300'); return; }
+    if (!(mt >= 5 && mt <= 30)) { alert('Modem seconds: type from 5 to 30'); return; }
+    if (!(mtr >= 10 && mtr <= 60)) { alert('Meter seconds: type from 10 to 60'); return; }
     retryBtn.disabled = true;
     try {
       const r = await api('/api/scan/retry', { method: 'POST', body: { workers: Number(wrkIn.value) || 10, attempts: n, timeout: mt, meterTimeout: mtr } });

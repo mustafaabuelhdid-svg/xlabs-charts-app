@@ -2795,8 +2795,8 @@ async function handleCore(req, res) {
         const workers = Math.max(1, Math.min(30, Number(b.workers) || 10));
         const attempts = Math.max(1, Math.min(50, Math.floor(Number(b.attempts)) || 3));
         // Owner request 2026-12-09: the two reply waits are set on the Retry box only, and they belong to this pass.
-        const rTimeout = Math.max(5, Math.min(120, Number(b.timeout) || 20));
-        const rMeterTimeout = Math.max(10, Math.min(300, Number(b.meterTimeout) || 60));
+        const rTimeout = Math.max(5, Math.min(30, Number(b.timeout) || 30));
+        const rMeterTimeout = Math.max(10, Math.min(60, Number(b.meterTimeout) || 60));
         const dir = path.join(DATA_DIR, 'scan');
         const st = scanReadState();
         if (!st || !Array.isArray(st.rows) || !st.rows.length) return json(res, 400, { error: 'There is no finished run to retry' });

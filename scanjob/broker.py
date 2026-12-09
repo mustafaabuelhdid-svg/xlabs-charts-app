@@ -22,8 +22,8 @@ ALLOWED = {
     ('read', 'config'): {'v', 'sid', 'gwid', 'rqid', 'cmd', 'ts', 'config'},
 }
 
-MODEM_TIMEOUTS = [8, 12, 20]     # one per attempt, the last one repeated
-METER_TIMEOUTS = [60, 60, 60]   # the live probe of XL00003_4GR4 showed a modem answering a meter read after 36 s (st=error, Handshake request timeout); 30 s cut those off as a bare timeout
+MODEM_TIMEOUTS = [8, 12, 30]     # one per attempt, the last one repeated (owner rule 2026-12-09: the third attempt and later get 30 s, not 20)
+METER_TIMEOUTS = [40, 50, 60]   # one per attempt, the last one repeated (owner rule 2026-12-09: 40 s, then 50 s, then 60 s). The live probe of XL00003_4GR4 showed a modem answering a meter read after 36 s, so the first attempt needs more than 30 s.
 
 
 def guard(prefix, gwid, leaf, payload):
