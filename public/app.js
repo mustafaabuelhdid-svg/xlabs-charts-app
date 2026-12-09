@@ -1155,6 +1155,7 @@ async function viewScan() {
   const numIn = h('textarea', { class: 'inp', dir: 'ltr', rows: '3', placeholder: '1,2,5-9', style: 'width:100%;min-height:70px' });
   const sufIn = h('input', { class: 'inp', dir: 'ltr', value: '4GR4', style: 'max-width:110px' });
   const wrkIn = h('input', { class: 'inp', type: 'number', min: '1', max: '30', value: '10', style: 'max-width:90px' });
+  const attIn = h('input', { class: 'inp', type: 'number', min: '1', max: '50', value: '10', style: 'max-width:90px', title: 'How many attempts the Retry button makes for each modem or meter' });
   const fileIn = h('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,text/csv,text/plain', class: 'inp' });
   const pickInfo = h('div', { class: 'meta', dir: 'auto' }, 'The sheet must carry modem numbers in the form XL00001_4GR4');
   const numBox = h('div', {}, h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Numbers'), numIn),
@@ -1206,6 +1207,7 @@ async function viewScan() {
   locLoad();
   const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'Start');
   const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'Stop');
+  const retryBtn = h('button', { class: 'btn', onclick: () => retry(), title: 'After the run has finished: partial modems, then offline modems, then meters that timed out, then meters that returned an error' }, 'Retry');
 
   function paint(st, running) {
     chips.replaceChildren(...[
@@ -1217,10 +1219,15 @@ async function viewScan() {
     // the meters that did not answer, grouped by the reason the modem gave, the way the modem failures are listed
     const mrs = (st && st.meter_reasons) ? Object.entries(st.meter_reasons).sort((x, y) => y[1] - x[1]) : [];
     mreasons.textContent = mrs.length ? ('Meters not answered: ' + mrs.map(([k, v]) => k + ' × ' + fmt(v)).join(' · ')) : '';
+    // the Retry button is only live when a run has finished and nothing is running; it never fires on its own
+    retryBtn.disabled = !!running || !(st && st.finished && !st.error && st.total);
     const fl = (st && st.in_flight) || [];
     // which phase he is watching: the first pass over the whole list, then the pass over what failed
     const ph = (st && st.phase) ? ('Phase ' + st.phase + ' of ' + (st.phases || 1) + (st.phase_retry ? ' (retrying the failures)' : ' (first pass)') + ' · ' + fmt(st.phase_done || 0) + '/' + fmt(st.phase_total || 0)) : '';
-    flight.textContent = (ph ? ph + ' · ' : '') + (fl.length ? ('Running: ' + fl.map((x) => x.gwid + ' (attempt ' + x.attempt + ' · ' + x.step + ')').join(' · '))
+    const rt = st && st.retry;
+    const RSTEP = { partial_modems: 'partial modems', offline_modems: 'offline modems', meters_timeout: 'meters that timed out', meters_error: 'meters that returned an error', done: 'finished', stopped: 'stopped' };
+    const rtx = rt ? ('Retry ' + (rt.active ? 'step ' + rt.step_index + '/' + rt.steps + ': ' : '') + (RSTEP[rt.step] || rt.step) + (rt.active ? ' · ' + fmt(rt.step_done || 0) + '/' + fmt(rt.step_total || 0) + ' · up to ' + rt.attempts + ' attempts each' : '')) : '';
+    flight.textContent = (rtx ? rtx + ' · ' : (ph ? ph + ' · ' : '')) + (fl.length ? ('Running: ' + fl.map((x) => x.gwid + ' (attempt ' + x.attempt + ' · ' + x.step + ')').join(' · '))
       : (running ? 'Starting...' : (st && st.finished ? 'Run finished' : '')));
     if (st && st.error) flight.textContent = st.error;
   }
@@ -1270,6 +1277,16 @@ async function viewScan() {
       poll();
     } catch (e) { alert(e.message); } finally { startBtn.disabled = false; }
   }
+  async function retry() {
+    const n = Math.floor(Number(attIn.value));
+    if (!(n >= 1 && n <= 50)) { alert('Type how many attempts, from 1 to 50'); return; }
+    retryBtn.disabled = true;
+    try {
+      const r = await api('/api/scan/retry', { method: 'POST', body: { workers: Number(wrkIn.value) || 10, attempts: n } });
+      toast('Retry started: up to ' + r.attempts + ' attempts each');
+      poll();
+    } catch (e) { alert(e.message); poll(); }
+  }
   async function stop() {
     try { await api('/api/scan/stop', { method: 'POST' }); toast('Stopped'); } catch (e) { alert(e.message); }
   }
@@ -1292,7 +1309,7 @@ async function viewScan() {
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
-      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, startBtn, stopBtn, dlX, dlC, dlM),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, h('span', { class: 'lbl' }, 'Attempts'), attIn, startBtn, stopBtn, retryBtn, dlX, dlC, dlM),
       chips, flight, mreasons, locCard, empty, tbl));
 
   setTimeout(() => { poll(); }, 60);

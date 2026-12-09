@@ -125,6 +125,8 @@ class Runner:
         self.stopped = False
         self.error = None
         self.started_ms = time.time()
+        self.retry = False              # True while the Retry button's pass is running
+        self.retry_info = None          # what the page shows about the retry: step, counts, attempts
 
     # ---- the state file the page reads ----
     def snapshot(self):
@@ -150,6 +152,7 @@ class Runner:
                 'elapsed': round(time.time() - self.started_ms, 1),
                 'meters_total': len(meters), 'meters_ok': m_ok, 'meters_failed': len(meters) - m_ok,
                 'meter_reasons': m_reasons,
+                'retry': dict(self.retry_info) if self.retry_info else None,
                 'phase': self.phase, 'phases': self.phases, 'phase_retry': self.phase > 1,
                 'phase_total': self.phase_total, 'phase_done': self.phase_done,
                 'in_flight': sorted(flight, key=lambda x: x['idx']),
@@ -258,7 +261,13 @@ class Runner:
             return rec
 
         ok_all = True
+        have = {}
+        if self.retry:   # a retry reads only the meters that have not answered yet; the answered ones stay as they are
+            have = {m['serial']: m for m in ((self.best.get(idx) or {}).get('meters') or []) if m.get('online')}
         for i, m in enumerate(meters):
+            if str(m.get('serial')) in have:
+                rec['meters'][i] = dict(have[str(m.get('serial'))])
+                continue
             self.set_flight(idx, gwid, attempt, 'meter %d/%d' % (i + 1, len(meters)))
             timeout = min(br.METER_TIMEOUTS[min(attempt - 1, len(br.METER_TIMEOUTS) - 1)], o.meter_timeout)
             raw, _rtt = self.broker.request(gwid, 'cmd',
@@ -299,9 +308,12 @@ class Runner:
                     old = merged.get(m['serial'])
                     if not old or (m['online'] and not old.get('online')):
                         merged[m['serial']] = m
+                    elif self.retry and not old.get('online') and m.get('why') not in ('not read', ''):
+                        merged[m['serial']] = dict(m, attempts=(old.get('attempts') or 0) + (m.get('attempts') or 0))
                 best['meters'] = list(merged.values())
             best['detail'] = rec['detail'] or best['detail']
-            best['status'] = rec['status'] or best['status']
+            if not (self.retry and rec['status'] == 'failed' and best['status'] == 'online'):
+                best['status'] = rec['status'] or best['status']
             best['ok'] = best['ok'] or rec['ok']
         self.best[idx] = best
         with self.lock:
@@ -411,6 +423,169 @@ class Runner:
         return res, met
 
 
+    # ---- the Retry button: a pass he starts himself over the problems of a finished run ----
+    # Order: partial modems, then offline modems, then meters that timed out, then meters that returned an error.
+    # Each target gets up to N attempts in its own step, and stops at the first answer. A meter that answers on any
+    # attempt counts as answered. Nothing here runs unless the button was pressed; the first pass never calls it.
+    GW_SKIP = ('unknown_gw', 'gateway_error')
+
+    @classmethod
+    def from_state(cls, opts):
+        with open(opts.state, encoding='utf-8') as f:
+            st = json.load(f)
+        r = cls([x['gwid'] for x in st['rows']], opts)
+        r.rows = st['rows']
+        for row in r.rows:
+            row.setdefault('meters', [])
+            if 'answered_all' not in row:
+                row['answered_all'] = bool(row['meters']) and all(m.get('online') for m in row['meters'])
+            r.best[row['idx']] = {'firmware': row.get('firmware'), 'imei': row.get('imei'), 'iccid': row.get('iccid'),
+                                  'signal': row.get('signal'), 'uptime': row.get('uptime'),
+                                  'meters': [dict(m) for m in row['meters']], 'status': row['status'],
+                                  'detail': row.get('detail') or '', 'ok': bool(row['answered_all'])}
+        r.started_at = st.get('started_at') or r.started_at
+        r.phases = st.get('phases') or r.phases
+        r.phase = st.get('phase') or r.phase
+        r.started_ms = time.time() - float(st.get('elapsed') or 0)
+        prev = st.get('retry') or {}
+        r.retry_runs = int(prev.get('runs') or 0) + 1
+        return r
+
+    def _no_list(self, row):
+        return str(row.get('detail') or '').startswith('answered, but the meter list did not come')
+
+    def _offline(self, row):
+        return row['status'] in ('failed', 'offline') and str(row.get('detail') or '').startswith('no reply to the info request')
+
+    def retry_targets(self, step):
+        with self.lock:
+            out = []
+            for r in self.rows:
+                if r['status'] in self.GW_SKIP or self._no_list(r):
+                    continue
+                mt, mo = r.get('meters_total') or 0, r.get('meters_ok') or 0
+                if step == 'partial_modems':
+                    if r['status'] == 'online' and mt > 0 and 0 < mo < mt:
+                        out.append(('modem', r['idx'], r['gwid'], None))
+                elif step == 'offline_modems':
+                    if self._offline(r):
+                        out.append(('modem', r['idx'], r['gwid'], None))
+                elif not self._offline(r):
+                    for m in r.get('meters') or []:
+                        if m.get('online'):
+                            continue
+                        why = str(m.get('why') or '')
+                        if why == 'not read':
+                            continue
+                        if (step == 'meters_timeout') == (why == 'timeout'):
+                            out.append(('meter', r['idx'], r['gwid'], m['serial']))
+            return out
+
+    def retry_meter(self, idx, gwid, serial, n):
+        """One meter on its own, up to n attempts, stopping at the first answer. The last raw reply is kept."""
+        for k in range(n):
+            if self.stopped:
+                return
+            with self.lock:
+                row = self.rows[idx]
+                m = next((x for x in row['meters'] if x['serial'] == serial), None)
+                if m is None or m.get('online'):
+                    return
+                model = m.get('model')
+            self.set_flight(idx, gwid, (m.get('attempts') or 0) + 1, 'meter %s alone' % serial)
+            raw, _ = self.broker.request(gwid, 'cmd', br.meter_read_payload(gwid, serial, model),
+                                         min(br.METER_TIMEOUTS[-1], self.o.meter_timeout))
+            cls = br.classify_meter(raw)
+            with self.lock:
+                m['attempts'] = (m.get('attempts') or 0) + 1
+                m.update({'online': bool(cls['online']), 'why': cls['fault'] or '', 'md': cls.get('md')})
+                row['meters_ok'] = sum(1 for x in row['meters'] if x.get('online'))
+                row['answered_all'] = all(x.get('online') for x in row['meters'])
+                if row['answered_all']:
+                    row['detail'] = 'ok'
+                row['finished_at'] = now_iso()
+            self.clear_flight(idx)
+            self.write_state()
+            if cls['online']:
+                return
+
+    def retry_modem(self, idx, gwid, n):
+        """One modem, up to n whole attempts, stopping once it comes through whole."""
+        for k in range(n):
+            if self.stopped:
+                return
+            with self.lock:
+                nxt = int(self.rows[idx].get('attempts') or 0) + 1
+            if self.one_attempt(idx, gwid, nxt):
+                return
+
+    def retry_worker(self, n):
+        while not self.stopped:
+            try:
+                kind, idx, gwid, serial = self.q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if kind == 'modem':
+                    self.retry_modem(idx, gwid, n)
+                else:
+                    self.retry_meter(idx, gwid, serial, n)
+            except Exception as exc:
+                self.clear_flight(idx)
+                print('retry error %s: %s' % (gwid, exc), flush=True)
+            finally:
+                with self.lock:
+                    self.phase_done += 1
+                    if self.retry_info:
+                        self.retry_info['step_done'] = self.phase_done
+                self.q.task_done()
+
+    def run_retry(self, n):
+        n = max(1, int(n))
+        with self.lock:
+            self.finished = False
+            self.stopped = False
+        steps = ['partial_modems', 'offline_modems', 'meters_timeout', 'meters_error']
+        self.retry = True
+        self.retry_info = {'active': True, 'runs': getattr(self, 'retry_runs', 1), 'attempts': n, 'step': '',
+                           'step_index': 0, 'steps': len(steps), 'step_total': 0, 'step_done': 0, 'counts': {}}
+        self.write_state()
+        for si, step in enumerate(steps):
+            if self.stopped:
+                break
+            items = self.retry_targets(step)   # taken fresh at the start of each step, from what the run holds now
+            self.retry_info.update({'step': step, 'step_index': si + 1, 'step_total': len(items), 'step_done': 0})
+            self.retry_info['counts'][step] = len(items)
+            self.phase_total, self.phase_done = len(items), 0
+            print('retry %s: %d targets, up to %d attempts each' % (step, len(items), n), flush=True)
+            self.write_state()
+            if not items:
+                continue
+            self._refill(items)
+            threads = [threading.Thread(target=self.retry_worker, args=(n,), daemon=True)
+                       for _ in range(max(1, self.o.workers))]
+            for t in threads:
+                t.start()
+            while any(t.is_alive() for t in threads):
+                for t in threads:
+                    t.join(0.5)
+                if self.o.control and os.path.exists(self.o.control):
+                    try:
+                        with open(self.o.control, encoding='utf-8') as f:
+                            if (json.load(f) or {}).get('stop'):
+                                self.stopped = True
+                    except Exception:
+                        pass
+            self.write_exports()
+        self.retry_info['active'] = False
+        self.retry_info['step'] = 'done' if not self.stopped else 'stopped'
+        self.retry = False
+        with self.lock:
+            self.finished = True
+        self.write_state()
+        return self.write_exports()
+
+
 def ar_status(s):
     return {'online': 'OK', 'no_meters': 'Online, no meters', 'failed': 'Failed', 'offline': 'No reply',
             'gateway_error': 'Bad reply', 'unknown_gw': 'Unknown modem', 'pending': 'Waiting',
@@ -427,6 +602,8 @@ def main(argv=None):
                     help='whole attempts per modem at most: one pass over the whole list, then the failed ones again')
     ap.add_argument('--timeout', type=float, default=20.0, help='one reply wait for info and the meter list')
     ap.add_argument('--meter-timeout', type=float, default=30.0, help='one reply wait for a meter read')
+    ap.add_argument('--retry', action='store_true',
+                    help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
     ap.add_argument('--state', required=True)
     ap.add_argument('--out-dir', default='')
     ap.add_argument('--control', default='')
@@ -438,6 +615,27 @@ def main(argv=None):
     args = ap.parse_args(argv)
     args.out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.state))
     args.run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+
+    if args.retry:
+        runner = Runner.from_state(args)
+        user = os.environ.get('MQTT_USER') or ''
+        password = os.environ.get('MQTT_PASS') or ''
+        broker = br.Broker(args.host, args.port, args.prefix, user, password)
+        try:
+            rc = broker.connect(args.connect_timeout)
+        except Exception as exc:
+            print('connect failed: %s' % exc, flush=True)
+            return 3
+        if rc != 0:
+            print('connack %s' % rc, flush=True)
+            return 3
+        runner.broker = broker
+        print('retry connected: %d modems, %d workers, %d attempts per target' % (len(runner.rows), args.workers, args.attempts), flush=True)
+        try:
+            runner.run_retry(args.attempts)
+        finally:
+            broker.close()
+        return 0
 
     ids = [g.strip() for g in args.ids.split(',') if g.strip()]
     if not ids and args.numbers:

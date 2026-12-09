@@ -2219,6 +2219,11 @@ function locApplyCsv(csv, loc) { // adds Building after the Meter column of mete
   const out = rows.map((r, i) => { const a = r.slice(); a.splice(2, 0, i === 0 ? 'Building' : locValue(loc, r[1])[0]); return a; });
   return '\ufeff' + out.map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
+// LOCKED RULE, from the owner (2026-12-09). The Building of a modem is decided exactly like this and is not to be
+// changed, tuned or revisited without his explicit word: any real building on any of the modem's meters beats none,
+// a literal #N/A is not a building when a real one exists, and when several real buildings appear the most frequent
+// one wins (a tie goes to the first meter in the list). Only when no meter has a real building: #N/A if one meter has
+// it, else the first meter's customer name, else Not listed.
 // Modems sheet: one Building per modem, taken from its meters. Majority of the real building values; a tie goes to the
 // first meter in the list. No building anywhere: the first meter's customer name; none of its meters in the sheet: Not listed.
 function locModemValues(metersCsv, loc) {
@@ -2700,7 +2705,7 @@ async function handleCore(req, res) {
         if (!st) return json(res, 200, { running: !!SCAN.child, state: null });
         if (String(url.searchParams.get('lean') || '') === '1') {
           const rows = (st.rows || []).filter((r) => r.status !== 'pending').map((r) => ({ idx: r.idx, gwid: r.gwid, status: r.status, attempts: r.attempts, meters_total: r.meters_total, meters_ok: r.meters_ok, detail: r.detail, seconds: r.seconds }));
-          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, meters_total: st.meters_total || 0, meters_ok: st.meters_ok || 0, meters_failed: st.meters_failed || 0, meter_reasons: st.meter_reasons || {}, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
+          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, retry: st.retry || null, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, meters_total: st.meters_total || 0, meters_ok: st.meters_ok || 0, meters_failed: st.meters_failed || 0, meter_reasons: st.meter_reasons || {}, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
         }
         return json(res, 200, { running: !!SCAN.child, state: st });
       }
@@ -2731,6 +2736,33 @@ async function handleCore(req, res) {
         child.on('error', (e) => { console.error('scan spawn failed: ' + e.message); SCAN.child = null; });
         try { audit((currentUser(req) || {}).email || 'admin', 'scan-start', 'scan', runId, null, { total: ids.length, workers, attempts }); } catch {}
         return json(res, 200, { ok: true, run_id: runId, total: ids.length, workers, attempts });
+      }
+      // The Retry button: pressed by him, after a run has finished. Never started by the server on its own.
+      // Works over the finished run's own state file (its modems and meters stay), a copy of the run is kept first.
+      if (p === '/api/scan/retry' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (SCAN.child) return json(res, 409, { error: 'A run is already going, wait for it or stop it' });
+        const b = await readBody(req, 4000);
+        const workers = Math.max(1, Math.min(30, Number(b.workers) || 10));
+        const attempts = Math.max(1, Math.min(50, Math.floor(Number(b.attempts)) || 3));
+        const dir = path.join(DATA_DIR, 'scan');
+        const st = scanReadState();
+        if (!st || !Array.isArray(st.rows) || !st.rows.length) return json(res, 400, { error: 'There is no finished run to retry' });
+        if (st.finished !== true) return json(res, 409, { error: 'The run has not finished yet: wait for it to end, then press Retry' });
+        const keep = path.join(dir, 'pre-retry-' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z');
+        try { fs.mkdirSync(keep, { recursive: true }); for (const f of ['state.json', 'results.csv', 'meters.csv']) if (fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(dir, f), path.join(keep, f)); } catch (e) { return json(res, 500, { error: 'Could not keep a copy of the run first: ' + e.message }); }
+        try { fs.unlinkSync(path.join(dir, 'control.json')); } catch {}
+        const args = [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--retry', '--workers', String(workers), '--attempts', String(attempts),
+          '--state', path.join(dir, 'state.json'), '--out-dir', dir, '--control', path.join(dir, 'control.json'), '--run-id', String(st.run_id || '')];
+        const child = spawn('python3', args, { cwd: __dirname, env: Object.assign({}, process.env) });
+        SCAN.child = child;
+        SCAN.started = new Date().toISOString();
+        child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 400)));
+        child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
+        child.on('exit', (code) => { console.log('scan retry exit ' + code); SCAN.child = null; });
+        child.on('error', (e) => { console.error('scan retry spawn failed: ' + e.message); SCAN.child = null; });
+        try { audit((currentUser(req) || {}).email || 'admin', 'scan-retry', 'scan', String(st.run_id || ''), null, { workers, attempts }); } catch {}
+        return json(res, 200, { ok: true, run_id: st.run_id, workers, attempts, copy: path.basename(keep) });
       }
       if (p === '/api/scan/stop' && method === 'POST') {
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });

@@ -47,6 +47,8 @@ class FakeBroker:
             serial = str(payload['msr'])
             key = (gwid, serial)
             self.meter_tries[key] = self.meter_tries.get(key, 0) + 1
+            if self.meter_tries[key] <= (gw.get('mute') or {}).get(serial, 0):
+                return None, self.delay
             fails = (gw.get('flaky') or {}).get(serial, 0)
             if self.meter_tries[key] <= fails:
                 return json.dumps({'st': 'error', 'err': 'handshake timeout'}), self.delay
@@ -108,6 +110,65 @@ def one_pass_case():
         print('  FAIL ' + f)
     if not fails:
         print('  ok   attempts=1 is a single pass over the list, nothing retried, every modem in the sheet, meter counters right')
+    return fails
+
+
+def retry_case():
+    """The Retry button: a finished one-attempt run, then the retry pass in the order he gave."""
+    ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4', 'XL00005_4GR4']
+    gateways = {
+        'XL00001_4GR4': {'meters': [101, 102]},                                   # whole: never touched again
+        'XL00002_4GR4': {'meters': [201, 202], 'flaky': {'202': 2}},              # partial modem
+        'XL00003_4GR4': {'silent': True},                                          # offline now, answers later
+        'XL00004_4GR4': {'meters': [401, 402], 'mute': {'401': 1}, 'flaky': {'402': 2}},  # timeout + error meters
+        'XL00005_4GR4': {'silent': True},                                          # stays offline
+    }
+    tmp = tempfile.mkdtemp()
+    state = os.path.join(tmp, 'state.json')
+    opts = type('O', (), {})()
+    opts.workers, opts.attempts, opts.timeout, opts.meter_timeout = 4, 1, 1.0, 1.0
+    opts.state, opts.out_dir, opts.control, opts.run_id = state, tmp, '', 'test'
+    r1 = ss.Runner(ids, opts)
+    fb = FakeBroker(gateways)
+    r1.broker = fb
+    r1.run()
+    fails = []
+
+    def check(ok, msg):
+        print(('  ok   ' if ok else '  FAIL ') + msg)
+        if not ok:
+            fails.append(msg)
+    first = json.load(open(state, encoding='utf-8'))
+    check(first['finished'] and first.get('retry') is None, 'the first pass finishes by itself and never starts a retry')
+    gateways['XL00003_4GR4'] = {'meters': [301]}     # the offline modem comes back
+    fb.calls.clear()
+    opts.attempts = 10
+    r2 = ss.Runner.from_state(opts)
+    r2.broker = fb
+    r2.run_retry(10)
+    snap = json.load(open(state, encoding='utf-8'))
+    rows = {r['gwid']: r for r in snap['rows']}
+    check(snap['finished'] and snap['retry']['active'] is False and snap['retry']['attempts'] == 10, 'the retry ends finished, attempts field kept: %s' % (snap['retry'],))
+    check(snap['retry']['counts'] == {'partial_modems': 1, 'offline_modems': 2, 'meters_timeout': 1, 'meters_error': 1},
+          'targets per step: %s' % (snap['retry']['counts'],))
+    check(all(m['online'] for m in rows['XL00002_4GR4']['meters']) and rows['XL00002_4GR4']['status'] == 'online', 'the partial modem ends with every meter answered')
+    check(rows['XL00003_4GR4']['status'] == 'online' and rows['XL00003_4GR4']['meters_ok'] == 1, 'the offline modem answered, and its meter was read normally')
+    check(rows['XL00004_4GR4']['meters_ok'] == 2, 'the timed-out meter and the error meter both answered on their own')
+    m = {x['serial']: x for x in rows['XL00004_4GR4']['meters']}
+    check(m['401']['attempts'] == 2 and m['402']['attempts'] == 3, 'meter attempts are counted: 401=%s 402=%s' % (m['401']['attempts'], m['402']['attempts']))
+    info5 = [c for c in fb.calls if c[1] == 'XL00005_4GR4' and c[3] == 'info']
+    check(len(info5) == 10 and rows['XL00005_4GR4']['status'] == 'failed', 'a modem that never answers gets exactly 10 attempts then stays failed (%d)' % len(info5))
+    check(not [c for c in fb.calls if c[1] == 'XL00001_4GR4'], 'the modem that was whole is not touched')
+    # order: partial modems first, offline next, then the timeout meter, then the error meter
+    def first_at(pred):
+        return next(i for i, c in enumerate(fb.calls) if pred(c))
+    a = first_at(lambda c: c[1] == 'XL00002_4GR4')
+    b = first_at(lambda c: c[1] in ('XL00003_4GR4', 'XL00005_4GR4') and c[3] == 'info')
+    c_ = first_at(lambda c: c[1] == 'XL00004_4GR4' and c[4] == 401)
+    d = first_at(lambda c: c[1] == 'XL00004_4GR4' and c[4] == 402)
+    check(a < b < c_ < d, 'order: partial modems, offline modems, timed-out meters, error meters (%s)' % ((a, b, c_, d),))
+    check(not [c for c in fb.calls if c[1] == 'XL00004_4GR4' and c[3] == 'info'], 'meters are talked to on their own: no info or list request for them')
+    print()
     return fails
 
 
@@ -181,7 +242,8 @@ def main():
     check(snap3['rows'][0]['status'] in ('failed', 'offline'), 'unknown modem ends failed, not crashed')
     check(snap3['rows'][0]['attempts'] == 2, 'it used exactly the two attempts it was given')
 
-    print()
+    print('== the Retry button')
+    fails += retry_case()
     if fails:
         print('FAILED: %d' % len(fails))
         for f in fails:
