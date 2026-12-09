@@ -2219,6 +2219,28 @@ function locApplyCsv(csv, loc) { // adds Building after the Meter column of mete
   const out = rows.map((r, i) => { const a = r.slice(); a.splice(2, 0, i === 0 ? 'Building' : locValue(loc, r[1])[0]); return a; });
   return '\ufeff' + out.map((r) => r.map(csvCell).join(',')).join('\r\n');
 }
+// Modems sheet: one Building per modem, taken from its meters. Majority of the real building values; a tie goes to the
+// first meter in the list. No building anywhere: the first meter's customer name; none of its meters in the sheet: Not listed.
+function locModemValues(metersCsv, loc) {
+  const rows = csvRows(String(metersCsv || '').replace(/^\ufeff/, '')); const per = new Map();
+  for (const r of rows.slice(1)) { if (!r[0]) continue; if (!per.has(r[0])) per.set(r[0], []); per.get(r[0]).push(locValue(loc, r[1])); }
+  const out = new Map(); let multi = 0;
+  for (const [modem, vals] of per) {
+    const bs = vals.filter((v) => v[1] === 'building' || v[1] === 'building_na').map((v) => v[0]);
+    if (bs.length) {
+      const cnt = new Map(); for (const b of bs) cnt.set(b, (cnt.get(b) || 0) + 1);
+      let best = bs[0]; for (const [b, n] of cnt) if (n > cnt.get(best)) best = b;
+      if (cnt.size > 1) multi++; out.set(modem, best);
+    } else { const c = vals.find((v) => v[1] === 'customer'); out.set(modem, c ? c[0] : 'Not listed'); }
+  }
+  return { map: out, multi };
+}
+function locApplyModemsCsv(csv, metersCsv, loc) { // adds Building after the Modem column of results.csv
+  const rows = csvRows(csv.replace(/^\ufeff/, '')); if (!rows.length) return csv;
+  const mv = locModemValues(metersCsv, loc).map;
+  const out = rows.map((r, i) => { const a = r.slice(); a.splice(2, 0, i === 0 ? 'Building' : (mv.get(r[1]) || 'Not listed')); return a; });
+  return '\ufeff' + out.map((r) => r.map(csvCell).join(',')).join('\r\n');
+}
 function locCoverage(loc) { // counts per case over the meter rows of the finished run
   const st = scanReadState(); const c = { building: 0, building_na: 0, customer: 0, not_in_sheet: 0, no_value: 0, meters: 0 };
   if (!st || !loc) return null;
@@ -2748,6 +2770,7 @@ async function handleCore(req, res) {
         if (!fs.existsSync(fp)) return json(res, 404, { error: 'No export yet' });
         let csv = fs.readFileSync(fp, 'utf8');
         if (which === 'meters') { const loc = locLoad(); if (loc) csv = locApplyCsv(csv, loc); }
+        else { const loc = locLoad(); const mp = path.join(dir, 'meters.csv'); if (loc && fs.existsSync(mp)) csv = locApplyModemsCsv(csv, fs.readFileSync(mp, 'utf8'), loc); }
         const base = which === 'meters' ? 'survey-meters' : 'survey-modems';
         if (String(url.searchParams.get('format') || '') === 'xlsx') {
           res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
