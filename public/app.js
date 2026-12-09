@@ -1178,19 +1178,26 @@ async function viewScan() {
     if (st && st.error) flight.textContent = st.error;
   }
 
-  function addRows(rows) {
+  // every row is built once and then patched cell by cell, so a modem that is still working shows its real
+  // state and nothing in the table is ever rebuilt under the reader
+  function upsert(list) {
     let added = 0;
-    for (const r of rows || []) {
-      if (seen.has(r.idx)) continue;
-      seen.set(r.idx, r); added++;
-      tbody.append(h('tr', { class: r.status === 'online' ? '' : 'st-field' },
-        h('td', { class: 'num' }, String(r.idx + 1)),
-        h('td', { dir: 'ltr' }, r.gwid),
-        h('td', {}, scanLabel(r.status)),
-        h('td', { class: 'num' }, r.attempts || 0),
-        h('td', { class: 'num' }, (r.meters_ok || 0) + '/' + (r.meters_total || 0)),
-        h('td', { class: 'num' }, r.seconds == null ? '' : r.seconds),
-        h('td', {}, r.detail || '')));
+    for (const r of list || []) {
+      let e = seen.get(r.idx);
+      if (!e) {
+        const tds = [h('td', { class: 'num' }), h('td', { dir: 'ltr' }), h('td', {}), h('td', { class: 'num' }),
+          h('td', { class: 'num' }), h('td', { class: 'num' }), h('td', {})];
+        tbody.append(h('tr', {}, tds));
+        e = { tds }; seen.set(r.idx, e); added++;
+      }
+      e.tds[0].textContent = String(r.idx + 1);
+      e.tds[1].textContent = r.gwid;
+      e.tds[2].textContent = scanLabel(r.status);
+      e.tds[3].textContent = String(r.attempts || 0);
+      e.tds[4].textContent = (r.meters_ok || 0) + '/' + (r.meters_total || 0);
+      e.tds[5].textContent = r.seconds == null ? '' : String(r.seconds);
+      e.tds[6].textContent = r.detail || '';
+      e.tds[0].parentNode.className = r.status === 'online' ? '' : 'st-field';
     }
     if (added && empty.isConnected) empty.remove();
     return added;
@@ -1200,7 +1207,7 @@ async function viewScan() {
     let d;
     try { d = await api('/api/scan/state?lean=1'); } catch (e) { return; }
     const st = d.state;
-    if (st) { addRows(st.rows); paint(st, d.running); }
+    if (st) { upsert(st.rows); paint(st, d.running); }
     if (d.running) { timerOn = true; xlAuto(poll, 2000); } else { timerOn = false; paint(st, false); }
   }
 
