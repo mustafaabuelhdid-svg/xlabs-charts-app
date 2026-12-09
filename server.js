@@ -2722,7 +2722,7 @@ async function handleCore(req, res) {
         if (ids.length > 5000) return json(res, 400, { error: 'At most 5000 modems per run' });
         const dir = path.join(DATA_DIR, 'scan');
         fs.mkdirSync(dir, { recursive: true });
-        for (const f of ['state.json', 'results.csv', 'meters.csv', 'control.json']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+        for (const f of ['state.json', 'results.csv', 'meters.csv', 'control.json', 'raw.jsonl']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
         const runId = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
         const args = [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--ids', ids.join(','), '--workers', String(workers),
           '--attempts', String(attempts), '--state', path.join(dir, 'state.json'), '--out-dir', dir,
@@ -2750,7 +2750,7 @@ async function handleCore(req, res) {
         if (!st || !Array.isArray(st.rows) || !st.rows.length) return json(res, 400, { error: 'There is no finished run to retry' });
         if (st.finished !== true) return json(res, 409, { error: 'The run has not finished yet: wait for it to end, then press Retry' });
         const keep = path.join(dir, 'pre-retry-' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z');
-        try { fs.mkdirSync(keep, { recursive: true }); for (const f of ['state.json', 'results.csv', 'meters.csv']) if (fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(dir, f), path.join(keep, f)); } catch (e) { return json(res, 500, { error: 'Could not keep a copy of the run first: ' + e.message }); }
+        try { fs.mkdirSync(keep, { recursive: true }); for (const f of ['state.json', 'results.csv', 'meters.csv', 'raw.jsonl']) if (fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(dir, f), path.join(keep, f)); } catch (e) { return json(res, 500, { error: 'Could not keep a copy of the run first: ' + e.message }); }
         try { fs.unlinkSync(path.join(dir, 'control.json')); } catch {}
         const args = [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--retry', '--workers', String(workers), '--attempts', String(attempts),
           '--state', path.join(dir, 'state.json'), '--out-dir', dir, '--control', path.join(dir, 'control.json'), '--run-id', String(st.run_id || '')];

@@ -232,6 +232,19 @@ def main():
     check(len(open(res, encoding='utf-8-sig').read().splitlines()) == 6, 'the sheet has a header and five rows')
     check(snap['in_flight'] == [] and snap['finished'] is True, 'the run ends finished with nothing in flight')
 
+    print('== the raw reply of every meter read')
+    mrows = list(__import__('csv').DictReader(open(met, encoding='utf-8-sig')))
+    check('Raw response' in mrows[0] and list(mrows[0]).index('Raw response') == list(mrows[0]).index('Reason') + 1,
+          'the Meters sheet has a Raw response column right after Reason')
+    r1 = [x for x in mrows if x['Meter'] == '101'][0]
+    check(r1['Raw response'].startswith('{') and '"md"' in r1['Raw response'] and '"Energy": "00123.4"' in r1['Raw response'],
+          'an answered meter shows its whole reply verbatim: %s' % r1['Raw response'][:60])
+    check(all(x['Raw response'] for x in mrows), 'no meter row has an empty raw column')
+    rawlines = [json.loads(l) for l in open(os.path.join(os.path.dirname(met), 'raw.jsonl'), encoding='utf-8')]
+    f402 = [d for d in rawlines if d['meter'] == '402']
+    check(len(f402) == 3 and [d['answered'] for d in f402] == [False, False, True] and 'handshake timeout' in f402[0]['raw'],
+          'raw.jsonl keeps every read of the flaky meter, failed ones too, whole: %s' % [d['answered'] for d in f402])
+
     print('== one modem, ten workers')
     snap2, rows2, fb2, e2, w2, _r2, _m2, _d2 = run_case(['XL00009_4GR4'], {'XL00009_4GR4': {'meters': [901]}})
     check(len(rows2) == 1 and rows2[0]['Status'] == 'OK', 'one modem comes out as one row, done')

@@ -125,8 +125,49 @@ class Runner:
         self.stopped = False
         self.error = None
         self.started_ms = time.time()
+        self.raw = {}                   # (modem, meter) -> the meter's own reply, verbatim, for the Meters sheet
+        self.raw_ok = set()             # keys whose shown reply is the one that answered
+        self.rlock = threading.Lock()
+        self.raw_path = os.path.join(getattr(self.o, 'out_dir', '') or '.', 'raw.jsonl')
         self.retry = False              # True while the Retry button's pass is running
         self.retry_info = None          # what the page shows about the retry: step, counts, attempts
+
+    # ---- the raw reply of every meter read, kept verbatim ----
+    NO_REPLY = '(nothing came back from the modem)'
+
+    def note_raw(self, gwid, m, attempt, raw, cls):
+        """Every read, answered or not, is appended whole to raw.jsonl. The sheet shows, per meter, the reply that
+        answered, or else the latest one. A read that got no reply at all is said so, never left looking empty."""
+        key = (gwid, str(m.get('serial')))
+        text = raw if raw else self.NO_REPLY
+        with self.rlock:
+            if cls.get('online') or key not in self.raw_ok:
+                self.raw[key] = text
+                if cls.get('online'):
+                    self.raw_ok.add(key)
+            try:
+                with open(self.raw_path, 'a', encoding='utf-8') as f:
+                    f.write(json.dumps({'ts': now_iso(), 'run_id': self.o.run_id, 'modem': gwid, 'meter': key[1],
+                                        'model': m.get('model') or '', 'attempt': attempt, 'answered': bool(cls.get('online')),
+                                        'fault': cls.get('fault') or '', 'raw': raw}, ensure_ascii=False) + '\n')
+            except OSError:
+                pass
+
+    def load_raw(self):
+        try:
+            with open(self.raw_path, encoding='utf-8') as f:
+                for line in f:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    key = (d['modem'], str(d['meter']))
+                    if d.get('answered') or key not in self.raw_ok:
+                        self.raw[key] = d.get('raw') or self.NO_REPLY
+                        if d.get('answered'):
+                            self.raw_ok.add(key)
+        except OSError:
+            pass
 
     # ---- the state file the page reads ----
     def snapshot(self):
@@ -196,11 +237,12 @@ class Runner:
         os.replace('%s.part%d' % (res, tag), res)
         with open('%s.part%d' % (met, tag), 'w', encoding='utf-8-sig', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['Modem', 'Meter', 'Model', 'Status', 'Reason', 'Reading', 'Attempts'])
+            w.writerow(['Modem', 'Meter', 'Model', 'Status', 'Reason', 'Raw response', 'Reading', 'Attempts'])
             for r in snap['rows']:
                 for m in r.get('meters') or []:
                     w.writerow([r['gwid'], m.get('serial'), m.get('model') or '',
                                 'answered' if m.get('online') else 'no answer', m.get('why') or '',
+                                self.raw.get((r['gwid'], str(m.get('serial'))), ''),
                                 json.dumps(m.get('md'), ensure_ascii=False, separators=(',', ':'))
                                 if m.get('md') else '', m.get('attempts') or ''])
         os.replace('%s.part%d' % (met, tag), met)
@@ -274,6 +316,7 @@ class Runner:
                                             br.meter_read_payload(gwid, m.get('serial'), m.get('model')),
                                             timeout)
             cls = br.classify_meter(raw)
+            self.note_raw(gwid, m, attempt, raw, cls)
             rec['meters'][i].update({'online': bool(cls['online']), 'why': cls['fault'] or '',
                                      'md': cls.get('md'), 'attempts': 1})
             if not cls['online']:
@@ -443,6 +486,7 @@ class Runner:
                                   'signal': row.get('signal'), 'uptime': row.get('uptime'),
                                   'meters': [dict(m) for m in row['meters']], 'status': row['status'],
                                   'detail': row.get('detail') or '', 'ok': bool(row['answered_all'])}
+        r.load_raw()
         r.started_at = st.get('started_at') or r.started_at
         r.phases = st.get('phases') or r.phases
         r.phase = st.get('phase') or r.phase
@@ -496,6 +540,7 @@ class Runner:
             raw, _ = self.broker.request(gwid, 'cmd', br.meter_read_payload(gwid, serial, model),
                                          min(br.METER_TIMEOUTS[-1], self.o.meter_timeout))
             cls = br.classify_meter(raw)
+            self.note_raw(gwid, m, (m.get('attempts') or 0) + 1, raw, cls)
             with self.lock:
                 m['attempts'] = (m.get('attempts') or 0) + 1
                 m.update({'online': bool(cls['online']), 'why': cls['fault'] or '', 'md': cls.get('md')})
