@@ -2135,13 +2135,60 @@ const SCAN = { child: null, started: null };
 function scanReadState() {
   try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scan', 'state.json'), 'utf8')); } catch { return null; }
 }
-// every modem id in the text, in the order it appears. A sheet with no XL00001_4GR4 in it yields nothing at all:
-// guessing which numbers are modems is how a wrong modem gets surveyed.
-function scanIds(text) {
-  const out = []; const re = /XL\s*0*(\d{1,6})\s*_\s*([A-Za-z0-9]{2,8})/gi; const s = String(text || '');
-  let m; while ((m = re.exec(s))) out.push('XL' + String(Number(m[1])).padStart(5, '0') + '_' + m[2].toUpperCase());
-  return out;
+// The modem column of a sheet, found by itself (owner 2026-12-09: the modem column is not necessarily the first
+// one, its header can be written in any spelling, and the position does not matter).
+// 1. a header cell that names it: modem / modems / modem no / gateway / gwid / مودم / موديم and the like
+// 2. no such header: the column that actually holds XL00001_4GR4 values, and nothing else is read
+// A cell that is not in the XL00001_4GR4 form is skipped, never repaired: guessing a modem number is how the
+// wrong modem gets surveyed.
+const SCAN_HEADER_MODEM = {
+  exact: ['modem', 'modems', 'modem no', 'modem number', 'modem id', 'gateway', 'gateway id', 'gwid', 'gw', 'device', 'device id',
+    'المودم', 'مودم', 'رقم المودم', 'الموديم', 'موديم', 'رقم الموديم', 'الجهاز', 'جهاز'],
+  has: ['modem', 'gateway', 'gwid', 'مودم', 'موديم'],
+};
+const SCAN_ID_RE = /^XL\s*0*(\d{1,6})\s*_\s*([A-Za-z0-9]{2,8})$/i;
+function scanNormId(v) {
+  const m = SCAN_ID_RE.exec(String(v == null ? '' : v).trim());
+  return m ? 'XL' + String(Number(m[1])).padStart(5, '0') + '_' + m[2].toUpperCase() : null;
 }
+function scanColLetter(i) { let s = ''; let n = Number(i); do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1; } while (n >= 0); return s; }
+function scanRowsFromText(text) {
+  const t = String(text || '');
+  return t.includes('\t') ? t.split(/\r?\n/).map((l) => l.split('\t')) : csvRows(t);
+}
+function scanPickColumn(rows) {
+  const width = rows.reduce((m, r) => Math.max(m, (r || []).length), 0);
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const cells = (rows[r] || []).map((c) => String(c == null ? '' : c));
+    for (let c = 0; c < cells.length; c++) {
+      const t = cells[c].toLowerCase().replace(/[_\-.]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!t) continue;
+      if (SCAN_HEADER_MODEM.exact.includes(t) || SCAN_HEADER_MODEM.has.some((h) => t.includes(h))) {
+        return { col: c, from: r + 1, header: cells[c].trim() };
+      }
+    }
+  }
+  let best = -1; let bestCount = 0;
+  for (let c = 0; c < width; c++) {
+    let n = 0;
+    for (const row of rows) if (scanNormId((row || [])[c])) n++;
+    if (n > bestCount) { bestCount = n; best = c; }
+  }
+  return { col: best, from: 0, header: null };
+}
+function scanIdsFromRows(rows) {
+  const pick = scanPickColumn(rows || []);
+  if (pick.col < 0) return { ids: [], col: -1, header: null, skipped: 0 };
+  const ids = []; let skipped = 0;
+  for (let r = pick.from; r < rows.length; r++) {
+    const v = String(((rows[r] || [])[pick.col]) == null ? '' : (rows[r] || [])[pick.col]).trim();
+    if (!v) continue;
+    const id = scanNormId(v);
+    if (id) ids.push(id); else skipped++;
+  }
+  return { ids, col: pick.col, header: pick.header, skipped };
+}
+function scanIds(text) { return scanIdsFromRows(scanRowsFromText(text)).ids; }
 function scanBuildIds(numbers, suffix) {
   const nums = []; const seen = new Set();
   for (const part of String(numbers || '').replace(/\s/g, '').split(',')) {
@@ -2539,15 +2586,17 @@ async function handleCore(req, res) {
       if (p === '/api/scan/parse' && method === 'POST') {
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         const b = await readBody(req, 12 * 1024 * 1024);
-        let text = '';
+        let rows;
         if (b.b64) {
           const buf = Buffer.from(String(b.b64).replace(/^data:[^,]*,/, ''), 'base64');
           const nm = String(b.name || '').toLowerCase();
-          if (nm.endsWith('.xlsx')) text = xlsxRows(buf).map((r) => r.join('\t')).join('\n');
-          else text = buf.toString('utf8');
-        } else text = String(b.text || '');
-        const ids = scanIds(text);
-        return json(res, 200, { ok: true, count: ids.length, ids: ids.slice(0, 5000), first: ids[0] || '', last: ids[ids.length - 1] || '' });
+          rows = nm.endsWith('.xlsx') ? xlsxRows(buf) : scanRowsFromText(buf.toString('utf8'));
+        } else rows = scanRowsFromText(b.text);
+        const got = scanIdsFromRows(rows);
+        const ids = got.ids;
+        return json(res, 200, { ok: true, count: ids.length, ids: ids.slice(0, 5000), first: ids[0] || '',
+          last: ids[ids.length - 1] || '', column: got.col >= 0 ? scanColLetter(got.col) : '',
+          header: got.header || '', skipped: got.skipped });
       }
       if (p === '/api/scan/state' && method === 'GET') {
         if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });

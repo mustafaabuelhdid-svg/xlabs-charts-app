@@ -1251,7 +1251,7 @@ async function viewScan() {
       const r = await api('/api/scan/parse', { method: 'POST', body: { b64, name: f.name } });
       picked = r.ids || [];
       pickInfo.textContent = r.count
-        ? ('اتقرأ ' + fmt(r.count) + ' موديم · أول واحد ' + r.first + ' · آخر واحد ' + r.last)
+        ? ('اتقرأ ' + fmt(r.count) + ' موديم' + (r.column ? ' من العمود ' + r.column : '') + (r.skipped ? ' · ' + fmt(r.skipped) + ' خلية اتخطت (مش بصيغة XL00001_4GR4)' : '') + ' · أول واحد ' + r.first + ' · آخر واحد ' + r.last)
         : 'مفيش أرقام موديمات بصيغة XL00001_4GR4 في الملف';
     } catch (e) { picked = []; pickInfo.textContent = e.message; }
   });
