@@ -1307,7 +1307,21 @@ async function viewScan() {
   locLoad();
   const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'Start');
   const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'Stop');
-  const retryBtn = h('button', { class: 'btn', onclick: () => retry(), title: 'After the run has finished: partial modems, then offline modems, then meters that timed out, then meters that returned an error' }, 'Retry');
+  // Owner request 2026-12-09: the two reply waits belong to the Retry flow only. A normal Start run keeps the standard
+  // settings and shows nothing new; pressing Retry opens this box with the modem seconds and the meter seconds, and he
+  // sets them before the pass starts.
+  const retryMtIn = h('input', { class: 'inp', type: 'number', min: '5', max: '120', step: '1', value: '20', style: 'max-width:90px', title: 'How long one modem gets to answer during the retry' });
+  const retryMtrIn = h('input', { class: 'inp', type: 'number', min: '10', max: '300', step: '1', value: '60', style: 'max-width:90px', title: 'How long one meter gets to answer during the retry' });
+  const retryBox = h('div', { class: 'toolbar', style: 'justify-content:flex-start;display:none' },
+    h('span', { class: 'lbl' }, 'Modem seconds'), retryMtIn,
+    h('span', { class: 'lbl' }, 'Meter seconds'), retryMtrIn,
+    h('button', { class: 'btn primary', onclick: () => retry() }, 'Start retry'),
+    h('button', { class: 'btn ghost', onclick: () => { retryBox.style.display = 'none'; } }, 'Cancel'));
+  const retryBtn = h('button', { class: 'btn', onclick: () => {
+    const n = Math.floor(Number(attIn.value));
+    if (!(n >= 1 && n <= 50)) { alert('Type how many attempts, from 1 to 50'); return; }
+    retryBox.style.display = 'flex'; retryMtIn.focus();
+  }, title: 'After the run has finished: partial modems, then offline modems, then meters that timed out, then meters that returned an error' }, 'Retry');
 
   function paint(st, running) {
     chips.replaceChildren(...[
@@ -1406,10 +1420,15 @@ async function viewScan() {
   async function retry() {
     const n = Math.floor(Number(attIn.value));
     if (!(n >= 1 && n <= 50)) { alert('Type how many attempts, from 1 to 50'); return; }
+    const mt = Math.floor(Number(retryMtIn.value));
+    const mtr = Math.floor(Number(retryMtrIn.value));
+    if (!(mt >= 5 && mt <= 120)) { alert('Modem seconds: type from 5 to 120'); return; }
+    if (!(mtr >= 10 && mtr <= 300)) { alert('Meter seconds: type from 10 to 300'); return; }
     retryBtn.disabled = true;
     try {
-      const r = await api('/api/scan/retry', { method: 'POST', body: { workers: Number(wrkIn.value) || 10, attempts: n } });
-      toast('Retry started: up to ' + r.attempts + ' attempts each');
+      const r = await api('/api/scan/retry', { method: 'POST', body: { workers: Number(wrkIn.value) || 10, attempts: n, timeout: mt, meterTimeout: mtr } });
+      retryBox.style.display = 'none';
+      toast('Retry started: up to ' + r.attempts + ' attempts each · modem ' + r.timeout + 's · meter ' + r.meter_timeout + 's');
       poll();
     } catch (e) { alert(e.message); poll(); }
   }
@@ -1436,6 +1455,7 @@ async function viewScan() {
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, h('span', { class: 'lbl' }, 'Attempts'), attIn, startBtn, stopBtn, retryBtn, dlX, dlC, dlM),
+      retryBox,
       chips, prog, flight, mreasons, locCard, empty, tbl));
 
   setTimeout(() => { poll(); }, 60);
