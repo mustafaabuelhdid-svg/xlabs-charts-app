@@ -1177,9 +1177,9 @@ async function viewScan() {
     tbody));
   const empty = h('p', { class: 'notice' }, 'No run yet. Type numbers or pick a sheet, then press Start.');
   const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start' },
-    h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'Download sheet (Excel)'),
-    h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV'),
     h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'Meters sheet (Excel)'));
+  const dlX = h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'Download sheet (Excel)');
+  const dlC = h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV');
 
   const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'Start');
   const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'Stop');
@@ -1269,7 +1269,7 @@ async function viewScan() {
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
-      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, startBtn, stopBtn),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, startBtn, stopBtn, dlX, dlC),
       chips, flight, mreasons, empty, tbl, dl));
 
   setTimeout(() => { poll(); }, 60);
