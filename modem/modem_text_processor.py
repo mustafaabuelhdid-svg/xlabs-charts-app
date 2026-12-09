@@ -729,7 +729,18 @@ def make_workbook(devices, source_path: Path, output_path: Path | None = None, l
                 date_cell.fill = PatternFill("solid", fgColor="FFF2CC")
                 date_cell.comment = Comment("تاريخ تقديري مأخوذ من أقرب رقم مودم له تاريخ معروف.", "Meter Report")
 
-    new_rows = [row for row in output_rows if row[1] in new_chat_meter_ids]
+    # The day the pair is named after: the newest reading date in this batch, or the batch's own date.
+    row_dates = [row[3] for row in report_rows if isinstance(row[3], datetime)]
+    if isinstance(batch_date, datetime):
+        row_dates.append(batch_date)
+    tab_date = max(row_dates) if row_dates else batch_date
+    # That day's rows: every row the report holds for that day, not only the meters seen for the first time.
+    # Built from the new-only set, the pair came out empty on any day the report already knew every meter: those
+    # rows sat in Update Daily Report with that day's date and were missing from that day's pair.
+    day = tab_date.date() if isinstance(tab_date, datetime) else None
+    new_rows = [row for row in output_rows if day is not None and isinstance(row[3], datetime) and row[3].date() == day]
+    if day is None:
+        new_rows = [row for row in output_rows if row[1] in new_chat_meter_ids]
     included_new_ids = {row[1] for row in new_rows}
     for meter, stamp in unassigned_additions.items():
         if meter not in new_chat_meter_ids or meter in included_new_ids:
