@@ -1254,8 +1254,24 @@ async function viewScan() {
   }
 
   const chips = h('div', { class: 'chips' });
+  // one bar for the whole run, next to the meters counters: how far the run has got, the success rate, and the
+  // failed count in red (added 2026-12-09)
+  const pfill = h('div', { class: 'pfill' });
+  const ppct = h('div', { class: 'pct' }, '0%');
+  const plbl = h('div', { class: 'lbl' }, '');
+  const pok = h('div', { class: 'ok' }, '');
+  const pbad = h('div', { class: 'bad' }, '');
+  const prog = h('div', { class: 'prog' }, ppct, h('div', { class: 'track' }, pfill), plbl, pok, pbad);
   const flight = h('div', { class: 'meta', dir: 'auto' }, '');
-  const mreasons = h('div', { class: 'meta', dir: 'auto' }, '');
+  // the meters that did not answer, one row per meter: modem, meter, answered or not, and the modem's own reason
+  // (was a run-on line; a table he can read and scroll, added 2026-12-09)
+  const mhead = h('div', { class: 'meta', dir: 'auto' }, '');
+  const mtbody = h('tbody', {});
+  const mtable = h('div', { class: 'tscroll mscroll' }, h('table', { class: 'tbl hist' },
+    h('thead', {}, h('tr', {}, ['Modem', 'Meter', 'Answered', 'Reason'].map((t) => h('th', {}, t)))),
+    mtbody));
+  const mreasons = h('div', { class: 'mblock', style: 'display:none' }, mhead, mtable);
+  let mSig = '';
   const tbody = h('tbody', {});
   const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' },
     h('thead', {}, h('tr', {}, ['#', 'Modem', 'Status', 'Attempts', 'Meters answered', 'Seconds', 'Details'].map((t) => h('th', {}, t)))),
@@ -1303,12 +1319,32 @@ async function viewScan() {
       // these tiles download their own rows as an Excel sheet, same columns as the full export
       const dl = { 'Total': '', 'Done': '?subset=done', 'OK': '?subset=ok', 'Failed': '?subset=failed', 'Meters': '?file=meters&subset=total', 'Meters answered': '?file=meters&subset=answered', 'Meters not answered': '?file=meters&subset=not_answered' }[k];
       const href = dl === undefined ? null : (k === 'Total' ? '/api/scan/export?subset=total&format=xlsx' : '/api/scan/export' + dl + '&format=xlsx');
-      const kids = [h('b', { class: 'num' }, typeof v === 'number' ? fmt(v) : String(v)), h('span', {}, k)];
+      const kids = [h('b', { class: 'num' + (k === 'Failed' || k === 'Meters not answered' ? ' bad' : '') }, typeof v === 'number' ? fmt(v) : String(v)), h('span', {}, k)];
       return href && st ? h('a', { class: 'chip', href, download: '', title: 'Download these rows as Excel', style: 'cursor:pointer;text-decoration:none;color:inherit' }, ...kids) : h('div', { class: 'chip' }, ...kids);
     }));
+    // the whole run in one bar: the four retry steps while the pass is going, the list of modems otherwise
+    const pr = (st && st.progress) || null;
+    const pctv = pr && pr.total ? Math.min(100, Math.round((100 * pr.done) / pr.total)) : 0;
+    pfill.style.width = pctv + '%';
+    ppct.textContent = pctv + '%';
+    prog.classList.toggle('live', !!running);
+    plbl.textContent = pr
+      ? ((pr.scope === 'retry' ? 'Retry' : 'Run') + (pr.total ? ' · ' + fmt(pr.done) + ' of ' + fmt(pr.total) + ' · ' + (pr.scope === 'retry' ? 'step ' : 'phase ') + (pr.step_index || 0) + ' of ' + (pr.steps || 1) : ' · nothing to do'))
+      : '';
+    pok.textContent = st && st.meters_total ? 'Success ' + ((100 * (st.meters_ok || 0)) / st.meters_total).toFixed(1) + '%' : '';
+    pbad.textContent = st ? 'Failed ' + fmt(st.failed || 0) + ' · meters not answered ' + fmt(st.meters_failed || 0) : '';
     // the meters that did not answer, grouped by the reason the modem gave, the way the modem failures are listed
     const mrs = (st && st.meter_reasons) ? Object.entries(st.meter_reasons).sort((x, y) => y[1] - x[1]) : [];
-    mreasons.textContent = mrs.length ? ('Meters not answered: ' + mrs.map(([k, v]) => k + ' × ' + fmt(v)).join(' · ')) : '';
+    // the meters that did not answer, one row per meter, in the order of the run
+    const bad = (st && st.not_answered) || [];
+    const sig = bad.length + '|' + (bad.length ? bad[bad.length - 1].join(',') : '');
+    mreasons.style.display = bad.length ? '' : 'none';
+    mhead.textContent = bad.length ? ('Meters not answered: ' + fmt(bad.length) + (mrs.length ? ' · ' + mrs.map(([k, v]) => k + ' × ' + fmt(v)).join(' · ') : '')) : '';
+    if (sig !== mSig) {
+      mSig = sig;
+      mtbody.replaceChildren(...bad.map(([gw, meter, why]) => h('tr', {},
+        h('td', { dir: 'ltr' }, gw), h('td', { dir: 'ltr' }, meter), h('td', { class: 'bad' }, 'no'), h('td', { dir: 'auto' }, why))));
+    }
     // the Retry button is only live when a run has finished and nothing is running; it never fires on its own
     retryBtn.disabled = !!running || !(st && st.finished && !st.error && st.total);
     const fl = (st && st.in_flight) || [];
@@ -1400,7 +1436,7 @@ async function viewScan() {
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, h('span', { class: 'lbl' }, 'Attempts'), attIn, startBtn, stopBtn, retryBtn, dlX, dlC, dlM),
-      chips, flight, mreasons, locCard, empty, tbl));
+      chips, prog, flight, mreasons, locCard, empty, tbl));
 
   setTimeout(() => { poll(); }, 60);
   return [hero, card];

@@ -738,3 +738,20 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 .lkvrow{display:contents}
 .lkvrow .k{color:var(--c-ink-muted)}
 .lkvrow .v{color:var(--c-ink);word-break:break-word}
+
+/* run progress: one bar for the whole run, next to the meters counters (added 2026-12-09) */
+.prog{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap;margin:0 0 var(--s-4)}
+.prog .track{position:relative;flex:1 1 240px;height:14px;border-radius:999px;background:var(--c-surface-alt);border:1px solid var(--c-line);overflow:hidden}
+.prog .pfill{height:100%;width:0;border-radius:999px;background:var(--c-royal);transition:width .4s ease}
+.prog.live .pfill{background:var(--grad-bar)}
+.prog .pct{font-weight:800;color:var(--c-royal);font-variant-numeric:tabular-nums;min-width:4.5ch;font-size:1.15rem}
+.prog .lbl{font-size:var(--fs-small);color:var(--c-ink-soft)}
+.prog .ok{font-weight:700;color:var(--c-ok-ink,var(--c-royal));font-variant-numeric:tabular-nums;font-size:var(--fs-small)}
+.prog .bad{font-weight:700;color:var(--c-danger);font-variant-numeric:tabular-nums;font-size:var(--fs-small)}
+.chip b.bad{color:var(--c-danger)}
+
+/* meters that did not answer: a table, not a run-on line (added 2026-12-09) */
+.mblock{margin:0 0 var(--s-4)}
+.mscroll{max-height:340px;overflow:auto;border:1px solid var(--c-line);border-radius:var(--r-md,12px);background:var(--c-surface)}
+.mscroll thead th{position:sticky;top:0;z-index:1}
+.mscroll td.bad{color:var(--c-danger);font-weight:700}

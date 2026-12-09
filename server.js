@@ -2750,7 +2750,11 @@ async function handleCore(req, res) {
         if (!st) return json(res, 200, { running: !!SCAN.child, state: null });
         if (String(url.searchParams.get('lean') || '') === '1') {
           const rows = (st.rows || []).filter((r) => r.status !== 'pending').map((r) => ({ idx: r.idx, gwid: r.gwid, status: r.status, attempts: r.attempts, meters_total: r.meters_total, meters_ok: r.meters_ok, detail: r.detail, seconds: r.seconds }));
-          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, retry: st.retry || null, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, meters_total: st.meters_total || 0, meters_ok: st.meters_ok || 0, meters_failed: st.meters_failed || 0, meter_reasons: st.meter_reasons || {}, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
+          // every meter that did not answer, with the modem's own reason: the page shows it as a table, and the lean
+          // rows above carry no meter detail (owner 2026-12-09)
+          const notAnswered = [];
+          for (const r of st.rows || []) for (const m of r.meters || []) if (!m.online) notAnswered.push([r.gwid, String(m.serial), String(m.why || 'no reason')]);
+          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, retry: st.retry || null, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, meters_total: st.meters_total || 0, meters_ok: st.meters_ok || 0, meters_failed: st.meters_failed || 0, meter_reasons: st.meter_reasons || {}, progress: st.progress || null, not_answered: notAnswered, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
         }
         return json(res, 200, { running: !!SCAN.child, state: st });
       }

@@ -186,6 +186,51 @@ class Runner:
             pass
 
     # ---- the state file the page reads ----
+    RETRY_STEPS = ('partial_modems', 'offline_modems', 'meters_timeout', 'meters_error')
+
+    def target_counts(self, rows):
+        """How many targets each retry step would take right now, from the rows as they stand: the same rules as
+        retry_targets, over a copy of the rows and without a lock, so the page can show one bar for the whole pass."""
+        out = {step: 0 for step in self.RETRY_STEPS}
+        for r in rows:
+            if r['status'] in self.GW_SKIP or self._no_list(r):
+                continue
+            mt, mo = r.get('meters_total') or 0, r.get('meters_ok') or 0
+            if r['status'] == 'online' and mt > 0 and 0 < mo < mt and self._retryable_missing(r):
+                out['partial_modems'] += 1
+            if self._offline(r):
+                out['offline_modems'] += 1
+                continue
+            for m in self._retryable_missing(r):
+                why = str(m.get('why') or '')
+                out['meters_timeout' if why == 'timeout' else 'meters_error'] += 1
+        return out
+
+    def progress(self, rows, done_modems):
+        """One number for the whole run: the four retry steps while the Retry button's pass is going, the list of
+        modems otherwise. A step that has not started yet is counted from what the rows hold at this moment."""
+        if not self.retry:
+            # a first pass: the bar is the pass over the list that is running now, and the label says which phase it is
+            return {'scope': 'run', 'done': self.phase_done, 'total': self.phase_total or len(rows),
+                    'step': '', 'step_index': self.phase, 'steps': self.phases, 'active': not self.finished}
+        rt = self.retry_info or {}
+        counts = dict(rt.get('counts') or {})
+        est = self.target_counts(rows)
+        idx = int(rt.get('step_index') or 0)
+        done = total = 0
+        for i, step in enumerate(self.RETRY_STEPS):
+            if i < idx - 1:
+                done += counts.get(step, 0)
+                total += counts.get(step, 0)
+            elif i == idx - 1:
+                cur = counts.get(step, 0) or int(rt.get('step_total') or 0)
+                total += cur
+                done += min(int(rt.get('step_done') or 0), cur)
+            else:
+                total += est.get(step, 0)
+        return {'scope': 'retry', 'done': done, 'total': total, 'step': rt.get('step') or '',
+                'step_index': idx, 'steps': len(self.RETRY_STEPS), 'active': bool(rt.get('active'))}
+
     def snapshot(self):
         with self.lock:
             rows = [dict(r) for r in self.rows]
@@ -216,6 +261,7 @@ class Runner:
                 'phase': self.phase, 'phases': self.phases, 'phase_retry': self.phase > 1,
                 'phase_total': self.phase_total, 'phase_done': self.phase_done,
                 'in_flight': sorted(flight, key=lambda x: x['idx']),
+                'progress': self.progress(rows, done),
                 'rows': rows,
             }
 
@@ -548,6 +594,19 @@ class Runner:
     def _offline(self, row):
         return row['status'] in ('failed', 'offline') and str(row.get('detail') or '').startswith('no reply to the info request')
 
+    # Owner rule 2026-12-09: a meter that comes back with the gateway's own "Handshake request timeout" is parked as it
+    # is, its reply kept, and a retry does not ask it again: that is a wiring problem, a retry will not fix it, and it
+    # only comes back on a full fresh run. The fresh run is untouched and still reads it.
+    PARKED = 'handshake request timeout'
+
+    def _parked(self, m):
+        return str(m.get('why') or '').strip().lower() == self.PARKED
+
+    def _retryable_missing(self, row):
+        """The meters of this modem a retry may still ask: not answered, read at least once, and not parked."""
+        return [m for m in row.get('meters') or []
+                if not m.get('online') and str(m.get('why') or '') != 'not read' and not self._parked(m)]
+
     def retry_targets(self, step):
         with self.lock:
             out = []
@@ -556,18 +615,14 @@ class Runner:
                     continue
                 mt, mo = r.get('meters_total') or 0, r.get('meters_ok') or 0
                 if step == 'partial_modems':
-                    if r['status'] == 'online' and mt > 0 and 0 < mo < mt:
+                    if r['status'] == 'online' and mt > 0 and 0 < mo < mt and self._retryable_missing(r):
                         out.append(('modem', r['idx'], r['gwid'], None))
                 elif step == 'offline_modems':
                     if self._offline(r):
                         out.append(('modem', r['idx'], r['gwid'], None))
                 elif not self._offline(r):
-                    for m in r.get('meters') or []:
-                        if m.get('online'):
-                            continue
+                    for m in self._retryable_missing(r):
                         why = str(m.get('why') or '')
-                        if why == 'not read':
-                            continue
                         if (step == 'meters_timeout') == (why == 'timeout'):
                             out.append(('meter', r['idx'], r['gwid'], m['serial']))
             return out
@@ -599,6 +654,9 @@ class Runner:
             self.clear_flight(idx)
             self.write_state()
             if cls['online']:
+                return
+            if self._parked(m):
+                # parked with its own reply: the remaining attempts are not spent on a wiring problem
                 return
 
     def retry_modem(self, idx, gwid, n):

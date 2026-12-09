@@ -275,6 +275,96 @@ def stop_case():
     return fails
 
 
+def park_case():
+    """Owner rule 2026-12-09: a meter that comes back with the gateway's own "Handshake request timeout" is parked as
+    it is with its reply kept, and a retry does not ask it again. A fresh run still reads it."""
+    fails = []
+
+    def check(ok, msg):
+        print(('  ok   ' if ok else '  FAIL ') + msg)
+        if not ok:
+            fails.append(msg)
+
+    ids = ['XL00001_4GR4', 'XL00002_4GR4']
+    gateways = {'XL00001_4GR4': {'meters': [11, 12]}, 'XL00002_4GR4': {'meters': [21]}}
+    tmp = tempfile.mkdtemp()
+    state = os.path.join(tmp, 'state.json')
+    opts = type('O', (), {})()
+    opts.workers, opts.attempts, opts.timeout, opts.meter_timeout = 2, 1, 1.0, 1.0
+    opts.state, opts.out_dir, opts.control, opts.run_id = state, tmp, '', 'test'
+    r1 = ss.Runner(ids, opts)
+    r1.broker = FakeBroker(gateways)
+    r1.run()
+    st = json.load(open(state, encoding='utf-8'))
+    for row in st['rows']:
+        for m in row['meters']:
+            if str(m['serial']) == '11':
+                m.update({'online': False, 'why': 'Handshake request timeout', 'attempts': 1})
+            if str(m['serial']) == '21':
+                m.update({'online': False, 'why': 'timeout', 'attempts': 1})
+        row['meters_ok'] = sum(1 for x in row['meters'] if x.get('online'))
+        row['answered_all'] = all(x.get('online') for x in row['meters'])
+        row['status'] = 'online'
+        row['detail'] = 'meters did not answer in attempt 1'
+    st['finished'] = True
+    json.dump(st, open(state, 'w', encoding='utf-8'))
+
+    opts.attempts = 10
+    r2 = ss.Runner.from_state(opts)
+    fb = FakeBroker(gateways)
+    r2.broker = fb
+    targets = {step: r2.retry_targets(step) for step in ss.Runner.RETRY_STEPS}
+    check(not targets['partial_modems'], 'a modem whose only missing meter is parked is not a partial modem: %s' % (targets['partial_modems'],))
+    check([t[3] for t in targets['meters_timeout']] == ['21'], 'only the timed-out meter is a target: %s' % ([t[3] for t in targets['meters_timeout']],))
+    check(not targets['meters_error'], 'the parked meter is not an error target: %s' % (targets['meters_error'],))
+    counts = r2.target_counts(st['rows'])
+    check(counts['meters_error'] == 0 and counts['partial_modems'] == 0, 'the bar counts no parked meter as work: %s' % (counts,))
+    r2.run_retry(10)
+    snap = json.load(open(state, encoding='utf-8'))
+    rows = {r['gwid']: r for r in snap['rows']}
+    m11 = next(m for m in rows['XL00001_4GR4']['meters'] if str(m['serial']) == '11')
+    check(m11['why'] == 'Handshake request timeout' and m11['attempts'] == 1,
+          'the parked meter keeps its reply and was not asked again (attempts=%s, why=%r)' % (m11['attempts'], m11['why']))
+    check(not [c for c in fb.calls if c[4] == 11], 'no read was sent to the parked meter')
+    check([c for c in fb.calls if c[4] == 21], 'the timed-out meter was read again')
+
+    # a meter that answers the handshake error during the retry stops at once instead of spending all its attempts
+    class ParkBroker(FakeBroker):
+        def request(self, gwid, leaf, payload, timeout):
+            self.calls.append((time.time(), gwid, leaf, payload.get('cmd'), payload.get('msr')))
+            time.sleep(self.delay)
+            if payload.get('cmd') == 'info':
+                return json.dumps({'st': 'ok', 'fw': '1.2.3', 'imei': '1', 'iccid': '2', 'csq': 21, 'uptime': 1}), self.delay
+            if leaf == 'config':
+                return json.dumps({'st': 'ok', 'config': {'meters': [{'serial': 31, 'model': 'MTX'}]}}), self.delay
+            return json.dumps({'st': 'error', 'err': 'Handshake request timeout', 'msr': 31, 'mt': 'LUN-LSM10'}), self.delay
+
+    tmp2 = tempfile.mkdtemp()
+    state2 = os.path.join(tmp2, 'state.json')
+    o2 = type('O', (), {})()
+    o2.workers, o2.attempts, o2.timeout, o2.meter_timeout = 1, 1, 1.0, 1.0
+    o2.state, o2.out_dir, o2.control, o2.run_id = state2, tmp2, '', 'test'
+    r3 = ss.Runner(['XL00009_4GR4'], o2)
+    r3.broker = FakeBroker({'XL00009_4GR4': {'meters': [31], 'mute': {'31': 99}}})   # the fresh run only times out
+    r3.run()
+    o2.attempts = 10
+    r4 = ss.Runner.from_state(o2)
+    pb = ParkBroker({})
+    r4.broker = pb
+    check([t[3] for t in r4.retry_targets('meters_timeout')] == ['31'], 'a meter that only timed out is still a retry target')
+    r4.run_retry(10)
+    s2 = json.load(open(state2, encoding='utf-8'))
+    m31 = next(m for m in s2['rows'][0]['meters'] if str(m['serial']) == '31')
+    reads = [c for c in pb.calls if c[4] == 31]
+    check(len(reads) == 1, 'one handshake reply parks the meter instead of 10 attempts (%d reads)' % len(reads))
+    check(m31['why'] == 'Handshake request timeout' and m31['online'] is False, 'the reply is kept as the reason: %r' % (m31['why'],))
+    rawlines = [json.loads(l) for l in open(os.path.join(tmp2, 'raw.jsonl'), encoding='utf-8')]
+    check(any(d['meter'] == '31' and 'Handshake request timeout' in (d.get('raw') or '') for d in rawlines),
+          'the handshake reply itself is in raw.jsonl')
+    print()
+    return fails
+
+
 def main():
     ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4', 'XL00005_4GR4']
     gateways = {
@@ -364,6 +454,8 @@ def main():
     fails += retry_case()
     print('== stopping a pass')
     fails += stop_case()
+    print('== a parked meter (Handshake request timeout)')
+    fails += park_case()
     if fails:
         print('FAILED: %d' % len(fails))
         for f in fails:
