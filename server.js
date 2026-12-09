@@ -2764,6 +2764,30 @@ async function handleCore(req, res) {
         try { audit((currentUser(req) || {}).email || 'admin', 'scan-retry', 'scan', String(st.run_id || ''), null, { workers, attempts }); } catch {}
         return json(res, 200, { ok: true, run_id: st.run_id, workers, attempts, copy: path.basename(keep) });
       }
+      // One modem read once, every raw reply kept whole: for looking at what a meter really returns. It touches no run data.
+      if (p === '/api/scan/probe' && method === 'GET') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const g = String(url.searchParams.get('modem') || '');
+        if (!/^XL\d{1,6}_[A-Za-z0-9]{2,8}$/i.test(g)) return json(res, 400, { error: 'Bad modem id' });
+        try { return json(res, 200, { running: !!SCAN.child, probe: JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scan', 'probe-' + g + '.json'), 'utf8')) }); } catch { return json(res, 200, { running: !!SCAN.child, probe: null }); }
+      }
+      if (p === '/api/scan/probe' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (SCAN.child) return json(res, 409, { error: 'A run is already going, wait for it or stop it' });
+        const b = await readBody(req, 2000);
+        const g = String(b.modem || '').trim();
+        if (!/^XL\d{1,6}_[A-Za-z0-9]{2,8}$/i.test(g)) return json(res, 400, { error: 'Bad modem id' });
+        const dir = path.join(DATA_DIR, 'scan'); fs.mkdirSync(dir, { recursive: true });
+        try { fs.unlinkSync(path.join(dir, 'probe-' + g + '.json')); } catch {}
+        const child = spawn('python3', [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--probe', g, '--state', path.join(dir, 'state.json'), '--out-dir', dir], { cwd: __dirname, env: Object.assign({}, process.env) });
+        SCAN.child = child; SCAN.started = new Date().toISOString();
+        child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 400)));
+        child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
+        child.on('exit', (code) => { console.log('scan probe exit ' + code); SCAN.child = null; });
+        child.on('error', (e) => { console.error('scan probe spawn failed: ' + e.message); SCAN.child = null; });
+        try { audit((currentUser(req) || {}).email || 'admin', 'scan-probe', 'scan', g, null, {}); } catch {}
+        return json(res, 200, { ok: true, modem: g });
+      }
       if (p === '/api/scan/stop' && method === 'POST') {
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
         const dir = path.join(DATA_DIR, 'scan');

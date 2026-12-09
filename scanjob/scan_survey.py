@@ -631,6 +631,57 @@ class Runner:
         return self.write_exports()
 
 
+def run_probe(args):
+    """One modem, read once, every raw reply kept whole. Same three read calls as the survey and nothing else; it writes
+    only probe-<id>.json and never the run's state or sheets. Late or unmatched replies of that modem are kept too."""
+    gwid = args.probe.strip()
+    out = {'modem': gwid, 'started_at': now_iso(), 'steps': [], 'tap': [], 'done': False}
+    path = os.path.join(args.out_dir, 'probe-%s.json' % gwid)
+
+    def save():
+        os.makedirs(args.out_dir, exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(out, f, ensure_ascii=False, indent=1)
+    broker = br.Broker(args.host, args.port, args.prefix, os.environ.get('MQTT_USER') or '', os.environ.get('MQTT_PASS') or '')
+    try:
+        rc = broker.connect(args.connect_timeout)
+    except Exception as exc:
+        out['error'] = 'the broker would not connect: %s' % exc
+        out['done'] = True
+        save()
+        return 3
+    if rc != 0:
+        out['error'] = 'the broker refused the connection (rc=%s)' % rc
+        out['done'] = True
+        save()
+        return 3
+    broker.tap, broker.tap_gwid = out['tap'], gwid
+    try:
+        def step(name, leaf, payload, timeout):
+            t0 = time.time()
+            raw, _ = broker.request(gwid, leaf, payload, timeout)
+            out['steps'].append({'step': name, 'sent': payload, 'reply': raw, 'seconds': round(time.time() - t0, 1)})
+            save()
+            return raw
+        raw = step('info', 'cmd', br.info_payload(gwid), 20)
+        meters = []
+        raw2 = step('meter list', 'config', br.meter_list_payload(gwid), 20)
+        try:
+            meters = [m for m in ((json.loads(raw2).get('config') or {}).get('meters') or []) if m.get('serial') not in (None, 0)]
+        except Exception:
+            meters = []
+        for m in meters:
+            step('meter %s' % m.get('serial'), 'cmd', br.meter_read_payload(gwid, m.get('serial'), m.get('model')), 60)
+        time.sleep(10)          # a late reply of this modem still lands in the tap
+    finally:
+        broker.close()
+        out['finished_at'] = now_iso()
+        out['done'] = True
+        save()
+    print('probe %s: %d steps, %d replies seen' % (gwid, len(out['steps']), len(out['tap'])), flush=True)
+    return 0
+
+
 def ar_status(s):
     return {'online': 'OK', 'no_meters': 'Online, no meters', 'failed': 'Failed', 'offline': 'No reply',
             'gateway_error': 'Bad reply', 'unknown_gw': 'Unknown modem', 'pending': 'Waiting',
@@ -649,6 +700,7 @@ def main(argv=None):
     ap.add_argument('--meter-timeout', type=float, default=30.0, help='one reply wait for a meter read')
     ap.add_argument('--retry', action='store_true',
                     help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
+    ap.add_argument('--probe', default='', help='read ONE modem and its meters once and write every raw reply to probe-<id>.json; touches no run data')
     ap.add_argument('--state', required=True)
     ap.add_argument('--out-dir', default='')
     ap.add_argument('--control', default='')
@@ -660,6 +712,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
     args.out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.state))
     args.run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+
+    if args.probe:
+        return run_probe(args)
 
     if args.retry:
         runner = Runner.from_state(args)

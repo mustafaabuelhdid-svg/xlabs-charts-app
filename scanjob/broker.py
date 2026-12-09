@@ -81,6 +81,8 @@ class Broker:
         self.connected = threading.Event()
         self.connack = None
         self.client = None
+        self.tap = None          # when a list: every reply of tap_gwid is kept whole, matched or not (the probe uses it)
+        self.tap_gwid = None
 
     def connect(self, timeout=20):
         if mqtt is None:
@@ -109,6 +111,9 @@ class Broker:
         if len(parts) < 4 or parts[3] != 'rsp':
             return
         gwid = parts[2]
+        if self.tap is not None and gwid == self.tap_gwid:
+            self.tap.append({'ts': time.strftime('%Y-%m-%dT%H:%M:%S'), 'topic': msg.topic,
+                             'payload': msg.payload.decode('utf-8', 'replace')})
         try:
             body = json.loads(msg.payload.decode('utf-8', 'replace'))
         except ValueError:
