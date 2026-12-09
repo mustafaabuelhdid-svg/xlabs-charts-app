@@ -506,7 +506,6 @@ function shell(content) {
   if (canSection('users')) tabs.push(['users', 'المستخدمين']);
   if (canSection('pulls')) tabs.push(['pulls', 'سجل السحب']);
   if (canSection('db')) tabs.push(['db', 'قاعدة البيانات']);
-  if (state.me.role === 'admin') tabs.push(['scan', 'المسح']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
@@ -888,7 +887,8 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const cur = state.project || 'water';
+  const scan = state.tab === 'scan';
+  const cur = scan ? '' : (state.project || 'water');
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const open = projOpen();
@@ -901,8 +901,24 @@ function projNav() {
     item('all', 'الإجمالي', 'كل المشاريع'),
     h('div', { class: 'psep' }),
     ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')));
+  // The scan is its own expandable section under PROJECTS (owner 2026-12-09: it belongs under Projects, like the
+  // group that was here before). One section for the whole fleet, not one per project: the survey reads the
+  // broker and its sheet carries no project column.
+  const scanOpen = () => { try { return localStorage.getItem('xl-scan-open') !== '0'; } catch { return true; } };
+  const so = scanOpen();
+  const scanHead = h('button', { class: 'phead', type: 'button', 'aria-expanded': String(so), 'aria-controls': 'scanlist', onclick: (e) => {
+    const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
+    const el = document.getElementById('scanlist'); if (el) el.hidden = now;
+    try { localStorage.setItem('xl-scan-open', now ? '0' : '1'); } catch {}
+  } }, h('span', {}, 'الموديمات'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  const scanItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
+    h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
+  const scanList = h('div', { class: 'plist', id: 'scanlist', hidden: !so },
+    [(state.me && state.me.role === 'admin') ? scanItem('scan', 'المسح', 'قراءة العدادات من البروكر') : null].filter(Boolean));
+  const isAdmin = !!(state.me && state.me.role === 'admin');
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
-    ...(canProjects() ? [head, list] : []));
+    ...(canProjects() ? [head, list, h('div', { class: 'psep' })] : []),
+    ...(isAdmin ? [scanHead, scanList] : []));
 }
 /* project upload card + serial display (kept: the projects screens use them) */
 const NOZ_PROJ = new Set(['taj', 'sherouk']);
