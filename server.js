@@ -460,10 +460,10 @@ const NIGHT_PRIORITY = { daily: 1, survey: 2, nightly: 3, field: 4 };
 const NIGHT_SLOT_MARGIN_MINUTES = 2; // a run stops this long before the slot it must not delay
 const NIGHT_FIELD_MIN_MINUTES = 60; // a field sweep is skipped when the next higher run is this close
 const NIGHT_RUN_HARD_MAX_HOURS = 12; // a safety stop for a runaway run, never the plan
+// owner order 2026-12-09: nothing runs again until he approves. The 21:00 retry and the 23:00 full survey are
+// taken out of the schedule; the slots stay defined above so they can be put back in one line.
 const nightScheduledSlots = () => ([
   ...NIGHT_SLOTS.map((hm) => ({ hm, mode: 'daily' })),
-  { hm: NIGHT_SURVEY_SLOT, mode: 'survey' },
-  { hm: NIGHT_RETRY_SLOT, mode: 'nightly' },
   ...NIGHT_FIELD_SLOTS.map((hm) => ({ hm, mode: 'field' })),
 ]);
 const nightPrio = (mode) => NIGHT_PRIORITY[mode] || 9;
