@@ -2068,6 +2068,7 @@ function cleanBackup() { // a consistent copy of the database WITHOUT users, ses
 
 // ---------- daily automatic backup (on the data volume) with a restore self-test ----------
 const BACKUP_DIR = path.join(DATA_DIR, 'backups'); const BACKUP_KEEP = 7;
+const DL_TICKETS = new Map(); // one-time download tickets for backup files
 function runBackup() {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
   const day = cairoDay(); const file = path.join(BACKUP_DIR, 'app-' + day + '.db'); const tmp = file + '.part';
@@ -3864,6 +3865,27 @@ async function handleCore(req, res) {
         const after = countOf();
         audit((currentUser(req) || {}).email || 'admin', 'project-restore', 'db', path.basename(src), before, after);
         return json(res, 200, { ok: true, source: src, copy: keep, before, after });
+      }
+      // one-time download ticket for a backup file, so the file can be pulled off the volume from outside the browser.
+      if (p === '/api/admin/download-ticket' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 2000);
+        if (b && b.list) return json(res, 200, { dir: BACKUP_DIR, files: fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).map((f) => ({ f, bytes: fs.statSync(path.join(BACKUP_DIR, f)).size })) : [] });
+        const name = String((b && b.name) || '');
+        if (!/^[A-Za-z0-9._-]+\.db$/.test(name)) return json(res, 400, { error: 'bad name' });
+        const fp = path.join(BACKUP_DIR, name);
+        if (!fs.existsSync(fp)) return json(res, 404, { error: 'not found' });
+        const t = crypto.randomBytes(24).toString('hex');
+        DL_TICKETS.set(t, { fp, exp: Date.now() + 15 * 60_000 });
+        return json(res, 200, { ticket: t, name, bytes: fs.statSync(fp).size, expires_in: 900 });
+      }
+      if (p === '/api/dl' && method === 'GET') {
+        const t = String(url.searchParams.get('ticket') || '');
+        const rec = DL_TICKETS.get(t);
+        if (!rec || rec.exp < Date.now()) { DL_TICKETS.delete(t); return json(res, 403, { error: 'bad or expired ticket' }); }
+        const buf = fs.readFileSync(rec.fp);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length, 'Content-Disposition': 'attachment; filename="' + path.basename(rec.fp) + '"' });
+        return res.end(buf);
       }
       if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
       if (p === '/api/meter-history' && method === 'GET') {
