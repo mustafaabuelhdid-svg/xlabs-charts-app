@@ -2590,7 +2590,7 @@ async function handleCore(req, res) {
         if (b.b64) {
           const buf = Buffer.from(String(b.b64).replace(/^data:[^,]*,/, ''), 'base64');
           const nm = String(b.name || '').toLowerCase();
-          rows = nm.endsWith('.xlsx') ? xlsxRows(buf) : scanRowsFromText(buf.toString('utf8'));
+          rows = /\.(xlsx|xlsm)$/.test(nm) ? xlsxRows(buf) : scanRowsFromText(buf.toString('utf8'));
         } else rows = scanRowsFromText(b.text);
         const got = scanIdsFromRows(rows);
         const ids = got.ids;

@@ -1155,7 +1155,7 @@ async function viewScan() {
   const numIn = h('textarea', { class: 'inp', dir: 'ltr', rows: '3', placeholder: '1,2,5-9', style: 'width:100%;min-height:70px' });
   const sufIn = h('input', { class: 'inp', dir: 'ltr', value: '4GR4', style: 'max-width:110px' });
   const wrkIn = h('input', { class: 'inp', type: 'number', min: '1', max: '50', value: '10', style: 'max-width:90px' });
-  const fileIn = h('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'inp' });
+  const fileIn = h('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,text/csv,text/plain', class: 'inp' });
   const pickInfo = h('div', { class: 'meta', dir: 'auto' }, 'الشيت لازم يكون فيه أرقام موديمات بصيغة XL00001_4GR4');
   const numBox = h('div', {}, h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'الأرقام'), numIn),
     h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'اللاحقة'), sufIn));
