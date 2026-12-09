@@ -1256,38 +1256,73 @@ function twoPie(title, sub) {
     h('div', { class: 'cardbody' }, h('div', { class: 'piesplit' }, h('div', { class: 'piehold' }, s), stats)));
   const ease = (k) => 1 - Math.pow(1 - k, 3);
   let token = 0;
-  // Owner request 2026-12-09: the pieces start apart and scattered, then each one gathers into place on its own,
-  // about a second and a half after the one before it. The same happens again on every refresh.
-  const GAP = 1500, BEAT = 170, DUR = 520;
-  function animate(pieces) {
+  // Owner request 2026-12-09 (second, explicit description): one piece at a time, a second and a half apart, in a
+  // fixed order - the total first, then the first slice growing visibly from nothing to its share, then the second.
+  // Each slice's own number lands with that slice. Plays on first open and only when the numbers change.
+  const GAP = 1500, DUR = 700, BEAT = 120;
+  // A slice drawn as a sector from a0 to a1. Past half a turn it is split into two arcs, so a nearly full circle
+  // still draws and grows instead of collapsing on a degenerate arc.
+  function sectorPath(a0, a1) {
+    const sweep = a1 - a0;
+    if (!(sweep > 0.0002)) return '';
+    const pt = (a) => [CX + R * Math.cos(a), CY + R * Math.sin(a)];
+    const [x0, y0] = pt(a0);
+    if (sweep >= Math.PI * 2 - 0.0002) {
+      return `M ${CX} ${(CY - R).toFixed(2)} A ${R} ${R} 0 1 1 ${CX} ${(CY + R).toFixed(2)} A ${R} ${R} 0 1 1 ${CX} ${(CY - R).toFixed(2)} Z`;
+    }
+    if (sweep <= Math.PI) {
+      const [x1, y1] = pt(a1);
+      return `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
+    }
+    const [xm, ym] = pt(a0 + sweep / 2), [x1, y1] = pt(a1);
+    return `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 0 1 ${xm.toFixed(2)} ${ym.toFixed(2)} A ${R} ${R} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
+  }
+  function animate(pieces, totalRow) {
     const my = ++token;
-    const at = (pc, k) => {
-      const e = ease(k), out = 34 * (1 - e), rot = -13 * (1 - e) * pc.dir, sc = 0.74 + 0.26 * e;
-      const ox = Math.cos(pc.mid) * out, oy = Math.sin(pc.mid) * out;
-      pc.el.setAttribute('transform', `translate(${(CX + ox).toFixed(2)} ${(CY + oy).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sc.toFixed(3)}) translate(${-CX} ${-CY})`);
-      pc.el.style.opacity = String((0.75 + 0.25 * e).toFixed(2));
-      if (pc.lab) pc.lab.style.opacity = String(Math.max(0, (e - 0.55) / 0.45).toFixed(2));
+    const hide = (pc) => {
+      if (pc.el) pc.el.setAttribute('d', '');
+      if (pc.lab) pc.lab.style.opacity = '0';
+      if (pc.row) { pc.row.style.opacity = '0'; pc.row.style.transform = 'translateY(8px)'; }
     };
-    const land = () => pieces.forEach((pc) => { pc.el.removeAttribute('transform'); pc.el.style.opacity = '1'; if (pc.lab) pc.lab.style.opacity = '1'; });
+    const land = () => {
+      pieces.forEach((pc) => {
+        if (pc.el) pc.el.setAttribute('d', sectorPath(pc.a0, pc.a1));
+        if (pc.lab) pc.lab.style.opacity = '1';
+        if (pc.row) { pc.row.style.opacity = '1'; pc.row.style.transform = 'none'; }
+      });
+      if (totalRow) { totalRow.style.opacity = '1'; totalRow.style.transform = 'none'; }
+    };
     if (reduced) { land(); return; }
-    pieces.forEach((pc) => at(pc, 0));
-    const t0 = performance.now() + BEAT;
+    pieces.forEach(hide);
+    if (totalRow) { totalRow.style.opacity = '0'; totalRow.style.transform = 'translateY(8px)'; }
+    const t0 = performance.now();
     const loop = () => {
       if (my !== token) return;
-      const now = performance.now();
+      const now = performance.now() - t0;
+      // the total comes in first, on its own, before any slice
+      if (totalRow) {
+        const et = ease(Math.min(1, Math.max(0, (now - BEAT) / 420)));
+        totalRow.style.opacity = et.toFixed(2);
+        totalRow.style.transform = `translateY(${(8 * (1 - et)).toFixed(1)}px)`;
+      }
       let done = true;
       pieces.forEach((pc, i) => {
-        const t = now - (t0 + i * GAP);
-        if (t < 0) { at(pc, 0); done = false; return; }
-        const k = Math.min(1, t / DUR);
-        at(pc, k);
+        const t = now - (BEAT + GAP * (i + 1));
+        if (t <= 0) { hide(pc); done = false; return; }
+        const k = Math.min(1, t / DUR), e = ease(k);
+        if (pc.el) pc.el.setAttribute('d', sectorPath(pc.a0, pc.a0 + (pc.a1 - pc.a0) * e));
+        if (pc.lab) pc.lab.style.opacity = String(Math.max(0, (k - 0.3) / 0.7).toFixed(2));
+        if (pc.row) {
+          pc.row.style.opacity = String(Math.min(1, k * 1.5).toFixed(2));
+          pc.row.style.transform = `translateY(${(8 * (1 - k)).toFixed(1)}px)`;
+        }
         if (k < 1) done = false;
       });
       if (!done) requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
     // a background tab throttles animation frames: land on the final state anyway, so the pie is never left mid-way
-    setTimeout(() => { if (my === token) land(); }, BEAT + (pieces.length - 1) * GAP + DUR + 400);
+    setTimeout(() => { if (my === token) land(); }, BEAT + GAP * pieces.length + DUR + 600);
   }
   let lastKey = null;
   function set(parts, caption) {
@@ -1305,18 +1340,18 @@ function twoPie(title, sub) {
     let ang = -Math.PI / 2;
     parts.forEach((p, i) => {
       const frac = total ? Number(p.value || 0) / total : 0;
-      if (frac <= 0) return;
+      if (frac <= 0) {
+        // a part with nothing in it draws no slice, but its number still comes in on its own beat, in order
+        pieces.push({ el: null, lab: null, mid: 0, a0: ang, a1: ang, label: p.label });
+        return;
+      }
       const a0 = ang, a1 = ang + frac * Math.PI * 2; ang = a1;
       const base = PALETTE[(i * 2) % PALETTE.length] || BLUE[i % BLUE.length];
       const gid = `${id}-${i}`;
       const grad = svg('linearGradient', { id: gid, x1: '10%', y1: '0%', x2: '90%', y2: '100%' });
       grad.append(svg('stop', { offset: '0', 'stop-color': shadeHex(base, 0.16) }), svg('stop', { offset: '1', 'stop-color': shadeHex(base, -0.22) }));
       defs.append(grad);
-      const x0 = CX + R * Math.cos(a0), y0 = CY + R * Math.sin(a0), x1 = CX + R * Math.cos(a1), y1 = CY + R * Math.sin(a1);
-      const d = frac > 0.9995
-        ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
-        : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
-      const path = svg('path', { d, fill: `url(#${gid})`, stroke: '#fff', 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
+      const path = svg('path', { d: sectorPath(a0, a1), fill: `url(#${gid})`, stroke: '#fff', 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
       path.append(Object.assign(svg('title'), { textContent: `${p.label}: ${fmt(p.value)} (${pct(frac)})` }));
       gSlices.append(path);
       const mid = (a0 + a1) / 2;
@@ -1331,18 +1366,20 @@ function twoPie(title, sub) {
         t.append(Object.assign(svg('tspan', { x: lx.toFixed(1), dy: 16, 'font-size': '11.5', 'font-weight': '700', style: 'fill:#dbe9fb' }), { textContent: `${pct(frac)} (${fmt(p.value)})` }));
         gLabels.append(t); lab = t;
       }
-      pieces.push({ el: path, lab, mid, dir: i % 2 ? 1 : -1 });
+      pieces.push({ el: path, lab, mid, a0, a1, label: p.label });
     });
-    stats.replaceChildren(
-      h('div', { class: 'cstat total' }, h('span', { class: 'k' }, 'Total'), h('span', { class: 'v' }, h('b', {}, fmt(total)), h('s', {}, '100.0%'))),
-      ...parts.map((p, i) => {
-        const frac = total ? Number(p.value || 0) / total : 0;
-        const col = PALETTE[(i * 2) % PALETTE.length] || BLUE[0];
-        return h('div', { class: 'cstat' },
-          h('span', { class: 'k' }, h('i', { style: `background:${col}` }), p.label),
-          h('span', { class: 'v' }, h('b', {}, fmt(p.value)), h('s', {}, pct(frac))));
-      }));
-    animate(pieces);
+    const totalRow = h('div', { class: 'cstat total' }, h('span', { class: 'k' }, 'Total'), h('span', { class: 'v' }, h('b', {}, fmt(total)), h('s', {}, '100.0%')));
+    const partRows = parts.map((p, i) => {
+      const frac = total ? Number(p.value || 0) / total : 0;
+      const col = PALETTE[(i * 2) % PALETTE.length] || BLUE[0];
+      return h('div', { class: 'cstat' },
+        h('span', { class: 'k' }, h('i', { style: `background:${col}` }), p.label),
+        h('span', { class: 'v' }, h('b', {}, fmt(p.value)), h('s', {}, pct(frac))));
+    });
+    stats.replaceChildren(totalRow, ...partRows);
+    // each slice's own number comes in together with that slice
+    pieces.forEach((pc) => { const i = parts.findIndex((p) => p.label === pc.label); pc.row = i >= 0 ? partRows[i] : null; });
+    animate(pieces, totalRow);
   }
   return { card, set };
 }
