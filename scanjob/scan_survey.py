@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""scan_survey.py - the modem survey: one ordered queue, N workers, every modem finished before the next one.
+
+The modems go into ONE ordered queue. N workers pull from that queue; a worker takes the next modem and finishes
+it whole - its info, the modem's own meter list, then one read per meter on that list - before it pulls the next
+one. So the modems are taken one after another in the order they came in, up to N are in flight at once, no modem
+is ever split between two workers, and the order of the list is the order of the sheet.
+
+A modem that will not come through gets THREE whole attempts (each attempt is the whole modem from the top),
+then it is recorded as failed and the run moves on to the next one. The run never stops because of one modem.
+
+Results are written to the state file the moment a modem finishes, so the page shows them as they arrive, and the
+export carries exactly the modems that came in, in the order they came in: none added, none dropped.
+
+Only reads are published: info/cmd, read/config with an empty meter list, and read/cmd for one meter.
+Nothing on a modem is ever changed.
+
+Usage:
+  python3 scan_survey.py --numbers '1-5' --suffix 4GR4 --workers 10 --state /data/scan/state.json
+  python3 scan_survey.py --ids 'XL00001_4GR4,XL00002_4GR4' --workers 10 --state /data/scan/state.json
+"""
+import argparse
+import csv
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import broker as br  # noqa: E402  (Broker, payloads, classify_meter, guard)
+
+INFO_KEYS = {
+    'firmware': ('fw', 'firmware', 'fw_ver', 'firmware_version', 'ver'),
+    'imei': ('imei',),
+    'iccid': ('iccid', 'sim', 'sim_id', 'simid'),
+    'signal': ('csq', 'rssi', 'signal', 'rsrp', 'signal_level'),
+    'uptime': ('uptime', 'up', 'uptime_s', 'uptime_seconds'),
+}
+
+ID_RE = re.compile(r'\bXL\s*0*(\d{1,6})\s*_\s*([A-Za-z0-9]{2,8})\b', re.I)
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def parse_numbers(text):
+    """Single numbers and ranges, separated by commas, in the order entered, without repeats."""
+    out, seen = [], set()
+    for part in str(text or '').replace(' ', '').split(','):
+        if not part:
+            continue
+        if '-' in part and part.count('-') == 1:
+            a, b = part.split('-')
+            if a.isdigit() and b.isdigit():
+                lo, hi = sorted((int(a), int(b)))
+                for n in range(lo, hi + 1):
+                    if n not in seen:
+                        seen.add(n)
+                        out.append(n)
+            continue
+        if part.isdigit() and int(part) not in seen:
+            seen.add(int(part))
+            out.append(int(part))
+    return out
+
+
+def build_ids(numbers, suffix):
+    return ['XL%05d_%s' % (n, suffix) for n in numbers]
+
+
+def ids_from_text(text):
+    """Every modem id in a sheet or a pasted list, in the order it appears, one per row kept once.
+    A cell that is only a number takes the suffix of the row it is in (or 4GR4)."""
+    found = []
+    for line in str(text or '').splitlines():
+        for m in ID_RE.finditer(line):
+            found.append('XL%05d_%s' % (int(m.group(1)), m.group(2)))
+    return found
+
+
+def pick(d, names):
+    if not isinstance(d, dict):
+        return None
+    for scope in (d, d.get('info') or {}, d.get('device') or {}, d.get('dev') or {}):
+        if not isinstance(scope, dict):
+            continue
+        for name in names:
+            for key in scope:
+                if str(key).lower() == name:
+                    return scope[key]
+    return None
+
+
+class Runner:
+    """The ordered queue, the workers, and the state file they all write through one lock."""
+
+    def __init__(self, ids, opts, broker=None):
+        self.ids = list(ids)
+        self.o = opts
+        self.broker = broker
+        self.q = queue.Queue()
+        for i, gid in enumerate(self.ids):
+            self.q.put((i, gid))
+        self.lock = threading.Lock()
+        self.wlock = threading.Lock()   # one writer at a time: the state and the sheets
+        self.rows = [{'idx': i, 'gwid': gid, 'status': 'pending', 'attempts': 0, 'meters_total': 0,
+                      'meters_ok': 0, 'detail': '', 'seconds': None, 'started_at': None,
+                      'finished_at': None, 'firmware': None, 'imei': None, 'iccid': None,
+                      'signal': None, 'uptime': None, 'meters': []} for i, gid in enumerate(self.ids)]
+        self.in_flight = {}
+        self.started_at = now_iso()
+        self.finished = False
+        self.stopped = False
+        self.error = None
+        self.started_ms = time.time()
+
+    # ---- the state file the page reads ----
+    def snapshot(self):
+        with self.lock:
+            rows = [dict(r) for r in self.rows]
+            flight = [dict(v) for v in self.in_flight.values()]
+            done = sum(1 for r in rows if r['status'] not in ('pending', 'running'))
+            return {
+                'run_id': self.o.run_id, 'started_at': self.started_at, 'finished': self.finished,
+                'stopped': self.stopped, 'error': self.error, 'workers': self.o.workers,
+                'total': len(rows), 'done': done,
+                'ok': sum(1 for r in rows if r['status'] == 'online'),
+                'failed': sum(1 for r in rows if r['status'] in ('failed', 'offline', 'gateway_error', 'unknown_gw')),
+                'elapsed': round(time.time() - self.started_ms, 1),
+                'in_flight': sorted(flight, key=lambda x: x['idx']),
+                'rows': rows,
+            }
+
+    def write_state(self):
+        snap = self.snapshot()
+        path = self.o.state
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        tmp = '%s.part%d' % (path, threading.get_ident())
+        with self.wlock:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(snap, f, ensure_ascii=False, separators=(',', ':'))
+            os.replace(tmp, path)
+
+    def write_exports(self):
+        """The sheet: exactly the modems that came in, in the order they came in."""
+        snap = self.snapshot()
+        os.makedirs(self.o.out_dir, exist_ok=True)
+        res = os.path.join(self.o.out_dir, 'results.csv')
+        met = os.path.join(self.o.out_dir, 'meters.csv')
+        self.wlock.acquire()
+        try:
+            self._write_sheets(snap, res, met)
+        finally:
+            self.wlock.release()
+        return res, met
+
+    def _write_sheets(self, snap, res, met):
+        tag = threading.get_ident()
+        with open('%s.part%d' % (res, tag), 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['#', 'الموديم', 'الحالة', 'المحاولات', 'عدد العدادات', 'عدادات ردّت', 'الفيرموير',
+                        'IMEI', 'ICCID', 'الإشارة', 'مدة التشغيل', 'الثواني', 'التفاصيل'])
+            for r in snap['rows']:
+                w.writerow([r['idx'] + 1, r['gwid'], ar_status(r['status']), r['attempts'], r['meters_total'],
+                            r['meters_ok'], r.get('firmware') or '', r.get('imei') or '', r.get('iccid') or '',
+                            r.get('signal') if r.get('signal') is not None else '', r.get('uptime') or '',
+                            r['seconds'] if r['seconds'] is not None else '', r['detail'] or ''])
+        os.replace('%s.part%d' % (res, tag), res)
+        with open('%s.part%d' % (met, tag), 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['الموديم', 'العداد', 'الموديل', 'الحالة', 'السبب', 'القراءة', 'المحاولات'])
+            for r in snap['rows']:
+                for m in r.get('meters') or []:
+                    w.writerow([r['gwid'], m.get('serial'), m.get('model') or '',
+                                'ردّ' if m.get('online') else 'مردّش', m.get('why') or '',
+                                json.dumps(m.get('md'), ensure_ascii=False, separators=(',', ':'))
+                                if m.get('md') else '', m.get('attempts') or ''])
+        os.replace('%s.part%d' % (met, tag), met)
+
+    # ---- one modem, whole ----
+    def set_flight(self, idx, gwid, attempt, step):
+        with self.lock:
+            self.in_flight[idx] = {'idx': idx, 'gwid': gwid, 'attempt': attempt, 'step': step,
+                                   'since': now_iso()}
+
+    def clear_flight(self, idx):
+        with self.lock:
+            self.in_flight.pop(idx, None)
+
+    def one_pass(self, idx, gwid, attempt):
+        """One whole attempt at one modem: info, its meter list, every meter on it.
+        Returns (ok, record-part). The record carries whatever came back, even when the attempt failed."""
+        o = self.o
+        rec = {'firmware': None, 'imei': None, 'iccid': None, 'signal': None, 'uptime': None,
+               'meters': [], 'status': 'failed', 'detail': '', 'ok': False}
+        mt = br.MODEM_TIMEOUTS[min(attempt - 1, len(br.MODEM_TIMEOUTS) - 1)]
+        self.set_flight(idx, gwid, attempt, 'info')
+        body, _rtt = self.broker.request(gwid, 'cmd', br.info_payload(gwid), min(mt, o.timeout))
+        if not body:
+            rec['detail'] = 'مفيش رد على الاستعلام (محاولة %d)' % attempt
+            return rec
+        try:
+            info = json.loads(body)
+        except ValueError:
+            rec['status'] = 'gateway_error'
+            rec['detail'] = 'الرد مش JSON: %s' % str(body)[:120]
+            return rec
+        if str(info.get('st') or '') != 'ok':
+            err = str(info.get('err') or 'st=%s' % info.get('st'))
+            rec['status'] = 'unknown_gw' if 'unknown' in err.lower() else 'gateway_error'
+            rec['detail'] = err
+            return rec
+        for field, names in INFO_KEYS.items():
+            rec[field] = pick(info, names)
+
+        self.set_flight(idx, gwid, attempt, 'قايمة العدادات')
+        body, _rtt = self.broker.request(gwid, 'config', br.meter_list_payload(gwid), min(mt, o.timeout))
+        if not body:
+            rec['detail'] = 'رد على الاستعلام، بس قايمة العدادات ماجاتش'
+            return rec
+        try:
+            meters = (json.loads(body).get('config') or {}).get('meters') or []
+        except ValueError:
+            rec['detail'] = 'قايمة العدادات مش JSON'
+            return rec
+        meters = [m for m in meters if m.get('serial') not in (None, 0)]
+        rec['meters'] = [{'serial': str(m.get('serial')), 'model': m.get('model') or '', 'online': False,
+                          'why': 'مقرتش', 'md': None, 'attempts': 0} for m in meters]
+        if not meters:
+            rec['status'] = 'no_meters'
+            rec['detail'] = 'رد بقايمة عدادات فاضية'
+            rec['ok'] = True
+            return rec
+
+        ok_all = True
+        for i, m in enumerate(meters):
+            self.set_flight(idx, gwid, attempt, 'عداد %d/%d' % (i + 1, len(meters)))
+            timeout = min(br.METER_TIMEOUTS[min(attempt - 1, len(br.METER_TIMEOUTS) - 1)], o.meter_timeout)
+            raw, _rtt = self.broker.request(gwid, 'cmd',
+                                            br.meter_read_payload(gwid, m.get('serial'), m.get('model')),
+                                            timeout)
+            cls = br.classify_meter(raw)
+            rec['meters'][i].update({'online': bool(cls['online']), 'why': cls['fault'] or '',
+                                     'md': cls.get('md'), 'attempts': 1})
+            if not cls['online']:
+                ok_all = False
+        rec['status'] = 'online'
+        rec['detail'] = 'تمام' if ok_all else 'عدادات مردّتش في المحاولة %d' % attempt
+        rec['ok'] = ok_all
+        return rec
+
+    def survey_modem(self, idx, gwid):
+        with self.lock:
+            self.rows[idx]['status'] = 'running'
+            self.rows[idx]['started_at'] = now_iso()
+        self.write_state()
+        started = time.time()
+        best = None
+        attempts = 0
+        for attempt in range(1, self.o.attempts + 1):
+            attempts = attempt
+            if self.stopped:
+                break
+            rec = self.one_pass(idx, gwid, attempt)
+            # keep the best of what came back: a later attempt never throws away a meter that answered
+            if best is None:
+                best = rec
+            else:
+                best['firmware'] = best['firmware'] or rec['firmware']
+                best['imei'] = best['imei'] or rec['imei']
+                best['iccid'] = best['iccid'] or rec['iccid']
+                best['signal'] = best['signal'] if best['signal'] is not None else rec['signal']
+                best['uptime'] = best['uptime'] or rec['uptime']
+                if rec['meters']:
+                    merged = {m['serial']: m for m in best['meters']}
+                    for m in rec['meters']:
+                        old = merged.get(m['serial'])
+                        if not old or (m['online'] and not old.get('online')):
+                            merged[m['serial']] = m
+                    best['meters'] = list(merged.values())
+                best['detail'] = rec['detail'] or best['detail']
+                best['status'] = rec['status'] or best['status']
+                best['ok'] = best['ok'] or rec['ok']
+            self.write_state()
+            if rec['ok']:
+                break
+        with self.lock:
+            row = self.rows[idx]
+            row.update({'status': ('stopped' if self.stopped and not best['ok']
+                                   else ('online' if best['ok'] else (best['status'] or 'failed'))),
+                        'attempts': attempts, 'detail': best['detail'],
+                        'meters': best['meters'], 'meters_total': len(best['meters']),
+                        'meters_ok': sum(1 for m in best['meters'] if m.get('online')),
+                        'firmware': best['firmware'], 'imei': best['imei'], 'iccid': best['iccid'],
+                        'signal': best['signal'], 'uptime': best['uptime'],
+                        'seconds': round(time.time() - started, 1), 'finished_at': now_iso()})
+        self.clear_flight(idx)
+        self.write_state()
+        self.write_exports()
+
+    def worker(self):
+        while not self.stopped:
+            try:
+                idx, gwid = self.q.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self.survey_modem(idx, gwid)
+            except Exception as exc:  # one modem never stops the run
+                with self.lock:
+                    self.rows[idx].update({'status': 'failed', 'detail': 'خطأ: %s' % exc,
+                                           'finished_at': now_iso(), 'seconds': 0})
+                self.clear_flight(idx)
+                self.write_state()
+            finally:
+                self.q.task_done()
+
+    def fail_all(self, msg):
+        """The run could not start at all: the sheet still carries every modem that came in, each with the reason."""
+        with self.lock:
+            for r in self.rows:
+                if r['status'] in ('pending', 'running'):
+                    r.update({'status': 'failed', 'detail': msg, 'finished_at': now_iso()})
+            self.finished = True
+            self.error = msg
+        self.write_state()
+        self.write_exports()
+
+    def run(self):
+        self.write_state()
+        self.write_exports()
+        threads = [threading.Thread(target=self.worker, daemon=True) for _ in range(max(1, self.o.workers))]
+        for t in threads:
+            t.start()
+        while any(t.is_alive() for t in threads):
+            for t in threads:
+                t.join(0.5)
+            if self.o.control and os.path.exists(self.o.control):
+                try:
+                    with open(self.o.control, encoding='utf-8') as f:
+                        if (json.load(f) or {}).get('stop'):
+                            self.stopped = True
+                except Exception:
+                    pass
+        with self.lock:
+            self.finished = True
+        self.write_state()
+        res, met = self.write_exports()
+        return res, met
+
+
+def ar_status(s):
+    return {'online': 'تمام', 'no_meters': 'متصل بدون عدادات', 'failed': 'فشل', 'offline': 'مش بيرد',
+            'gateway_error': 'رد غلط', 'unknown_gw': 'موديم غير معروف', 'pending': 'مستني',
+            'running': 'شغال', 'stopped': 'اتوقف'}.get(s, s)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--ids', default='', help='the exact ids, comma separated, in the order to read them')
+    ap.add_argument('--numbers', default='', help='single numbers and ranges, e.g. 1,2,5-9')
+    ap.add_argument('--suffix', default='4GR4')
+    ap.add_argument('--workers', type=int, default=10)
+    ap.add_argument('--attempts', type=int, default=3, help='whole attempts per modem, then it is left')
+    ap.add_argument('--timeout', type=float, default=20.0, help='one reply wait for info and the meter list')
+    ap.add_argument('--meter-timeout', type=float, default=30.0, help='one reply wait for a meter read')
+    ap.add_argument('--state', required=True)
+    ap.add_argument('--out-dir', default='')
+    ap.add_argument('--control', default='')
+    ap.add_argument('--run-id', default='')
+    ap.add_argument('--host', default=os.environ.get('MQTT_HOST') or 'mqtt.xlabstechnology.com')
+    ap.add_argument('--port', type=int, default=int(os.environ.get('MQTT_PORT') or 1883))
+    ap.add_argument('--prefix', default=os.environ.get('MQTT_PREFIX') or 'xlabs/gw')
+    ap.add_argument('--connect-timeout', type=float, default=25.0)
+    args = ap.parse_args(argv)
+    args.out_dir = args.out_dir or os.path.dirname(os.path.abspath(args.state))
+    args.run_id = args.run_id or datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+
+    ids = [g.strip() for g in args.ids.split(',') if g.strip()]
+    if not ids and args.numbers:
+        ids = build_ids(parse_numbers(args.numbers), args.suffix)
+    runner = Runner(ids, args)
+    if not ids:
+        runner.error = 'مفيش موديمات في الطلب'
+        runner.finished = True
+        runner.write_state()
+        runner.write_exports()
+        print('no ids', flush=True)
+        return 2
+
+    user = os.environ.get('MQTT_USER') or ''
+    password = os.environ.get('MQTT_PASS') or ''
+    broker = br.Broker(args.host, args.port, args.prefix, user, password)
+    try:
+        rc = broker.connect(args.connect_timeout)
+    except Exception as exc:
+        runner.fail_all('البروكر مش راضي يوصل: %s' % exc)
+        print('connect failed: %s' % exc, flush=True)
+        return 3
+    if rc != 0:
+        runner.fail_all('البروكر رفض الاتصال (rc=%s): اتأكد من MQTT_USER و MQTT_PASS' % rc)
+        print('connack %s' % rc, flush=True)
+        return 3
+    runner.broker = broker
+    print('connected: %s:%s, %d modems, %d workers, %d attempts'
+          % (args.host, args.port, len(ids), args.workers, args.attempts), flush=True)
+    try:
+        runner.run()
+    finally:
+        broker.close()
+    snap = runner.snapshot()
+    print('done: %d/%d, ok=%d failed=%d in %.1fs'
+          % (snap['done'], snap['total'], snap['ok'], snap['failed'], snap['elapsed']), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

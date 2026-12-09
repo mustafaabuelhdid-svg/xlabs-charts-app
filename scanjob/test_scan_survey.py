@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""test_scan_survey.py - the survey's own rules, on a fake broker, in one run.
+
+What it proves, and nothing else:
+  1. exactly the modems that went in come out, in the order they went in, none added and none dropped
+  2. a modem that answers nothing is asked three whole times, then marked failed, and the run carries on
+  3. a modem whose meter fails twice is retried as a whole modem and comes out ok on the third attempt,
+     keeping the meters that already answered on the way
+  4. the queue is one ordered queue: the first request of each modem follows the input order
+  5. ten workers really do overlap, so five modems do not run one after another
+  6. the state file is written while the run is going, not only at the end
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import scan_survey as ss
+
+
+class FakeBroker:
+    """A broker that answers like the real one does for the three read calls, and misbehaves on purpose."""
+
+    def __init__(self, gateways, delay=0.02):
+        self.gateways = gateways
+        self.delay = delay
+        self.calls = []
+        self.meter_tries = {}
+        self.first_seen = {}
+
+    def request(self, gwid, leaf, payload, timeout):
+        self.calls.append((time.time(), gwid, leaf, payload.get('cmd'), payload.get('msr')))
+        if gwid not in self.first_seen:
+            self.first_seen[gwid] = len(self.calls)
+        time.sleep(self.delay)
+        gw = self.gateways.get(gwid)
+        if gw is None or gw.get('silent'):
+            return None, self.delay
+        if payload.get('cmd') == 'info':
+            return json.dumps({'st': 'ok', 'fw': '1.2.3', 'imei': '35%s' % gwid[-5:], 'iccid': '892',
+                               'csq': 21, 'uptime': 3600}), self.delay
+        if leaf == 'config':
+            return json.dumps({'st': 'ok', 'config': {'meters': [{'serial': s, 'model': 'MTX'} for s in gw['meters']]}}), self.delay
+        if 'msr' in payload:
+            serial = str(payload['msr'])
+            key = (gwid, serial)
+            self.meter_tries[key] = self.meter_tries.get(key, 0) + 1
+            fails = (gw.get('flaky') or {}).get(serial, 0)
+            if self.meter_tries[key] <= fails:
+                return json.dumps({'st': 'error', 'err': 'handshake timeout'}), self.delay
+            return json.dumps({'st': 'ok', 'md': {'MTR_ST': '00', 'Energy': '00123.4', 'MeterTime': '26-12-08,02:30'}}), self.delay
+        return None, self.delay
+
+    def close(self):
+        pass
+
+
+def run_case(ids, gateways, workers=10, attempts=3, delay=0.02):
+    tmp = tempfile.mkdtemp()
+    state = os.path.join(tmp, 'state.json')
+    opts = type('O', (), {})()
+    opts.workers, opts.attempts, opts.timeout, opts.meter_timeout = workers, attempts, 1.0, 1.0
+    opts.state, opts.out_dir, opts.control, opts.run_id = state, tmp, '', 'test'
+    runner = ss.Runner(ids, opts)
+    fb = FakeBroker(gateways, delay=delay)
+    runner.broker = fb
+    dispatch = []
+    real_get = runner.q.get_nowait
+
+    def get_nowait():
+        item = real_get()
+        dispatch.append(item[1])
+        return item
+    runner.q.get_nowait = get_nowait
+    writes = []
+    real_write = runner.write_state
+    runner.write_state = lambda: (writes.append(1), real_write())[1]
+    t0 = time.time()
+    res, met = runner.run()
+    elapsed = time.time() - t0
+    snap = json.load(open(state, encoding='utf-8'))
+    rows = list(__import__('csv').DictReader(open(res, encoding='utf-8-sig')))
+    return snap, rows, fb, elapsed, writes, res, met, dispatch
+
+
+def main():
+    ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4', 'XL00004_4GR4', 'XL00005_4GR4']
+    gateways = {
+        'XL00001_4GR4': {'meters': [101, 102, 103]},
+        'XL00002_4GR4': {'meters': [201]},
+        'XL00003_4GR4': {'silent': True},
+        'XL00004_4GR4': {'meters': [401, 402], 'flaky': {'402': 2}},
+        'XL00005_4GR4': {'meters': [501, 502]},
+    }
+    snap, rows, fb, elapsed, writes, res, met, dispatch = run_case(ids, gateways)
+    fails = []
+
+    def check(ok, msg):
+        print(('  ok   ' if ok else '  FAIL ') + msg)
+        if not ok:
+            fails.append(msg)
+
+    print('== the five modems, ten workers, three attempts')
+    check([r['gwid'] for r in snap['rows']] == ids, 'state rows are the five ids in input order')
+    check([r['الموديم'] for r in rows] == ids, 'the sheet is the five ids in input order (%d rows)' % len(rows))
+    st = {r['gwid']: (r['status'], r['attempts']) for r in snap['rows']}
+    check(st['XL00001_4GR4'] == ('online', 1), 'modem 1 online on the first attempt: %s' % (st['XL00001_4GR4'],))
+    check(st['XL00002_4GR4'] == ('online', 1), 'modem 2 online on the first attempt')
+    check(st['XL00003_4GR4'] == ('failed', 3), 'the silent modem is failed after exactly 3 attempts: %s' % (st['XL00003_4GR4'],))
+    check(st['XL00004_4GR4'] == ('online', 3), 'the flaky modem is online on attempt 3: %s' % (st['XL00004_4GR4'],))
+    check(st['XL00005_4GR4'] == ('online', 1), 'modem 5 online on the first attempt')
+    check(snap['total'] == 5 and snap['done'] == 5 and snap['ok'] == 4 and snap['failed'] == 1,
+          'counts: total=%s done=%s ok=%s failed=%s' % (snap['total'], snap['done'], snap['ok'], snap['failed']))
+    info_calls = [c for c in fb.calls if c[1] == 'XL00003_4GR4' and c[3] == 'info']
+    check(len(info_calls) == 3, 'the silent modem was asked for info exactly 3 times (%d)' % len(info_calls))
+    check(fb.meter_tries.get(('XL00004_4GR4', '402')) == 3, 'the flaky meter was read 3 times in all')
+    m4 = [m for m in snap['rows'][3]['meters']]
+    check(len(m4) == 2 and all(m['online'] for m in m4), 'modem 4 keeps both meters after the retries: %s'
+          % [(m['serial'], m['online']) for m in m4])
+    check(snap['rows'][2]['meters_total'] == 0, 'the silent modem has no meters recorded (unknown, not zero)')
+
+    check(dispatch == ids, 'the queue handed the modems out in the input order: %s' % (dispatch,))
+    serial_est = 0.02 * (3 + 1 + 3 + (3 + 2 + 2) + 2 + 3)  # rough: sum of calls in the worst case
+    check(elapsed < 1.0, 'ten workers overlap: the run took %.2fs' % elapsed)
+    check(len(writes) >= 5, 'the state file was written %d times during the run' % len(writes))
+    check(len(open(res, encoding='utf-8-sig').read().splitlines()) == 6, 'the sheet has a header and five rows')
+    check(snap['in_flight'] == [] and snap['finished'] is True, 'the run ends finished with nothing in flight')
+
+    print('== one modem, ten workers')
+    snap2, rows2, fb2, e2, w2, _r2, _m2, _d2 = run_case(['XL00009_4GR4'], {'XL00009_4GR4': {'meters': [901]}})
+    check(len(rows2) == 1 and rows2[0]['الحالة'] == 'تمام', 'one modem comes out as one row, done')
+    check(snap2['workers'] == 10, 'ten workers were set for a one-modem run and it still finished')
+
+    print('== a modem the broker does not know')
+    snap3, rows3, _f3, _e3, _w3, _r3, _m3, _d3 = run_case(['XL00077_4GR4'], {}, attempts=2)
+    check(snap3['rows'][0]['status'] in ('failed', 'offline'), 'unknown modem ends failed, not crashed')
+    check(snap3['rows'][0]['attempts'] == 2, 'it used exactly the two attempts it was given')
+
+    print()
+    if fails:
+        print('FAILED: %d' % len(fails))
+        for f in fails:
+            print('  - ' + f)
+        return 1
+    print('all checks passed')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

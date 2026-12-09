@@ -2127,6 +2127,38 @@ async function handle(req, res) {
   await handleCore(req, res);
   try { if (key && res.statusCode === 200) audit(actor, p.slice(5), ent, key, before, ent === 'meter' ? meterState(key) : shipState(key)); } catch (e) { console.error('audit failed', e.message); }
 }
+// ---------- the survey (2026-12-09): its own state, its own folder, and not one database row ----------
+// A list of modems goes in (numbers and ranges, or a sheet of XL00001_4GR4), ten workers read them one after
+// another from one ordered queue, and the sheet that comes out carries exactly the modems that went in.
+const { spawn } = require('node:child_process');
+const SCAN = { child: null, started: null };
+function scanReadState() {
+  try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scan', 'state.json'), 'utf8')); } catch { return null; }
+}
+// every modem id in the text, in the order it appears. A sheet with no XL00001_4GR4 in it yields nothing at all:
+// guessing which numbers are modems is how a wrong modem gets surveyed.
+function scanIds(text) {
+  const out = []; const re = /XL\s*0*(\d{1,6})\s*_\s*([A-Za-z0-9]{2,8})/gi; const s = String(text || '');
+  let m; while ((m = re.exec(s))) out.push('XL' + String(Number(m[1])).padStart(5, '0') + '_' + m[2].toUpperCase());
+  return out;
+}
+function scanBuildIds(numbers, suffix) {
+  const nums = []; const seen = new Set();
+  for (const part of String(numbers || '').replace(/\s/g, '').split(',')) {
+    if (!part) continue;
+    if (part.includes('-') && part.split('-').length === 2) {
+      const [a, b] = part.split('-');
+      if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+        const lo = Math.min(Number(a), Number(b)); const hi = Math.max(Number(a), Number(b));
+        for (let n = lo; n <= hi && n - lo < 5000; n++) if (!seen.has(n)) { seen.add(n); nums.push(n); }
+      }
+      continue;
+    }
+    if (/^\d+$/.test(part) && !seen.has(Number(part))) { seen.add(Number(part)); nums.push(Number(part)); }
+  }
+  return nums.map((n) => 'XL' + String(n).padStart(5, '0') + '_' + suffix);
+}
+
 async function handleCore(req, res) {
   const url = new URL(req.url, 'http://x'); const p = url.pathname; const method = req.method;
   if (p === '/healthz') return json(res, 200, { ok: true, commit: process.env.RAILWAY_GIT_COMMIT_SHA || null,
@@ -2499,6 +2531,85 @@ async function handleCore(req, res) {
         st.exit = surveyState.exit == null ? null : surveyState.exit;
         st.excel = fs.existsSync(excelPath) ? { bytes: fs.statSync(excelPath).size, mtime: fs.statSync(excelPath).mtime.toISOString() } : null;
         return json(res, 200, Object.assign({ available: true }, st));
+      }
+      // ---------- the survey: a list of modems in, one row per modem out, three whole attempts each ----------
+      // New on 2026-12-09. Additive only: its own folder under DATA_DIR, its own routes under /api/scan, and it
+      // writes no database row at all. The modems come from numbers and ranges or from a sheet, and the sheet that
+      // comes out carries exactly the modems that went in, in the order they went in.
+      if (p === '/api/scan/parse' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 12 * 1024 * 1024);
+        let text = '';
+        if (b.b64) {
+          const buf = Buffer.from(String(b.b64).replace(/^data:[^,]*,/, ''), 'base64');
+          const nm = String(b.name || '').toLowerCase();
+          if (nm.endsWith('.xlsx')) text = xlsxRows(buf).map((r) => r.join('\t')).join('\n');
+          else text = buf.toString('utf8');
+        } else text = String(b.text || '');
+        const ids = scanIds(text);
+        return json(res, 200, { ok: true, count: ids.length, ids: ids.slice(0, 5000), first: ids[0] || '', last: ids[ids.length - 1] || '' });
+      }
+      if (p === '/api/scan/state' && method === 'GET') {
+        if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });
+        const st = scanReadState();
+        if (!st) return json(res, 200, { running: !!SCAN.child, state: null });
+        if (String(url.searchParams.get('lean') || '') === '1') {
+          const rows = (st.rows || []).filter((r) => r.status !== 'pending').map((r) => ({ idx: r.idx, gwid: r.gwid, status: r.status, attempts: r.attempts, meters_total: r.meters_total, meters_ok: r.meters_ok, detail: r.detail, seconds: r.seconds }));
+          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
+        }
+        return json(res, 200, { running: !!SCAN.child, state: st });
+      }
+      if (p === '/api/scan/start' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        if (SCAN.child) return json(res, 409, { error: 'في مسح شغال دلوقتي، استنى يخلص أو وقفه' });
+        const b = await readBody(req, 400000);
+        const workers = Math.max(1, Math.min(50, Number(b.workers) || 10));
+        const attempts = Math.max(1, Math.min(5, Number(b.attempts) || 3));
+        let ids = Array.isArray(b.ids) ? b.ids.map((x) => String(x).trim()).filter(Boolean) : [];
+        if (!ids.length && b.numbers) ids = scanBuildIds(b.numbers, String(b.suffix || '4GR4'));
+        ids = ids.filter((x) => /^XL\d{1,6}_[A-Za-z0-9]{2,8}$/i.test(x));
+        if (!ids.length) return json(res, 400, { error: 'مفيش موديمات في الطلب' });
+        if (ids.length > 5000) return json(res, 400, { error: 'الحد 5000 موديم في المرة' });
+        const dir = path.join(DATA_DIR, 'scan');
+        fs.mkdirSync(dir, { recursive: true });
+        for (const f of ['state.json', 'results.csv', 'meters.csv', 'control.json']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+        const runId = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+        const args = [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--ids', ids.join(','), '--workers', String(workers),
+          '--attempts', String(attempts), '--state', path.join(dir, 'state.json'), '--out-dir', dir,
+          '--control', path.join(dir, 'control.json'), '--run-id', runId];
+        const child = spawn('python3', args, { cwd: __dirname, env: Object.assign({}, process.env) });
+        SCAN.child = child;
+        SCAN.started = new Date().toISOString();
+        child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 400)));
+        child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
+        child.on('exit', (code) => { console.log('scan exit ' + code); SCAN.child = null; });
+        child.on('error', (e) => { console.error('scan spawn failed: ' + e.message); SCAN.child = null; });
+        try { audit((currentUser(req) || {}).email || 'admin', 'scan-start', 'scan', runId, null, { total: ids.length, workers, attempts }); } catch {}
+        return json(res, 200, { ok: true, run_id: runId, total: ids.length, workers, attempts });
+      }
+      if (p === '/api/scan/stop' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const dir = path.join(DATA_DIR, 'scan');
+        try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'control.json'), JSON.stringify({ stop: true })); } catch {}
+        if (SCAN.child) { try { SCAN.child.kill('SIGTERM'); } catch {} }
+        return json(res, 200, { ok: true });
+      }
+      if (p === '/api/scan/export' && method === 'GET') {
+        if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });
+        const dir = path.join(DATA_DIR, 'scan');
+        const which = String(url.searchParams.get('file') || 'results') === 'meters' ? 'meters' : 'results';
+        const fp = path.join(dir, which + '.csv');
+        if (!fs.existsSync(fp)) return json(res, 404, { error: 'مفيش تصدير لسه' });
+        const csv = fs.readFileSync(fp, 'utf8');
+        const base = which === 'meters' ? 'survey-meters' : 'survey-modems';
+        if (String(url.searchParams.get('format') || '') === 'xlsx') {
+          res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': 'attachment; filename="' + base + '.xlsx"', 'Cache-Control': 'no-store' });
+          return res.end(csvXlsxBuffer(csv, which === 'meters' ? 'Meters' : 'Modems'));
+        }
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="' + base + '.csv"', 'Cache-Control': 'no-store' });
+        return res.end(csv);
       }
       if (p === '/api/survey/control' && method === 'POST') {
         if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });

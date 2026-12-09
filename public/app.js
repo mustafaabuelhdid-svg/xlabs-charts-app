@@ -494,7 +494,7 @@ function renderForceChange() {
 
 const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['pulls', 'Pull log', 'سجل السحب'],
   ['users', 'Users', 'المستخدمين'], ['db', 'Database', 'قاعدة البيانات']];
-const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db' };
+const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db', scan: 'scan' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
 // projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
@@ -506,6 +506,7 @@ function shell(content) {
   if (canSection('users')) tabs.push(['users', 'المستخدمين']);
   if (canSection('pulls')) tabs.push(['pulls', 'سجل السحب']);
   if (canSection('db')) tabs.push(['db', 'قاعدة البيانات']);
+  if (state.me.role === 'admin') tabs.push(['scan', 'المسح']);
   return [
     h('header', { class: 'topbar' + (state.entered ? '' : ' enter') + (state.tabAnim ? ' tabsw' : '') },
       h('div', { class: 'brand' }, logo()),
@@ -545,7 +546,7 @@ async function render() {
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, scan: viewScan }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -1120,4 +1121,126 @@ async function viewProjTab(kind, pk) {
   return [h('div', { class: 'hero' }, h('h1', {}, 'السجل · ' + p.name), h('div', { class: 'sub' }, 'مين / إمتى / قبل / بعد')),
     card('تعديلات العدادات', H.length ? tb(['الوقت', 'مين', 'العداد', 'قبل', 'بعد'], H.map((e) => h('tr', {}, h('td', { dir: 'ltr' }, (e.at || '').slice(0, 16)), h('td', {}, e.actor || ''), h('td', { dir: 'ltr' }, (e.key || '').split(':')[1] || ''), h('td', {}, f(e.old)), h('td', {}, f(e.new))))) : h('p', { class: 'notice' }, 'مفيش تعديلات لسه.')),
     card('شحنات اختفت من السحب (اتحلت)', S.length ? tb(['الشحنة', 'العداد', 'اتحلت (UTC)', 'رجعت'], S.map((x) => h('tr', {}, h('td', { dir: 'ltr' }, x.id), h('td', { dir: 'ltr' }, x.serial || ''), h('td', { dir: 'ltr' }, x.solved_at || ''), h('td', { dir: 'ltr' }, x.reopened_at || '')))) : h('p', { class: 'notice' }, 'لسه مفيش.'))];
+}
+
+/* ---------- the survey: a list of modems in, one row per modem out ---------- */
+/* One ordered queue, ten workers (the number is set here), every modem finished whole before the next one is
+   taken, three whole attempts for a modem that will not come through and then it is left and the run goes on.
+   The results appear as they arrive and the page is patched in place: nothing is rebuilt under the reader. */
+const SCAN_LABEL = { online: 'تمام', no_meters: 'متصل بدون عدادات', failed: 'فشل', offline: 'مش بيرد', gateway_error: 'رد غلط', unknown_gw: 'موديم غير معروف', pending: 'مستني', running: 'شغال', stopped: 'اتوقف' };
+const scanLabel = (s) => SCAN_LABEL[s] || s;
+
+async function viewScan() {
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'المسح'),
+    h('div', { class: 'sub' }, 'موديمات بأرقام أو بشيت — كل موديم يتقرأ لوحده وبالترتيب، 3 محاولات له وبعدها ننتقل للي بعده'));
+  let mode = 'numbers', picked = [], timerOn = false;
+  const seen = new Map();
+
+  const numIn = h('textarea', { class: 'inp', dir: 'ltr', rows: '3', placeholder: '1,2,5-9', style: 'width:100%;min-height:70px' });
+  const sufIn = h('input', { class: 'inp', dir: 'ltr', value: '4GR4', style: 'max-width:110px' });
+  const wrkIn = h('input', { class: 'inp', type: 'number', min: '1', max: '50', value: '10', style: 'max-width:90px' });
+  const fileIn = h('input', { type: 'file', accept: '.xlsx,.csv,.txt', class: 'inp' });
+  const pickInfo = h('div', { class: 'meta', dir: 'auto' }, 'الشيت لازم يكون فيه أرقام موديمات بصيغة XL00001_4GR4');
+  const numBox = h('div', {}, h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'الأرقام'), numIn),
+    h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'اللاحقة'), sufIn));
+  const fileBox = h('div', { style: 'display:none' }, fileIn, pickInfo);
+  const mNum = h('button', { class: 'btn sm on', onclick: () => setMode('numbers') }, 'أرقام ورينجات');
+  const mSheet = h('button', { class: 'btn sm', onclick: () => setMode('sheet') }, 'شيت موديمات');
+  function setMode(k) {
+    mode = k;
+    mNum.classList.toggle('on', k === 'numbers'); mSheet.classList.toggle('on', k === 'sheet');
+    numBox.style.display = k === 'numbers' ? '' : 'none'; fileBox.style.display = k === 'sheet' ? '' : 'none';
+  }
+
+  const chips = h('div', { class: 'chips' });
+  const flight = h('div', { class: 'meta', dir: 'auto' }, '');
+  const tbody = h('tbody', {});
+  const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' },
+    h('thead', {}, h('tr', {}, ['#', 'الموديم', 'الحالة', 'المحاولات', 'عدادات ردّت', 'الثواني', 'التفاصيل'].map((t) => h('th', {}, t)))),
+    tbody));
+  const empty = h('p', { class: 'notice' }, 'لسه مفيش مسح. اكتب أرقام أو اختار شيت واضغط ابدأ.');
+  const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start' },
+    h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'تنزيل الشيت (Excel)'),
+    h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV'),
+    h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'شيت العدادات (Excel)'));
+
+  const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'ابدأ المسح');
+  const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'وقّف');
+
+  function paint(st, running) {
+    chips.replaceChildren(...[
+      ['إجمالي', st ? st.total : 0], ['خلص', st ? st.done : 0], ['تمام', st ? st.ok : 0],
+      ['فشل', st ? st.failed : 0], ['ثانية', st ? Math.round(st.elapsed || 0) : 0], ['وركرز', st ? st.workers : Number(wrkIn.value) || 10],
+    ].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, fmt(v)), h('span', {}, k))));
+    const fl = (st && st.in_flight) || [];
+    flight.textContent = fl.length ? ('شغال دلوقتي: ' + fl.map((x) => x.gwid + ' (محاولة ' + x.attempt + ' · ' + x.step + ')').join(' · '))
+      : (running ? 'بيبدأ...' : (st && st.finished ? 'خلص المسح' : ''));
+    if (st && st.error) flight.textContent = st.error;
+  }
+
+  function addRows(rows) {
+    let added = 0;
+    for (const r of rows || []) {
+      if (seen.has(r.idx)) continue;
+      seen.set(r.idx, r); added++;
+      tbody.append(h('tr', { class: r.status === 'online' ? '' : 'st-field' },
+        h('td', { class: 'num' }, String(r.idx + 1)),
+        h('td', { dir: 'ltr' }, r.gwid),
+        h('td', {}, scanLabel(r.status)),
+        h('td', { class: 'num' }, r.attempts || 0),
+        h('td', { class: 'num' }, (r.meters_ok || 0) + '/' + (r.meters_total || 0)),
+        h('td', { class: 'num' }, r.seconds == null ? '' : r.seconds),
+        h('td', {}, r.detail || '')));
+    }
+    if (added && empty.isConnected) empty.remove();
+    return added;
+  }
+
+  async function poll() {
+    let d;
+    try { d = await api('/api/scan/state?lean=1'); } catch (e) { return; }
+    const st = d.state;
+    if (st) { addRows(st.rows); paint(st, d.running); }
+    if (d.running) { timerOn = true; xlAuto(poll, 2000); } else { timerOn = false; paint(st, false); }
+  }
+
+  async function start() {
+    startBtn.disabled = true;
+    try {
+      const body = { workers: Number(wrkIn.value) || 10, attempts: 3 };
+      if (mode === 'sheet') { if (!picked.length) throw new Error('اختار شيت فيه أرقام موديمات الأول'); body.ids = picked; }
+      else { if (!numIn.value.trim()) throw new Error('اكتب أرقام أو رينجات'); body.numbers = numIn.value; body.suffix = sufIn.value || '4GR4'; }
+      const r = await api('/api/scan/start', { method: 'POST', body });
+      toast('بدأ المسح: ' + fmt(r.total) + ' موديم');
+      tbody.replaceChildren(); seen.clear(); if (!empty.isConnected) tbl.before(empty);
+      poll();
+    } catch (e) { alert(e.message); } finally { startBtn.disabled = false; }
+  }
+  async function stop() {
+    try { await api('/api/scan/stop', { method: 'POST' }); toast('اتوقف'); } catch (e) { alert(e.message); }
+  }
+
+  fileIn.addEventListener('change', async () => {
+    const f = fileIn.files && fileIn.files[0]; if (!f) return;
+    pickInfo.textContent = 'بيقرأ الملف...';
+    const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(f); });
+    try {
+      const r = await api('/api/scan/parse', { method: 'POST', body: { b64, name: f.name } });
+      picked = r.ids || [];
+      pickInfo.textContent = r.count
+        ? ('اتقرأ ' + fmt(r.count) + ' موديم · أول واحد ' + r.first + ' · آخر واحد ' + r.last)
+        : 'مفيش أرقام موديمات بصيغة XL00001_4GR4 في الملف';
+    } catch (e) { picked = []; pickInfo.textContent = e.message; }
+  });
+
+  const card = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, 'المسح الجديد'), h('span', { class: 'meta' }, '3 محاولات لكل موديم · الترتيب محفوظ · الرن مايقفش')),
+    h('div', { class: 'cardbody' },
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
+      numBox, fileBox,
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'عدد الوركرز'), wrkIn, startBtn, stopBtn),
+      chips, flight, empty, tbl, dl));
+
+  setTimeout(() => { poll(); }, 60);
+  return [hero, card];
 }
