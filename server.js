@@ -2334,6 +2334,9 @@ async function handleCore(req, res) {
     deployed_at: process.env.RAILWAY_DEPLOYMENT_ID || null });
   if (p.startsWith('/api/')) {
     if (method !== 'GET' && !sameOrigin(req) && !req.headers.authorization) return json(res, 403, { error: 'bad origin' });
+    // A tab opened before the old gateway survey was replaced still carries its "Export to Excel" link: send it to the current
+    // Modems sheet so it downloads a real file instead of an alert (the old survey's own data is gone, this is the live one).
+    if (p === '/api/survey/export.xlsx' && method === 'GET') { res.writeHead(302, { Location: '/api/scan/export?format=xlsx', 'Cache-Control': 'no-store' }); return res.end(); }
     // Legacy Modem was removed (owner decision 2026-12-09). Its API answers 410 and never touches data again.
     if (/^\/api\/(legacy|legacy-upload|legacy-survey|survey|night|ingest|ingest-details|ingest-visits|pull-requests)(\/|$)/.test(p)) return json(res, 410, { error: 'legacy removed' });
     // a one-time ticket is the whole authorisation for this one, so it sits above the login gate
