@@ -241,10 +241,18 @@ class Runner:
         os.replace('%s.part%d' % (res, tag), res)
         with open('%s.part%d' % (met, tag), 'w', encoding='utf-8-sig', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['Modem', 'Meter', 'Model', 'Status', 'Reason', 'Raw response', 'Reading', 'Attempts'])
+            w.writerow(['Modem', 'Meter', 'Model', 'Modem online', 'Modem error', 'Gateway status',
+                        'Status', 'Reason', 'Raw response', 'Reading', 'Attempts'])
             for r in snap['rows']:
                 for m in r.get('meters') or []:
+                    gw_on = m.get('gw_online')
+                    if gw_on is None:
+                        gw_on = r.get('modem_online')
+                    gw_err = m.get('gw_err')
+                    if gw_err is None:
+                        gw_err = r.get('modem_error') or ''
                     w.writerow([r['gwid'], m.get('serial'), m.get('model') or '',
+                                'yes' if gw_on else 'no', gw_err, m.get('gw_status') or '',
                                 'answered' if m.get('online') else 'no answer', m.get('why') or '',
                                 self.raw.get((r['gwid'], str(m.get('serial'))), ''),
                                 json.dumps(m.get('md'), ensure_ascii=False, separators=(',', ':'))
@@ -266,12 +274,14 @@ class Runner:
         Returns (ok, record-part). The record carries whatever came back, even when the attempt failed."""
         o = self.o
         rec = {'firmware': None, 'imei': None, 'iccid': None, 'signal': None, 'uptime': None,
-               'meters': [], 'status': 'failed', 'detail': '', 'ok': False}
+               'meters': [], 'status': 'failed', 'detail': '', 'ok': False,
+               'modem_online': False, 'modem_error': ''}
         mt = br.MODEM_TIMEOUTS[min(attempt - 1, len(br.MODEM_TIMEOUTS) - 1)]
         self.set_flight(idx, gwid, attempt, 'info')
         body, _rtt = self.broker.request(gwid, 'cmd', br.info_payload(gwid), min(mt, o.timeout))
         if not body:
             rec['detail'] = 'no reply to the info request (attempt %d)' % attempt
+            rec['modem_error'] = 'no reply to the info request'
             return rec
         try:
             info = json.loads(body)
@@ -283,7 +293,9 @@ class Runner:
             err = str(info.get('err') or 'st=%s' % info.get('st'))
             rec['status'] = 'unknown_gw' if 'unknown' in err.lower() else 'gateway_error'
             rec['detail'] = err
+            rec['modem_error'] = err
             return rec
+        rec['modem_online'] = True
         for field, names in INFO_KEYS.items():
             rec[field] = pick(info, names)
 
@@ -299,7 +311,9 @@ class Runner:
             return rec
         meters = [m for m in meters if m.get('serial') not in (None, 0)]
         rec['meters'] = [{'serial': str(m.get('serial')), 'model': m.get('model') or '', 'online': False,
-                          'why': 'not read', 'md': None, 'attempts': 0} for m in meters]
+                          'why': 'not read', 'md': None, 'attempts': 0,
+                          'gw_online': rec['modem_online'], 'gw_err': rec['modem_error'],
+                          'gw_status': 'not read'} for m in meters]
         if not meters:
             rec['status'] = 'no_meters'
             rec['detail'] = 'answered with an empty meter list'
@@ -321,8 +335,20 @@ class Runner:
                                             timeout)
             cls = br.classify_meter(raw, m.get('serial'))
             self.note_raw(gwid, m, attempt, raw, cls)
+            # the status word the gateway's own tool shows: Error when it answered with st=error, a plain
+            # "no reply within N seconds" only when nothing at all came back, otherwise the reading answered
+            if not raw:
+                gw_status = 'no reply within %d seconds' % int(timeout)
+            elif str(cls.get('st')) == 'error':
+                gw_status = 'Error'
+            elif cls['online']:
+                gw_status = 'OK'
+            else:
+                gw_status = 'answered, no reading'
             rec['meters'][i].update({'online': bool(cls['online']), 'why': cls['fault'] or '',
-                                     'md': cls.get('md'), 'attempts': 1, 'seen_md': cls.get('seen_md')})
+                                     'md': cls.get('md'), 'attempts': 1, 'seen_md': cls.get('seen_md'),
+                                     'gw_status': gw_status, 'gw_online': rec['modem_online'],
+                                     'gw_err': rec['modem_error']})
             if not cls['online']:
                 ok_all = False
         rec['status'] = 'online'
