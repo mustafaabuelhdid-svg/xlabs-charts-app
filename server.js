@@ -2132,6 +2132,35 @@ async function handle(req, res) {
 // another from one ordered queue, and the sheet that comes out carries exactly the modems that went in.
 const { spawn } = require('node:child_process');
 const SCAN = { child: null, started: null };
+// One-time text conversion of a survey that was stored with Arabic words (run by the older build): headers, status, details,
+// meter reasons become English. Only text changes; the originals are copied to scan/orig-ar first. Runs at boot, does nothing when there is no Arabic.
+(function scanToEnglish() {
+  try {
+    const dir = path.join(DATA_DIR, 'scan'); if (!fs.existsSync(dir)) return;
+    const AR = /[\u0600-\u06ff]/; const files = ['state.json', 'results.csv', 'meters.csv'].filter((f) => fs.existsSync(path.join(dir, f)));
+    if (!files.some((f) => AR.test(fs.readFileSync(path.join(dir, f), 'utf8')))) return;
+    const bak = path.join(dir, 'orig-ar'); fs.mkdirSync(bak, { recursive: true });
+    for (const f of files) { const b = path.join(bak, f); if (!fs.existsSync(b)) fs.copyFileSync(path.join(dir, f), b); }
+    const word = (t) => String(t)
+      .replace(/^تمام$/, 'ok').replace(/^عدادات مردّتش في المحاولة (\d+)$/, 'meters did not answer in attempt $1')
+      .replace(/^مفيش رد على الاستعلام \(محاولة (\d+)\)$/, 'no reply to the info request (attempt $1)').replace(/^رد بقايمة عدادات فاضية$/, 'answered with an empty meter list');
+    const st = { 'تمام': 'OK', 'فشل': 'Failed', 'رد غلط': 'Bad reply', 'موديم غير معروف': 'Unknown modem', 'متصل بدون عدادات': 'Online, no meters', 'مش بيرد': 'No reply', 'مستني': 'Waiting', 'شغال': 'Running', 'اتوقف': 'Stopped' };
+    const walk = (o) => { if (Array.isArray(o)) return o.map(walk); if (o && typeof o === 'object') { const r = {}; for (const k of Object.keys(o)) r[k] = walk(o[k]); return r; } return typeof o === 'string' && AR.test(o) ? word(o) : o; };
+    const fix = (f, fn) => { const fp = path.join(dir, f); if (fs.existsSync(fp)) { const t = fs.readFileSync(fp, 'utf8'); fs.writeFileSync(fp + '.tmp', fn(t)); fs.renameSync(fp + '.tmp', fp); } };
+    fix('state.json', (t) => JSON.stringify(walk(JSON.parse(t))));
+    fix('results.csv', (t) => t.split('\n').map((l, i) => {
+      if (!AR.test(l)) return l;
+      if (i === 0) return l.replace('الموديم', 'Modem').replace('الحالة', 'Status').replace('المحاولات', 'Attempts').replace('عدد العدادات', 'Meters').replace('عدادات ردّت', 'Meters answered').replace('الفيرموير', 'Firmware').replace('الإشارة', 'Signal').replace('مدة التشغيل', 'Uptime').replace('الثواني', 'Seconds').replace('التفاصيل', 'Details');
+      const c = l.replace(/\r$/, '').split(','); const cr = /\r$/.test(l) ? '\r' : '';
+      if (c.length >= 13) { const tail = c.slice(12).join(','); c[2] = st[c[2]] || c[2]; return c.slice(0, 12).concat([word(tail)]).join(',') + cr; }
+      return l; }).join('\n'));
+    fix('meters.csv', (t) => t.split('\n').map((l, i) => {
+      if (!AR.test(l)) return l;
+      if (i === 0) return l.replace('الموديم', 'Modem').replace('العداد', 'Meter').replace('الموديل', 'Model').replace('الحالة', 'Status').replace('السبب', 'Reason').replace('القراءة', 'Reading').replace('المحاولات', 'Attempts');
+      return l.replace(/^([^,]*,[^,]*,[^,]*,)ردّ,/, '$1answered,').replace(/^([^,]*,[^,]*,[^,]*,)مردّش,/, '$1no answer,'); }).join('\n'));
+    console.log('survey results converted to English; originals in scan/orig-ar');
+  } catch (e) { console.error('scanToEnglish failed:', e.message); }
+})();
 function scanReadState() {
   try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'scan', 'state.json'), 'utf8')); } catch { return null; }
 }
