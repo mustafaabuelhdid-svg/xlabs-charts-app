@@ -1180,6 +1180,30 @@ async function viewScan() {
   const dlM = h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'Meters sheet (Excel)');
   const dlC = h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV');
 
+  const locInfo = h('div', { class: 'meta', dir: 'auto' }, 'Loading...');
+  const locIn = h('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.txt', class: 'inp', id: 'loc-file' });
+  const locBtn = h('button', { class: 'btn sm', onclick: () => locUpload() }, 'Upload');
+  const locCard = h('div', { class: 'card', style: 'margin-top:14px;padding:14px' },
+    h('h3', { style: 'margin:0 0 6px' }, 'Meter locations'),
+    h('div', { class: 'meta', dir: 'auto' }, 'A sheet with the columns Meters No, Building and Customers Name. The Meters sheet export gets a Building column from it.'),
+    h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, locIn, locBtn), locInfo);
+  const locShow = (r) => {
+    if (!r || !r.stored) { locInfo.textContent = 'No sheet stored yet'; return; }
+    const m = r.meta, c = r.coverage;
+    locInfo.textContent = 'Stored: ' + m.name + ' · ' + fmt(m.meters) + ' meters · uploaded ' + String(m.uploaded_at).replace('T', ' ').slice(0, 16) + ' UTC' + (m.duplicates ? ' · ' + fmt(m.duplicates) + ' duplicate meter rows ignored' : '') +
+      (c && c.meters ? ' · in the last run (' + fmt(c.meters) + ' meter rows): Building ' + fmt(c.building) + ', Building #N/A ' + fmt(c.building_na) + ', customer name ' + fmt(c.customer) + ', Not listed ' + fmt(c.not_in_sheet + c.no_value) : '');
+  };
+  async function locLoad() { try { locShow(await api('/api/scan/locations')); } catch (e) { locInfo.textContent = 'Could not read the stored sheet'; } }
+  async function locUpload() {
+    const f = locIn.files && locIn.files[0]; if (!f) { alert('Choose the sheet first'); return; }
+    locBtn.disabled = true; locInfo.textContent = 'Uploading...';
+    try {
+      const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(f); });
+      const r = await api('/api/scan/locations', { method: 'POST', body: { b64, name: f.name } });
+      locShow({ stored: true, meta: r.meta, coverage: r.coverage }); toast('Meter locations stored');
+    } catch (e) { alert(e.message); locLoad(); } finally { locBtn.disabled = false; }
+  }
+  locLoad();
   const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'Start');
   const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'Stop');
 
@@ -1269,7 +1293,7 @@ async function viewScan() {
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, startBtn, stopBtn, dlX, dlC, dlM),
-      chips, flight, mreasons, empty, tbl));
+      chips, flight, mreasons, locCard, empty, tbl));
 
   setTimeout(() => { poll(); }, 60);
   return [hero, card];

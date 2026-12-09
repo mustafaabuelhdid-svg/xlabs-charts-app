@@ -2181,6 +2181,50 @@ function scanNormId(v) {
   return m ? 'XL' + String(Number(m[1])).padStart(5, '0') + '_' + m[2].toUpperCase() : null;
 }
 function scanColLetter(i) { let s = ''; let n = Number(i); do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1; } while (n >= 0); return s; }
+// ---- meter locations: his sheet (Meters No / Building / Customers Name) kept next to the survey data, applied to the Meters export ----
+const LOC_DIR = () => path.join(DATA_DIR, 'scan');
+const locKey = (v) => String(v == null ? '' : v).trim().replace(/\.0+$/, '');
+const locEmpty = (v) => { const t = String(v == null ? '' : v).trim(); return t === '' || t === '0' || t === '#N/A'; };
+const locNorm = (h) => String(h == null ? '' : h).toLowerCase().replace(/\s+/g, ' ').trim();
+function locParse(rows) {
+  let hi = -1, ki = -1, bi = -1, ni = -1;
+  for (let r = 0; r < Math.min(rows.length, 10) && hi < 0; r++) {
+    const hs = (rows[r] || []).map(locNorm);
+    const k = hs.findIndex((x) => x === 'meters no' || x === 'meter no' || x === 'meters no.' || x === 'meter no.');
+    const b = hs.indexOf('building');
+    const n = hs.findIndex((x) => x === 'customers name' || x === 'customer name');
+    if (k >= 0 && b >= 0 && n >= 0) { hi = r; ki = k; bi = b; ni = n; }
+  }
+  if (hi < 0) throw new Error('Could not find the columns "Meters No", "Building" and "Customers Name" in the first rows');
+  const map = new Map(); let data = 0, dups = 0, blank = 0;
+  for (const r of rows.slice(hi + 1)) {
+    if (!r || !r.some((x) => String(x == null ? '' : x).trim() !== '')) continue;
+    data++; const k = locKey(r[ki]); if (!k) { blank++; continue; }
+    if (map.has(k)) { dups++; continue; }
+    map.set(k, [String(r[bi] == null ? '' : r[bi]).trim(), String(r[ni] == null ? '' : r[ni]).trim()]);
+  }
+  return { map, data, dups, blank, cols: { key: rows[hi][ki], building: rows[hi][bi], name: rows[hi][ni] } };
+}
+function locLoad() {
+  try {
+    const dir = LOC_DIR(); const meta = JSON.parse(fs.readFileSync(path.join(dir, 'locations.meta.json'), 'utf8'));
+    const rows = csvRows(fs.readFileSync(path.join(dir, 'locations.csv'), 'utf8').replace(/^\ufeff/, ''));
+    const map = new Map(); for (const r of rows.slice(1)) if (r[0]) map.set(locKey(r[0]), [r[1] || '', r[2] || '']);
+    return { meta, map };
+  } catch { return null; }
+}
+const locValue = (loc, meter) => { const e = loc.map.get(locKey(meter)); if (!e) return ['Not listed', 'not_in_sheet']; const bv = String(e[0]).trim(); if (bv !== '' && bv !== '0') return [bv, bv === '#N/A' ? 'building_na' : 'building']; if (!locEmpty(e[1])) return [e[1], 'customer']; return ['Not listed', 'no_value']; }; // Building as written (a literal #N/A stays); empty or 0 takes the customer name; else Not listed
+function locApplyCsv(csv, loc) { // adds Building after the Meter column of meters.csv
+  const rows = csvRows(csv.replace(/^\ufeff/, '')); if (!rows.length) return csv;
+  const out = rows.map((r, i) => { const a = r.slice(); a.splice(2, 0, i === 0 ? 'Building' : locValue(loc, r[1])[0]); return a; });
+  return '\ufeff' + out.map((r) => r.map(csvCell).join(',')).join('\r\n');
+}
+function locCoverage(loc) { // counts per case over the meter rows of the finished run
+  const st = scanReadState(); const c = { building: 0, building_na: 0, customer: 0, not_in_sheet: 0, no_value: 0, meters: 0 };
+  if (!st || !loc) return null;
+  for (const r of st.rows || []) for (const m of r.meters || []) { c.meters++; c[locValue(loc, m.serial)[1]]++; }
+  return c;
+}
 function scanRowsFromText(text) {
   const t = String(text || '');
   return t.includes('\t') ? t.split(/\r?\n/).map((l) => l.split('\t')) : csvRows(t);
@@ -2672,13 +2716,38 @@ async function handleCore(req, res) {
         if (SCAN.child) { try { SCAN.child.kill('SIGTERM'); } catch {} }
         return json(res, 200, { ok: true });
       }
+      if (p === '/api/scan/locations' && method === 'GET') {
+        if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });
+        const loc = locLoad(); if (!loc) return json(res, 200, { stored: false });
+        return json(res, 200, { stored: true, meta: loc.meta, coverage: locCoverage(loc) });
+      }
+      if (p === '/api/scan/locations' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 12 * 1024 * 1024);
+        let rows;
+        try {
+          if (b.b64) { const buf = Buffer.from(String(b.b64).replace(/^data:[^,]*,/, ''), 'base64'); rows = /\.(xlsx|xlsm)$/i.test(String(b.name || '')) ? xlsxRows(buf) : scanRowsFromText(buf.toString('utf8')); }
+          else rows = scanRowsFromText(b.text);
+        } catch (e) { return json(res, 400, { error: 'Could not read the file: ' + e.message }); }
+        let got; try { got = locParse(rows); } catch (e) { return json(res, 400, { error: e.message }); }
+        if (!got.map.size) return json(res, 400, { error: 'No meter numbers found in the sheet' });
+        const dir = LOC_DIR(); fs.mkdirSync(dir, { recursive: true });
+        const old = ['locations.csv', 'locations.meta.json'].filter((f) => fs.existsSync(path.join(dir, f)));
+        if (old.length) { const bk = path.join(dir, 'locations-prev'); fs.mkdirSync(bk, { recursive: true }); for (const f of old) fs.copyFileSync(path.join(dir, f), path.join(bk, f)); }
+        const csv = '\ufeff' + [['Meters No', 'Building', 'Customers Name'], ...[...got.map].map(([k, v]) => [k, v[0], v[1]])].map((r) => r.map(csvCell).join(',')).join('\r\n');
+        fs.writeFileSync(path.join(dir, 'locations.csv.tmp'), csv); fs.renameSync(path.join(dir, 'locations.csv.tmp'), path.join(dir, 'locations.csv'));
+        const meta = { name: String(b.name || 'sheet').slice(0, 200), uploaded_at: new Date().toISOString(), rows: got.data, meters: got.map.size, duplicates: got.dups, blank_meter: got.blank, columns: got.cols };
+        fs.writeFileSync(path.join(dir, 'locations.meta.json'), JSON.stringify(meta));
+        const loc = locLoad(); return json(res, 200, { ok: true, meta, coverage: locCoverage(loc) });
+      }
       if (p === '/api/scan/export' && method === 'GET') {
         if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });
         const dir = path.join(DATA_DIR, 'scan');
         const which = String(url.searchParams.get('file') || 'results') === 'meters' ? 'meters' : 'results';
         const fp = path.join(dir, which + '.csv');
         if (!fs.existsSync(fp)) return json(res, 404, { error: 'No export yet' });
-        const csv = fs.readFileSync(fp, 'utf8');
+        let csv = fs.readFileSync(fp, 'utf8');
+        if (which === 'meters') { const loc = locLoad(); if (loc) csv = locApplyCsv(csv, loc); }
         const base = which === 'meters' ? 'survey-meters' : 'survey-modems';
         if (String(url.searchParams.get('format') || '') === 'xlsx') {
           res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
