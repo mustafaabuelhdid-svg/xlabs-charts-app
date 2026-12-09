@@ -491,6 +491,7 @@ class Runner:
                                   'meters': [dict(m) for m in row['meters']], 'status': row['status'],
                                   'detail': row.get('detail') or '', 'ok': bool(row['answered_all'])}
         r.load_raw()
+        r.finished = bool(st.get('finished'))
         r.identity_checked = bool(st.get('identity_checked'))
         r.started_at = st.get('started_at') or r.started_at
         r.phases = st.get('phases') or r.phases
@@ -657,6 +658,8 @@ def reclassify(args):
             r.best[row['idx']]['meters'] = [dict(x) for x in row['meters']]
             r.best[row['idx']]['ok'] = False
     r.identity_checked = True
+    if args.finish:     # the run had finished; this pass only re-wrote its state
+        r.finished = True
     r.write_state()
     r.write_exports()
     print('reclassify: %d meters no longer count as answered: %s' % (len(changed), json.dumps(changed)), flush=True)
@@ -733,6 +736,7 @@ def main(argv=None):
     ap.add_argument('--retry', action='store_true',
                     help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
     ap.add_argument('--reclassify', action='store_true', help='apply the meter identity rule to the finished run in --state, reading nothing')
+    ap.add_argument('--finish', action='store_true', help='with --reclassify: mark the run finished again (it was finished when the pass began)')
     ap.add_argument('--probe', default='', help='read ONE modem and its meters once and write every raw reply to probe-<id>.json; touches no run data')
     ap.add_argument('--state', required=True)
     ap.add_argument('--out-dir', default='')

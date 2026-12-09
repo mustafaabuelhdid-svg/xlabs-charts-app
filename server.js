@@ -2169,10 +2169,12 @@ setTimeout(function scanIdentityFix() {
     const dir = path.join(DATA_DIR, 'scan'); const sp = path.join(dir, 'state.json');
     if (!fs.existsSync(sp) || SCAN.child) return;
     const st = JSON.parse(fs.readFileSync(sp, 'utf8'));
-    if (st.identity_checked || st.finished !== true || !Array.isArray(st.rows) || !st.rows.length) return;
+    // a pass of this fix that left a complete run marked unfinished (every modem done, last phase, no retry): mark it finished again
+    const repair = st.identity_checked && st.finished === false && !st.retry && !st.stopped && !st.error && st.total > 0 && st.done === st.total && st.phase === st.phases;
+    if (!repair && (st.identity_checked || st.finished !== true || !Array.isArray(st.rows) || !st.rows.length)) return;
     const bak = path.join(dir, 'pre-identity'); fs.mkdirSync(bak, { recursive: true });
     for (const f of ['state.json', 'results.csv', 'meters.csv']) if (fs.existsSync(path.join(dir, f)) && !fs.existsSync(path.join(bak, f))) fs.copyFileSync(path.join(dir, f), path.join(bak, f));
-    const child = spawn('python3', [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--reclassify', '--state', sp, '--out-dir', dir], { cwd: __dirname, env: Object.assign({}, process.env) });
+    const child = spawn('python3', [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--reclassify'].concat(repair ? ['--finish'] : [], ['--state', sp, '--out-dir', dir]), { cwd: __dirname, env: Object.assign({}, process.env) });
     SCAN.child = child;
     child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 1500)));
     child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
