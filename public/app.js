@@ -1177,6 +1177,7 @@ async function viewScan() {
   const empty = h('p', { class: 'notice' }, 'لسه مفيش مسح. اكتب أرقام أو اختار شيت واضغط ابدأ.');
   const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start' },
     h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'تنزيل الشيت (Excel)'),
+    h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV'),
     h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'شيت العدادات (Excel)'));
 
   const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'ابدأ المسح');
