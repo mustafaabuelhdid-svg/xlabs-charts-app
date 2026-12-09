@@ -23,7 +23,7 @@ ALLOWED = {
 }
 
 MODEM_TIMEOUTS = [8, 12, 20]     # one per attempt, the last one repeated
-METER_TIMEOUTS = [30, 30, 30]
+METER_TIMEOUTS = [60, 60, 60]   # the live probe of XL00003_4GR4 showed a modem answering a meter read after 36 s (st=error, Handshake request timeout); 30 s cut those off as a bare timeout
 
 
 def guard(prefix, gwid, leaf, payload):
@@ -163,7 +163,12 @@ def readable_numbers(md):
     return False
 
 
-def classify_meter(raw):
+def same_meter(a, b):
+    a, b = str(a).strip().lstrip('0'), str(b).strip().lstrip('0')
+    return a == b
+
+
+def classify_meter(raw, expect=None):
     """Online or offline for one meter, from that meter's own reply and nothing else.
 
     A meter is judged only by its own answer: st=ok plus a number in md is online; anything else is a fault
@@ -184,6 +189,10 @@ def classify_meter(raw):
     if not readable_numbers(md):
         return {'online': False, 'fault': 'md carries no number: %s' % json.dumps(md, ensure_ascii=False)[:160],
                 'st': st, 'mtr_st': mtr_st, 'md': md}
+    # identity: a reply that names another meter is not this meter's reading, however well it parses
+    if expect is not None and md.get('MTR_ID') not in (None, '') and not same_meter(md.get('MTR_ID'), expect):
+        return {'online': False, 'fault': 'reply is for meter %s, not %s' % (str(md.get('MTR_ID')).strip(), str(expect).strip()),
+                'st': st, 'mtr_st': mtr_st, 'md': None, 'seen_md': md}
     fault = None
     if mtr_st is not None and str(mtr_st) != '00':
         fault = 'MTR_ST=%s' % mtr_st

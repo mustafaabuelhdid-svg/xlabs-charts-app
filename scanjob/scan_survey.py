@@ -125,6 +125,7 @@ class Runner:
         self.stopped = False
         self.error = None
         self.started_ms = time.time()
+        self.identity_checked = True    # a fresh run applies the meter identity rule while it reads
         self.raw = {}                   # (modem, meter) -> the meter's own reply, verbatim, for the Meters sheet
         self.raw_ok = set()             # keys whose shown reply is the one that answered
         self.rlock = threading.Lock()
@@ -183,6 +184,8 @@ class Runner:
             for m in meters:
                 if not m.get('online'):
                     k = str(m.get('why') or 'no reason').strip() or 'no reason'
+                    if k.startswith('reply is for meter '):
+                        k = 'reply is for another meter'   # one line in the totals; the sheet keeps the exact meter
                     m_reasons[k] = m_reasons.get(k, 0) + 1
             return {
                 'run_id': self.o.run_id, 'started_at': self.started_at, 'finished': self.finished,
@@ -193,6 +196,7 @@ class Runner:
                 'elapsed': round(time.time() - self.started_ms, 1),
                 'meters_total': len(meters), 'meters_ok': m_ok, 'meters_failed': len(meters) - m_ok,
                 'meter_reasons': m_reasons,
+                'identity_checked': self.identity_checked,
                 'retry': dict(self.retry_info) if self.retry_info else None,
                 'phase': self.phase, 'phases': self.phases, 'phase_retry': self.phase > 1,
                 'phase_total': self.phase_total, 'phase_done': self.phase_done,
@@ -315,10 +319,10 @@ class Runner:
             raw, _rtt = self.broker.request(gwid, 'cmd',
                                             br.meter_read_payload(gwid, m.get('serial'), m.get('model')),
                                             timeout)
-            cls = br.classify_meter(raw)
+            cls = br.classify_meter(raw, m.get('serial'))
             self.note_raw(gwid, m, attempt, raw, cls)
             rec['meters'][i].update({'online': bool(cls['online']), 'why': cls['fault'] or '',
-                                     'md': cls.get('md'), 'attempts': 1})
+                                     'md': cls.get('md'), 'attempts': 1, 'seen_md': cls.get('seen_md')})
             if not cls['online']:
                 ok_all = False
         rec['status'] = 'online'
@@ -487,6 +491,7 @@ class Runner:
                                   'meters': [dict(m) for m in row['meters']], 'status': row['status'],
                                   'detail': row.get('detail') or '', 'ok': bool(row['answered_all'])}
         r.load_raw()
+        r.identity_checked = bool(st.get('identity_checked'))
         r.started_at = st.get('started_at') or r.started_at
         r.phases = st.get('phases') or r.phases
         r.phase = st.get('phase') or r.phase
@@ -539,11 +544,11 @@ class Runner:
             self.set_flight(idx, gwid, (m.get('attempts') or 0) + 1, 'meter %s alone' % serial)
             raw, _ = self.broker.request(gwid, 'cmd', br.meter_read_payload(gwid, serial, model),
                                          min(br.METER_TIMEOUTS[-1], self.o.meter_timeout))
-            cls = br.classify_meter(raw)
+            cls = br.classify_meter(raw, serial)
             self.note_raw(gwid, m, (m.get('attempts') or 0) + 1, raw, cls)
             with self.lock:
                 m['attempts'] = (m.get('attempts') or 0) + 1
-                m.update({'online': bool(cls['online']), 'why': cls['fault'] or '', 'md': cls.get('md')})
+                m.update({'online': bool(cls['online']), 'why': cls['fault'] or '', 'md': cls.get('md'), 'seen_md': cls.get('seen_md')})
                 row['meters_ok'] = sum(1 for x in row['meters'] if x.get('online'))
                 row['answered_all'] = all(x.get('online') for x in row['meters'])
                 if row['answered_all']:
@@ -631,6 +636,33 @@ class Runner:
         return self.write_exports()
 
 
+def reclassify(args):
+    """One-time: apply the meter identity rule to a finished run that was read before the rule existed. A meter whose
+    stored reading names another meter (MTR_ID) stops counting as answered; nothing is read from any modem."""
+    r = Runner.from_state(args)
+    changed = []
+    for row in r.rows:
+        hit = False
+        for m in row.get('meters') or []:
+            md = m.get('md') or {}
+            if m.get('online') and md.get('MTR_ID') not in (None, '') and not br.same_meter(md.get('MTR_ID'), m.get('serial')):
+                m.update({'online': False, 'why': 'reply is for meter %s, not %s' % (str(md.get('MTR_ID')).strip(), str(m.get('serial')).strip()),
+                          'seen_md': md, 'md': None})
+                changed.append((row['gwid'], m['serial'], str(md.get('MTR_ID')).strip()))
+                hit = True
+        if hit:
+            row['meters_ok'] = sum(1 for x in row['meters'] if x.get('online'))
+            row['answered_all'] = False
+            row['detail'] = 'meters did not answer in attempt %s' % (row.get('attempts') or '')
+            r.best[row['idx']]['meters'] = [dict(x) for x in row['meters']]
+            r.best[row['idx']]['ok'] = False
+    r.identity_checked = True
+    r.write_state()
+    r.write_exports()
+    print('reclassify: %d meters no longer count as answered: %s' % (len(changed), json.dumps(changed)), flush=True)
+    return 0
+
+
 def run_probe(args):
     """One modem, read once, every raw reply kept whole. Same three read calls as the survey and nothing else; it writes
     only probe-<id>.json and never the run's state or sheets. Late or unmatched replies of that modem are kept too."""
@@ -697,9 +729,10 @@ def main(argv=None):
     ap.add_argument('--attempts', type=int, default=3,
                     help='whole attempts per modem at most: one pass over the whole list, then the failed ones again')
     ap.add_argument('--timeout', type=float, default=20.0, help='one reply wait for info and the meter list')
-    ap.add_argument('--meter-timeout', type=float, default=30.0, help='one reply wait for a meter read')
+    ap.add_argument('--meter-timeout', type=float, default=60.0, help='one reply wait for a meter read')
     ap.add_argument('--retry', action='store_true',
                     help='the Retry button: work over the problems of the finished run in --state; --attempts is the number per target')
+    ap.add_argument('--reclassify', action='store_true', help='apply the meter identity rule to the finished run in --state, reading nothing')
     ap.add_argument('--probe', default='', help='read ONE modem and its meters once and write every raw reply to probe-<id>.json; touches no run data')
     ap.add_argument('--state', required=True)
     ap.add_argument('--out-dir', default='')
@@ -715,6 +748,8 @@ def main(argv=None):
 
     if args.probe:
         return run_probe(args)
+    if args.reclassify:
+        return reclassify(args)
 
     if args.retry:
         runner = Runner.from_state(args)

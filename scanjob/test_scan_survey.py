@@ -52,7 +52,10 @@ class FakeBroker:
             fails = (gw.get('flaky') or {}).get(serial, 0)
             if self.meter_tries[key] <= fails:
                 return json.dumps({'st': 'error', 'err': 'handshake timeout'}), self.delay
-            return json.dumps({'st': 'ok', 'md': {'MTR_ST': '00', 'Energy': '00123.4', 'MeterTime': '26-12-08,02:30'}}), self.delay
+            md = {'MTR_ST': '00', 'Energy': '00123.4', 'MeterTime': '26-12-08,02:30'}
+            if (gw.get('wrong_id') or {}).get(serial):
+                md['MTR_ID'] = gw['wrong_id'][serial]
+            return json.dumps({'st': 'ok', 'md': md}), self.delay
         return None, self.delay
 
     def close(self):
@@ -110,6 +113,25 @@ def one_pass_case():
         print('  FAIL ' + f)
     if not fails:
         print('  ok   attempts=1 is a single pass over the list, nothing retried, every modem in the sheet, meter counters right')
+    return fails
+
+
+def identity_case():
+    """A reply that names another meter is no answer for the meter we asked, and the reason says which meter answered."""
+    ids = ['XL00001_4GR4']
+    gateways = {'XL00001_4GR4': {'meters': [101, 102], 'wrong_id': {'102': '999'}}}
+    snap, rows, fb, elapsed, writes, res, met, dispatch = run_case(ids, gateways, attempts=1)
+    fails = []
+    m = {x['serial']: x for x in snap['rows'][0]['meters']}
+    ok = m['101']['online'] and not m['102']['online'] and m['102']['why'] == 'reply is for meter 999, not 102' and m['102']['md'] is None
+    print(('  ok   ' if ok else '  FAIL ') + 'identity rule: a reply for another meter is no answer, reason names it: %s' % (m['102']['why'],))
+    if not ok:
+        fails.append('identity')
+    mrows = {x['Meter']: x for x in __import__('csv').DictReader(open(met, encoding='utf-8-sig'))}
+    ok2 = mrows['102']['Status'] == 'no answer' and mrows['102']['Reading'] == '' and '"MTR_ID": "999"' in mrows['102']['Raw response']
+    print(('  ok   ' if ok2 else '  FAIL ') + 'the sheet shows no reading for it, and keeps the whole raw reply')
+    if not ok2:
+        fails.append('identity sheet')
     return fails
 
 
@@ -255,6 +277,8 @@ def main():
     check(snap3['rows'][0]['status'] in ('failed', 'offline'), 'unknown modem ends failed, not crashed')
     check(snap3['rows'][0]['attempts'] == 2, 'it used exactly the two attempts it was given')
 
+    print('== the meter identity rule')
+    fails += identity_case()
     print('== the Retry button')
     fails += retry_case()
     if fails:
