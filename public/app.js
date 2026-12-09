@@ -1189,7 +1189,7 @@ async function viewModem() {
       h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'ملف Meter.xlsx'), meterIn, uploadBtn('meter', meterIn, 'ملف Meter.xlsx'))));
   const chatIn = h('input', { type: 'file', accept: '.txt,text/plain', class: 'inp' });
   const prevIn = h('input', { type: 'file', accept: '.xlsx', class: 'inp' });
-  const useLatest = h('input', { type: 'checkbox', checked: !!st.latest, disabled: !st.latest });
+  const useLatest = h('input', { type: 'checkbox', checked: !!st.latest, disabled: !st.latest, style: 'width:18px;height:18px;margin:0;flex:0 0 auto' });
   const chips = h('div', { class: 'chips' });
   const out = h('div', { class: 'meta', dir: 'auto' }, st.latest ? 'آخر تقرير محفوظ: ' + st.latest.at + ' UTC' : 'مفيش تقرير محفوظ بعد، أول تشغيل هيعمل تقرير جديد.');
   const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start;display:none' }, h('a', { class: 'btn primary sm', href: '/api/modem/download', download: '' }, 'تحميل ملف Excel'));
@@ -1223,7 +1223,7 @@ async function viewModem() {
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'تصدير الشات (.txt)'), chatIn),
       h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'تقرير سابق (اختياري)'), prevIn),
-      h('label', { class: 'field', style: 'display:inline-flex;align-items:center;gap:6px' }, useLatest, ' استخدم آخر تقرير محفوظ للتحديث التراكمي'),
+      h('label', { style: 'display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:600;cursor:pointer' }, useLatest, h('span', {}, 'استخدم آخر تقرير محفوظ للتحديث التراكمي')),
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, runBtn, dl),
       chips, out,
       h('p', { class: 'meta' }, 'إذا عدّلت مودمًا في شيت Needs Review، ارفع نسخة التقرير المعدّلة في خانة التقرير السابق في التشغيل اللي بعده.')));
