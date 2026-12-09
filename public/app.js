@@ -910,11 +910,11 @@ function projNav() {
     const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
     const el = document.getElementById('scanlist'); if (el) el.hidden = now;
     try { localStorage.setItem('xl-scan-open', now ? '0' : '1'); } catch {}
-  } }, h('span', {}, 'الموديمات'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  } }, h('span', {}, 'Modems'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
   const scanItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
     h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const scanList = h('div', { class: 'plist', id: 'scanlist', hidden: !so },
-    [(state.me && state.me.role === 'admin') ? scanItem('scan', 'المسح', 'قراءة العدادات من البروكر') : null].filter(Boolean));
+    [(state.me && state.me.role === 'admin') ? scanItem('scan', 'Survey', 'Read meters from the broker') : null].filter(Boolean));
   const isAdmin = !!(state.me && state.me.role === 'admin');
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     ...(canProjects() ? [head, list, h('div', { class: 'psep' })] : []),
@@ -1143,25 +1143,25 @@ async function viewProjTab(kind, pk) {
 /* One ordered queue, ten workers (the number is set here), every modem finished whole before the next one is
    taken, three whole attempts for a modem that will not come through and then it is left and the run goes on.
    The results appear as they arrive and the page is patched in place: nothing is rebuilt under the reader. */
-const SCAN_LABEL = { online: 'تمام', no_meters: 'متصل بدون عدادات', failed: 'فشل', offline: 'مش بيرد', gateway_error: 'رد غلط', unknown_gw: 'موديم غير معروف', pending: 'مستني', running: 'شغال', stopped: 'اتوقف' };
+const SCAN_LABEL = { online: 'OK', no_meters: 'Online, no meters', failed: 'Failed', offline: 'No reply', gateway_error: 'Bad reply', unknown_gw: 'Unknown modem', pending: 'Waiting', running: 'Running', stopped: 'Stopped' };
 const scanLabel = (s) => SCAN_LABEL[s] || s;
 
 async function viewScan() {
-  const hero = h('div', { class: 'hero' }, h('h1', {}, 'المسح'),
-    h('div', { class: 'sub' }, 'موديمات بأرقام أو بشيت — كل موديم يتقرأ لوحده وبالترتيب، 3 محاولات له وبعدها ننتقل للي بعده'));
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Survey'),
+    h('div', { class: 'sub' }, 'Modems by number or by sheet: each modem is read on its own, in order, with three attempts at most'));
   let mode = 'numbers', picked = [], timerOn = false;
   const seen = new Map();
 
   const numIn = h('textarea', { class: 'inp', dir: 'ltr', rows: '3', placeholder: '1,2,5-9', style: 'width:100%;min-height:70px' });
   const sufIn = h('input', { class: 'inp', dir: 'ltr', value: '4GR4', style: 'max-width:110px' });
-  const wrkIn = h('input', { class: 'inp', type: 'number', min: '1', max: '50', value: '10', style: 'max-width:90px' });
+  const wrkIn = h('input', { class: 'inp', type: 'number', min: '1', max: '30', value: '10', style: 'max-width:90px' });
   const fileIn = h('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,text/csv,text/plain', class: 'inp' });
-  const pickInfo = h('div', { class: 'meta', dir: 'auto' }, 'الشيت لازم يكون فيه أرقام موديمات بصيغة XL00001_4GR4');
-  const numBox = h('div', {}, h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'الأرقام'), numIn),
-    h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'اللاحقة'), sufIn));
+  const pickInfo = h('div', { class: 'meta', dir: 'auto' }, 'The sheet must carry modem numbers in the form XL00001_4GR4');
+  const numBox = h('div', {}, h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Numbers'), numIn),
+    h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Suffix'), sufIn));
   const fileBox = h('div', { style: 'display:none' }, fileIn, pickInfo);
-  const mNum = h('button', { class: 'btn sm on', onclick: () => setMode('numbers') }, 'أرقام ورينجات');
-  const mSheet = h('button', { class: 'btn sm', onclick: () => setMode('sheet') }, 'شيت موديمات');
+  const mNum = h('button', { class: 'btn sm on', onclick: () => setMode('numbers') }, 'Numbers and ranges');
+  const mSheet = h('button', { class: 'btn sm', onclick: () => setMode('sheet') }, 'Modem sheet');
   function setMode(k) {
     mode = k;
     mNum.classList.toggle('on', k === 'numbers'); mSheet.classList.toggle('on', k === 'sheet');
@@ -1170,30 +1170,35 @@ async function viewScan() {
 
   const chips = h('div', { class: 'chips' });
   const flight = h('div', { class: 'meta', dir: 'auto' }, '');
+  const mreasons = h('div', { class: 'meta', dir: 'auto' }, '');
   const tbody = h('tbody', {});
   const tbl = h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' },
-    h('thead', {}, h('tr', {}, ['#', 'الموديم', 'الحالة', 'المحاولات', 'عدادات ردّت', 'الثواني', 'التفاصيل'].map((t) => h('th', {}, t)))),
+    h('thead', {}, h('tr', {}, ['#', 'Modem', 'Status', 'Attempts', 'Meters answered', 'Seconds', 'Details'].map((t) => h('th', {}, t)))),
     tbody));
-  const empty = h('p', { class: 'notice' }, 'لسه مفيش مسح. اكتب أرقام أو اختار شيت واضغط ابدأ.');
+  const empty = h('p', { class: 'notice' }, 'No run yet. Type numbers or pick a sheet, then press Start.');
   const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start' },
-    h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'تنزيل الشيت (Excel)'),
+    h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'Download sheet (Excel)'),
     h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV'),
-    h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'شيت العدادات (Excel)'));
+    h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'Meters sheet (Excel)'));
 
-  const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'ابدأ المسح');
-  const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'وقّف');
+  const startBtn = h('button', { class: 'btn primary', onclick: () => start() }, 'Start');
+  const stopBtn = h('button', { class: 'btn ghost', onclick: () => stop() }, 'Stop');
 
   function paint(st, running) {
     chips.replaceChildren(...[
-      ['إجمالي', st ? st.total : 0], ['خلص', st ? st.done : 0], ['تمام', st ? st.ok : 0],
-      ['فشل', st ? st.failed : 0], ['ثانية', st ? Math.round(st.elapsed || 0) : 0], ['وركرز', st ? st.workers : Number(wrkIn.value) || 10],
-      ...(st && st.phase ? [['مرحلة', st.phase + '/' + (st.phases || 1)]] : []),
-    ].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, fmt(v)), h('span', {}, k))));
+      ['Total', st ? st.total : 0], ['Done', st ? st.done : 0], ['OK', st ? st.ok : 0],
+      ['Failed', st ? st.failed : 0], ['Seconds', st ? Math.round(st.elapsed || 0) : 0], ['Workers', st ? st.workers : Number(wrkIn.value) || 10],
+      ...(st && st.phase ? [['Phase', st.phase + '/' + (st.phases || 1)]] : []),
+      ...(st ? [['Meters', st.meters_total || 0], ['Meters answered', st.meters_ok || 0], ['Meters not answered', st.meters_failed || 0]] : []),
+    ].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, typeof v === 'number' ? fmt(v) : String(v)), h('span', {}, k))));
+    // the meters that did not answer, grouped by the reason the modem gave, the way the modem failures are listed
+    const mrs = (st && st.meter_reasons) ? Object.entries(st.meter_reasons).sort((x, y) => y[1] - x[1]) : [];
+    mreasons.textContent = mrs.length ? ('Meters not answered: ' + mrs.map(([k, v]) => k + ' × ' + fmt(v)).join(' · ')) : '';
     const fl = (st && st.in_flight) || [];
     // which phase he is watching: the first pass over the whole list, then the pass over what failed
-    const ph = (st && st.phase) ? ('المرحلة ' + st.phase + ' من ' + (st.phases || 1) + (st.phase_retry ? ' (إعادة اللي فشل)' : ' (المرور الأول)') + ' · ' + fmt(st.phase_done || 0) + '/' + fmt(st.phase_total || 0)) : '';
-    flight.textContent = (ph ? ph + ' · ' : '') + (fl.length ? ('شغال دلوقتي: ' + fl.map((x) => x.gwid + ' (محاولة ' + x.attempt + ' · ' + x.step + ')').join(' · '))
-      : (running ? 'بيبدأ...' : (st && st.finished ? 'خلص المسح' : '')));
+    const ph = (st && st.phase) ? ('Phase ' + st.phase + ' of ' + (st.phases || 1) + (st.phase_retry ? ' (retrying the failures)' : ' (first pass)') + ' · ' + fmt(st.phase_done || 0) + '/' + fmt(st.phase_total || 0)) : '';
+    flight.textContent = (ph ? ph + ' · ' : '') + (fl.length ? ('Running: ' + fl.map((x) => x.gwid + ' (attempt ' + x.attempt + ' · ' + x.step + ')').join(' · '))
+      : (running ? 'Starting...' : (st && st.finished ? 'Run finished' : '')));
     if (st && st.error) flight.textContent = st.error;
   }
 
@@ -1234,38 +1239,38 @@ async function viewScan() {
     startBtn.disabled = true;
     try {
       const body = { workers: Number(wrkIn.value) || 10, attempts: 3 };
-      if (mode === 'sheet') { if (!picked.length) throw new Error('اختار شيت فيه أرقام موديمات الأول'); body.ids = picked; }
-      else { if (!numIn.value.trim()) throw new Error('اكتب أرقام أو رينجات'); body.numbers = numIn.value; body.suffix = sufIn.value || '4GR4'; }
+      if (mode === 'sheet') { if (!picked.length) throw new Error('Pick a sheet with modem numbers first'); body.ids = picked; }
+      else { if (!numIn.value.trim()) throw new Error('Type numbers or ranges'); body.numbers = numIn.value; body.suffix = sufIn.value || '4GR4'; }
       const r = await api('/api/scan/start', { method: 'POST', body });
-      toast('بدأ المسح: ' + fmt(r.total) + ' موديم');
+      toast('Started: ' + fmt(r.total) + ' modems');
       tbody.replaceChildren(); seen.clear(); if (!empty.isConnected) tbl.before(empty);
       poll();
     } catch (e) { alert(e.message); } finally { startBtn.disabled = false; }
   }
   async function stop() {
-    try { await api('/api/scan/stop', { method: 'POST' }); toast('اتوقف'); } catch (e) { alert(e.message); }
+    try { await api('/api/scan/stop', { method: 'POST' }); toast('Stopped'); } catch (e) { alert(e.message); }
   }
 
   fileIn.addEventListener('change', async () => {
     const f = fileIn.files && fileIn.files[0]; if (!f) return;
-    pickInfo.textContent = 'بيقرأ الملف...';
+    pickInfo.textContent = 'Reading the file...';
     const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(f); });
     try {
       const r = await api('/api/scan/parse', { method: 'POST', body: { b64, name: f.name } });
       picked = r.ids || [];
       pickInfo.textContent = r.count
-        ? ('اتقرأ ' + fmt(r.count) + ' موديم' + (r.column ? ' من العمود ' + r.column : '') + (r.skipped ? ' · ' + fmt(r.skipped) + ' خلية اتخطت (مش بصيغة XL00001_4GR4)' : '') + ' · أول واحد ' + r.first + ' · آخر واحد ' + r.last)
-        : 'مفيش أرقام موديمات بصيغة XL00001_4GR4 في الملف';
+        ? ('Read ' + fmt(r.count) + ' modems' + (r.column ? ' from column ' + r.column : '') + (r.skipped ? ' · ' + fmt(r.skipped) + ' cells skipped (not XL00001_4GR4)' : '') + ' · first ' + r.first + ' · last ' + r.last)
+        : 'No modem numbers in the form XL00001_4GR4 in this file';
     } catch (e) { picked = []; pickInfo.textContent = e.message; }
   });
 
   const card = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, 'المسح الجديد'), h('span', { class: 'meta' }, 'مرور أول على القايمة كلها، وبعدين المرحلة التانية للموديمات اللي فشلت · 3 محاولات كحد أقصى · الترتيب محفوظ')),
+    h('div', { class: 'cardhead' }, h('h3', {}, 'New run'), h('span', { class: 'meta' }, 'One pass over the whole list, then a second phase over the modems that failed · 3 attempts at most · order kept')),
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
-      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'عدد الوركرز'), wrkIn, startBtn, stopBtn),
-      chips, flight, empty, tbl, dl));
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, startBtn, stopBtn),
+      chips, flight, mreasons, empty, tbl, dl));
 
   setTimeout(() => { poll(); }, 60);
   return [hero, card];

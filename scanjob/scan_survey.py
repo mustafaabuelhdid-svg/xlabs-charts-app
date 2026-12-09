@@ -132,6 +132,15 @@ class Runner:
             rows = [dict(r) for r in self.rows]
             flight = [dict(v) for v in self.in_flight.values()]
             done = sum(1 for r in rows if r['status'] not in ('pending', 'running'))
+            # the meters, counted from what the run actually collected: one meter on a modem that never
+            # answered is unknown, not failed, so it is not in these numbers
+            meters = [m for r in rows for m in (r.get('meters') or [])]
+            m_ok = sum(1 for m in meters if m.get('online'))
+            m_reasons = {}
+            for m in meters:
+                if not m.get('online'):
+                    k = str(m.get('why') or 'no reason').strip() or 'no reason'
+                    m_reasons[k] = m_reasons.get(k, 0) + 1
             return {
                 'run_id': self.o.run_id, 'started_at': self.started_at, 'finished': self.finished,
                 'stopped': self.stopped, 'error': self.error, 'workers': self.o.workers,
@@ -139,6 +148,8 @@ class Runner:
                 'ok': sum(1 for r in rows if r['status'] == 'online'),
                 'failed': sum(1 for r in rows if r['status'] in ('failed', 'offline', 'gateway_error', 'unknown_gw')),
                 'elapsed': round(time.time() - self.started_ms, 1),
+                'meters_total': len(meters), 'meters_ok': m_ok, 'meters_failed': len(meters) - m_ok,
+                'meter_reasons': m_reasons,
                 'phase': self.phase, 'phases': self.phases, 'phase_retry': self.phase > 1,
                 'phase_total': self.phase_total, 'phase_done': self.phase_done,
                 'in_flight': sorted(flight, key=lambda x: x['idx']),
@@ -172,8 +183,8 @@ class Runner:
         tag = threading.get_ident()
         with open('%s.part%d' % (res, tag), 'w', encoding='utf-8-sig', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['#', 'الموديم', 'الحالة', 'المحاولات', 'عدد العدادات', 'عدادات ردّت', 'الفيرموير',
-                        'IMEI', 'ICCID', 'الإشارة', 'مدة التشغيل', 'الثواني', 'التفاصيل'])
+            w.writerow(['#', 'Modem', 'Status', 'Attempts', 'Meters', 'Meters answered', 'Firmware',
+                        'IMEI', 'ICCID', 'Signal', 'Uptime', 'Seconds', 'Details'])
             for r in snap['rows']:
                 w.writerow([r['idx'] + 1, r['gwid'], ar_status(r['status']), r['attempts'], r['meters_total'],
                             r['meters_ok'], r.get('firmware') or '', r.get('imei') or '', r.get('iccid') or '',
@@ -182,11 +193,11 @@ class Runner:
         os.replace('%s.part%d' % (res, tag), res)
         with open('%s.part%d' % (met, tag), 'w', encoding='utf-8-sig', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['الموديم', 'العداد', 'الموديل', 'الحالة', 'السبب', 'القراءة', 'المحاولات'])
+            w.writerow(['Modem', 'Meter', 'Model', 'Status', 'Reason', 'Reading', 'Attempts'])
             for r in snap['rows']:
                 for m in r.get('meters') or []:
                     w.writerow([r['gwid'], m.get('serial'), m.get('model') or '',
-                                'ردّ' if m.get('online') else 'مردّش', m.get('why') or '',
+                                'answered' if m.get('online') else 'no answer', m.get('why') or '',
                                 json.dumps(m.get('md'), ensure_ascii=False, separators=(',', ':'))
                                 if m.get('md') else '', m.get('attempts') or ''])
         os.replace('%s.part%d' % (met, tag), met)
@@ -211,13 +222,13 @@ class Runner:
         self.set_flight(idx, gwid, attempt, 'info')
         body, _rtt = self.broker.request(gwid, 'cmd', br.info_payload(gwid), min(mt, o.timeout))
         if not body:
-            rec['detail'] = 'مفيش رد على الاستعلام (محاولة %d)' % attempt
+            rec['detail'] = 'no reply to the info request (attempt %d)' % attempt
             return rec
         try:
             info = json.loads(body)
         except ValueError:
             rec['status'] = 'gateway_error'
-            rec['detail'] = 'الرد مش JSON: %s' % str(body)[:120]
+            rec['detail'] = 'reply was not json: %s' % str(body)[:120]
             return rec
         if str(info.get('st') or '') != 'ok':
             err = str(info.get('err') or 'st=%s' % info.get('st'))
@@ -227,28 +238,28 @@ class Runner:
         for field, names in INFO_KEYS.items():
             rec[field] = pick(info, names)
 
-        self.set_flight(idx, gwid, attempt, 'قايمة العدادات')
+        self.set_flight(idx, gwid, attempt, 'meter list')
         body, _rtt = self.broker.request(gwid, 'config', br.meter_list_payload(gwid), min(mt, o.timeout))
         if not body:
-            rec['detail'] = 'رد على الاستعلام، بس قايمة العدادات ماجاتش'
+            rec['detail'] = 'answered, but the meter list did not come'
             return rec
         try:
             meters = (json.loads(body).get('config') or {}).get('meters') or []
         except ValueError:
-            rec['detail'] = 'قايمة العدادات مش JSON'
+            rec['detail'] = 'meter list was not json'
             return rec
         meters = [m for m in meters if m.get('serial') not in (None, 0)]
         rec['meters'] = [{'serial': str(m.get('serial')), 'model': m.get('model') or '', 'online': False,
-                          'why': 'مقرتش', 'md': None, 'attempts': 0} for m in meters]
+                          'why': 'not read', 'md': None, 'attempts': 0} for m in meters]
         if not meters:
             rec['status'] = 'no_meters'
-            rec['detail'] = 'رد بقايمة عدادات فاضية'
+            rec['detail'] = 'answered with an empty meter list'
             rec['ok'] = True
             return rec
 
         ok_all = True
         for i, m in enumerate(meters):
-            self.set_flight(idx, gwid, attempt, 'عداد %d/%d' % (i + 1, len(meters)))
+            self.set_flight(idx, gwid, attempt, 'meter %d/%d' % (i + 1, len(meters)))
             timeout = min(br.METER_TIMEOUTS[min(attempt - 1, len(br.METER_TIMEOUTS) - 1)], o.meter_timeout)
             raw, _rtt = self.broker.request(gwid, 'cmd',
                                             br.meter_read_payload(gwid, m.get('serial'), m.get('model')),
@@ -259,7 +270,7 @@ class Runner:
             if not cls['online']:
                 ok_all = False
         rec['status'] = 'online'
-        rec['detail'] = 'تمام' if ok_all else 'عدادات مردّتش في المحاولة %d' % attempt
+        rec['detail'] = 'ok' if ok_all else 'meters did not answer in attempt %d' % attempt
         rec['ok'] = ok_all
         return rec
 
@@ -323,7 +334,7 @@ class Runner:
                 self.one_attempt(idx, gwid, self.phase)
             except Exception as exc:  # one modem never stops the run
                 with self.lock:
-                    self.rows[idx].update({'status': 'failed', 'detail': 'خطأ: %s' % exc,
+                    self.rows[idx].update({'status': 'failed', 'detail': 'error: %s' % exc,
                                            'finished_at': now_iso(), 'seconds': 0})
                 self.clear_flight(idx)
                 self.write_state()
@@ -401,9 +412,9 @@ class Runner:
 
 
 def ar_status(s):
-    return {'online': 'تمام', 'no_meters': 'متصل بدون عدادات', 'failed': 'فشل', 'offline': 'مش بيرد',
-            'gateway_error': 'رد غلط', 'unknown_gw': 'موديم غير معروف', 'pending': 'مستني',
-            'running': 'شغال', 'stopped': 'اتوقف'}.get(s, s)
+    return {'online': 'OK', 'no_meters': 'Online, no meters', 'failed': 'Failed', 'offline': 'No reply',
+            'gateway_error': 'Bad reply', 'unknown_gw': 'Unknown modem', 'pending': 'Waiting',
+            'running': 'Running', 'stopped': 'Stopped'}.get(s, s)
 
 
 def main(argv=None):
@@ -433,7 +444,7 @@ def main(argv=None):
         ids = build_ids(parse_numbers(args.numbers), args.suffix)
     runner = Runner(ids, args)
     if not ids:
-        runner.error = 'مفيش موديمات في الطلب'
+        runner.error = 'no modems in the request'
         runner.finished = True
         runner.write_state()
         runner.write_exports()
@@ -446,11 +457,11 @@ def main(argv=None):
     try:
         rc = broker.connect(args.connect_timeout)
     except Exception as exc:
-        runner.fail_all('البروكر مش راضي يوصل: %s' % exc)
+        runner.fail_all('the broker would not connect: %s' % exc)
         print('connect failed: %s' % exc, flush=True)
         return 3
     if rc != 0:
-        runner.fail_all('البروكر رفض الاتصال (rc=%s): اتأكد من MQTT_USER و MQTT_PASS' % rc)
+        runner.fail_all('the broker refused the connection (rc=%s): check MQTT_USER and MQTT_PASS' % rc)
         print('connack %s' % rc, flush=True)
         return 3
     runner.broker = broker

@@ -2604,21 +2604,21 @@ async function handleCore(req, res) {
         if (!st) return json(res, 200, { running: !!SCAN.child, state: null });
         if (String(url.searchParams.get('lean') || '') === '1') {
           const rows = (st.rows || []).filter((r) => r.status !== 'pending').map((r) => ({ idx: r.idx, gwid: r.gwid, status: r.status, attempts: r.attempts, meters_total: r.meters_total, meters_ok: r.meters_ok, detail: r.detail, seconds: r.seconds }));
-          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
+          return json(res, 200, { running: !!SCAN.child, state: { run_id: st.run_id, started_at: st.started_at, finished: st.finished, stopped: st.stopped, error: st.error, total: st.total, done: st.done, ok: st.ok, failed: st.failed, phase: st.phase || 0, phases: st.phases || 1, phase_retry: !!st.phase_retry, phase_total: st.phase_total || 0, phase_done: st.phase_done || 0, meters_total: st.meters_total || 0, meters_ok: st.meters_ok || 0, meters_failed: st.meters_failed || 0, meter_reasons: st.meter_reasons || {}, workers: st.workers, elapsed: st.elapsed, in_flight: st.in_flight || [], rows } });
         }
         return json(res, 200, { running: !!SCAN.child, state: st });
       }
       if (p === '/api/scan/start' && method === 'POST') {
         if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
-        if (SCAN.child) return json(res, 409, { error: 'في مسح شغال دلوقتي، استنى يخلص أو وقفه' });
+        if (SCAN.child) return json(res, 409, { error: 'A run is already going, wait for it or stop it' });
         const b = await readBody(req, 400000);
-        const workers = Math.max(1, Math.min(50, Number(b.workers) || 10));
+        const workers = Math.max(1, Math.min(30, Number(b.workers) || 10));
         const attempts = Math.max(1, Math.min(5, Number(b.attempts) || 3));
         let ids = Array.isArray(b.ids) ? b.ids.map((x) => String(x).trim()).filter(Boolean) : [];
         if (!ids.length && b.numbers) ids = scanBuildIds(b.numbers, String(b.suffix || '4GR4'));
         ids = ids.filter((x) => /^XL\d{1,6}_[A-Za-z0-9]{2,8}$/i.test(x));
-        if (!ids.length) return json(res, 400, { error: 'مفيش موديمات في الطلب' });
-        if (ids.length > 5000) return json(res, 400, { error: 'الحد 5000 موديم في المرة' });
+        if (!ids.length) return json(res, 400, { error: 'No modems in the request' });
+        if (ids.length > 5000) return json(res, 400, { error: 'At most 5000 modems per run' });
         const dir = path.join(DATA_DIR, 'scan');
         fs.mkdirSync(dir, { recursive: true });
         for (const f of ['state.json', 'results.csv', 'meters.csv', 'control.json']) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
@@ -2648,7 +2648,7 @@ async function handleCore(req, res) {
         const dir = path.join(DATA_DIR, 'scan');
         const which = String(url.searchParams.get('file') || 'results') === 'meters' ? 'meters' : 'results';
         const fp = path.join(dir, which + '.csv');
-        if (!fs.existsSync(fp)) return json(res, 404, { error: 'مفيش تصدير لسه' });
+        if (!fs.existsSync(fp)) return json(res, 404, { error: 'No export yet' });
         const csv = fs.readFileSync(fp, 'utf8');
         const base = which === 'meters' ? 'survey-meters' : 'survey-modems';
         if (String(url.searchParams.get('format') || '') === 'xlsx') {
@@ -2680,7 +2680,7 @@ async function handleCore(req, res) {
       }
       if (p === '/api/survey/export.xlsx' && method === 'GET') {
         const csvPath = path.join(DATA_DIR, 'survey', 'export.csv');
-        if (!fs.existsSync(csvPath)) return json(res, 404, { error: 'مفيش تصدير لسه' });
+        if (!fs.existsSync(csvPath)) return json(res, 404, { error: 'No export yet' });
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': 'attachment; filename="gateway-survey.xlsx"', 'Cache-Control': 'no-store' });
         return res.end(csvXlsxBuffer(fs.readFileSync(csvPath, 'utf8'), 'Gateway survey'));

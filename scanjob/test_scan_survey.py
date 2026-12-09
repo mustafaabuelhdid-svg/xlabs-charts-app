@@ -87,20 +87,27 @@ def run_case(ids, gateways, workers=10, attempts=3, delay=0.02):
 
 def one_pass_case():
     """attempts=1: the whole list once, nothing retried, and the sheet still one row per modem."""
-    ids = ['XL00001_4GR4', 'XL00002_4GR4']
-    gateways = {'XL00001_4GR4': {'silent': True}, 'XL00002_4GR4': {'meters': [201]}}
+    ids = ['XL00001_4GR4', 'XL00002_4GR4', 'XL00003_4GR4']
+    gateways = {'XL00001_4GR4': {'silent': True}, 'XL00002_4GR4': {'meters': [201]},
+                'XL00003_4GR4': {'meters': [301, 302], 'flaky': {'302': 1}}}
     snap, rows, fb, elapsed, writes, res, met, dispatch = run_case(ids, gateways, attempts=1)
     fails = []
+    # the meter counters come from what the run actually collected: a meter on a modem that never answered is
+    # unknown, so it is in none of the three numbers
+    if (snap.get('meters_total'), snap.get('meters_ok'), snap.get('meters_failed')) != (3, 2, 1):
+        fails.append('meter counters: %s' % ((snap.get('meters_total'), snap.get('meters_ok'), snap.get('meters_failed')),))
+    if snap.get('meter_reasons') != {'handshake timeout': 1}:
+        fails.append('meter failure reasons grouped: %s' % (snap.get('meter_reasons'),))
     if dispatch != ids:
         fails.append('one pass only, in the input order: %s' % (dispatch,))
     if snap['rows'][0]['status'] == 'online' or snap['rows'][0]['attempts'] != 1:
         fails.append('with one attempt the silent modem is left as it is: %s' % (snap['rows'][0]['status'],))
-    if [r['الموديم'] for r in rows] != ids:
-        fails.append('the sheet carries both modems in order: %s' % ([r['الموديم'] for r in rows],))
+    if [r['Modem'] for r in rows] != ids:
+        fails.append('the sheet carries both modems in order: %s' % ([r['Modem'] for r in rows],))
     for f in fails:
         print('  FAIL ' + f)
     if not fails:
-        print('  ok   attempts=1 is a single pass over the list, nothing retried, both modems in the sheet')
+        print('  ok   attempts=1 is a single pass over the list, nothing retried, every modem in the sheet, meter counters right')
     return fails
 
 
@@ -123,7 +130,7 @@ def main():
 
     print('== the five modems, ten workers, three attempts')
     check([r['gwid'] for r in snap['rows']] == ids, 'state rows are the five ids in input order')
-    check([r['الموديم'] for r in rows] == ids, 'the sheet is the five ids in input order (%d rows)' % len(rows))
+    check([r['Modem'] for r in rows] == ids, 'the sheet is the five ids in input order (%d rows)' % len(rows))
     st = {r['gwid']: (r['status'], r['attempts']) for r in snap['rows']}
     check(st['XL00001_4GR4'] == ('online', 1), 'modem 1 online on the first attempt: %s' % (st['XL00001_4GR4'],))
     check(st['XL00002_4GR4'] == ('online', 1), 'modem 2 online on the first attempt')
@@ -156,8 +163,8 @@ def main():
     check(info_calls.get('XL00003_4GR4') == 3, 'the silent modem is asked three times in all: %s' % (info_calls.get('XL00003_4GR4'),))
     check(info_calls.get('XL00004_4GR4') == 3,
           'the modem that lost a meter is asked three times in all: %s' % (info_calls.get('XL00004_4GR4'),))
-    check([r['الموديم'] for r in rows] == ids,
-          'the sheet still carries one row per modem, in the order he put them in: %s' % ([r['الموديم'] for r in rows],))
+    check([r['Modem'] for r in rows] == ids,
+          'the sheet still carries one row per modem, in the order he put them in: %s' % ([r['Modem'] for r in rows],))
     serial_est = 0.02 * (3 + 1 + 3 + (3 + 2 + 2) + 2 + 3)  # rough: sum of calls in the worst case
     check(elapsed < 1.0, 'ten workers overlap: the run took %.2fs' % elapsed)
     check(len(writes) >= 5, 'the state file was written %d times during the run' % len(writes))
@@ -166,7 +173,7 @@ def main():
 
     print('== one modem, ten workers')
     snap2, rows2, fb2, e2, w2, _r2, _m2, _d2 = run_case(['XL00009_4GR4'], {'XL00009_4GR4': {'meters': [901]}})
-    check(len(rows2) == 1 and rows2[0]['الحالة'] == 'تمام', 'one modem comes out as one row, done')
+    check(len(rows2) == 1 and rows2[0]['Status'] == 'OK', 'one modem comes out as one row, done')
     check(snap2['workers'] == 10, 'ten workers were set for a one-modem run and it still finished')
 
     print('== a modem the broker does not know')
