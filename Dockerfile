@@ -6,7 +6,6 @@ COPY package.json ./
 COPY server.js ./
 COPY public ./public
 COPY seed ./seed
-COPY nightjob ./nightjob
 ENV NODE_ENV=production
 ENV DATA_DIR=/data
 EXPOSE 3000
