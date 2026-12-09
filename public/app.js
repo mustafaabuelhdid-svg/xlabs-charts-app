@@ -492,10 +492,9 @@ function renderForceChange() {
       h('button', { class: 'btn ghost block', type: 'button', onclick: async () => { await api('/api/logout', { method: 'POST' }); state.me = null; renderLogin(); } }, 'خروج'))));
 }
 
-const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['daily', 'Daily Report', 'التقرير اليومي'],
-  ['modems', 'Modems', 'المودمات'], ['meters', 'Meters', 'العدادات'], ['pulls', 'Pull log', 'سجل السحب'],
+const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['pulls', 'Pull log', 'سجل السحب'],
   ['users', 'Users', 'المستخدمين'], ['db', 'Database', 'قاعدة البيانات']];
-const TAB_SECTION = { dash: 'dash', 'legacy-dash': 'dash', 'legacy-survey': 'dash', legacy: 'daily', 'legacy-modems': 'modems', 'legacy-meters': 'meters', pulls: 'pulls', users: 'users', db: 'db' };
+const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
 // projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
@@ -518,21 +517,35 @@ function shell(content) {
     h('div', { class: 'layout' }, projNav(), h('main', { class: 'page' + (state.tabAnim ? ' tabsw' : '') }, content))];
 }
 
+/* One timer for the whole page. It patches numbers in place instead of rebuilding the page, it stops when the tab
+   changes, and it stays quiet while an input is focused, so typing is never interrupted. */
+let xlAutoT = null, xlAutoTab = null;
+function xlAuto(fn, ms) {
+  clearTimeout(xlAutoT); xlAutoTab = state.tab;
+  xlAutoT = setTimeout(() => {
+    if (!state.me || state.tab !== xlAutoTab) return;
+    const a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) { xlAuto(fn, ms); return; }
+    fn();
+  }, ms);
+}
+
 async function render() {
+  if (xlAutoTab && xlAutoTab !== state.tab) { clearTimeout(xlAutoT); xlAutoT = null; xlAutoTab = null; }
   if (state.project && state.project !== 'water' && state.tab === 'dash') state.dview = state.dview;
   const elec = state.project && state.project !== 'water' && state.project !== 'all';
   const sc = (k, fn) => async () => { if (elec) return [projChips(), ...(await viewProjTab(k, state.project))]; const r = await fn(); return [projChips(), ...(Array.isArray(r) ? r : [r])]; };
-  const blocked = (() => { const sec = TAB_SECTION[state.tab]; if (!sec) return false; if (canSection(sec)) return false; const first = SECTIONS.find(([k]) => canSection(k)); state.tab = first ? ({ dash: 'dash', daily: 'legacy', modems: 'legacy-modems', meters: 'legacy-meters', pulls: 'pulls', users: 'users', db: 'db' }[first[0]] || 'dash') : 'dash'; return true; })();
+  const blocked = (() => { const sec = TAB_SECTION[state.tab]; if (!sec) return false; if (canSection(sec)) return false; const first = SECTIONS.find(([k]) => canSection(k)); state.tab = first ? ({ dash: 'dash', pulls: 'pulls', users: 'users', db: 'db' }[first[0]] || 'dash') : 'dash'; return true; })();
   if (blocked) { state.tabAnim = false; }
   // no projects for this account: no project page, no project numbers, no project picker (the sections stay as they are)
   const noProj = !canProjects();
   const PROJ_TABS = ['dash', 'meters', 'visits', 'history'];
-  if (noProj) { state.project = ''; if (PROJ_TABS.includes(state.tab) && !canSection('dash')) { const f = SECTIONS.find(([k]) => canSection(k)); state.tab = f ? ({ dash: 'dash', daily: 'legacy', modems: 'legacy-modems', meters: 'legacy-meters', pulls: 'pulls', users: 'users', db: 'db' }[f[0]] || 'dash') : 'dash'; } }
+  if (noProj) { state.project = ''; if (PROJ_TABS.includes(state.tab) && !canSection('dash')) { const f = SECTIONS.find(([k]) => canSection(k)); state.tab = f ? ({ dash: 'dash', pulls: 'pulls', users: 'users', db: 'db' }[f[0]] || 'dash') : 'dash'; } }
   const noProjView = async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'المشاريع')), h('div', { class: 'cardbody' }, h('p', {}, 'حسابك مش متاح له أي مشروع، فمفيش أرقام ولا صفحات مشاريع. كلّم الأدمن لو محتاج تشوفها.')))];
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, legacy: viewLegacy, 'legacy-dash': viewLegacy, 'legacy-survey': viewLegacySurvey, 'legacy-modems': viewLegacyModems, 'legacy-meters': viewLegacyMeters }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -720,7 +733,7 @@ function counterCard(c) {
   return h('div', { class: 'card w-full t-summary', style: '--i:3' }, h('div', { class: 'cardhead' }, h('h3', {}, 'عداد حالة العدادات'), h('span', { class: 'meta' }, 'مع نوع المشكلة')), h('div', { class: 'cardbody' }, h('div', { class: 'sc-grid' }, defs.map(box))));
 }
 function listTable(rows, cols, opts = {}) {
-  const PAGE = 100; let q = '', page = 1, flt = 'all';
+  const PAGE = 200; let q = '', page = 1, flt = 'all';
   const wrap = h('div', {}), body = h('tbody'), more = h('button', { class: 'btn sm', style: 'display:none', onclick: () => { page++; draw(); } }, 'عرض المزيد'), cnt = h('span', { class: 'meta' });
   const search = h('input', { type: 'search', placeholder: 'ابحث برقم العداد أو الوحدة أو المشكلة', oninput: (e) => { q = e.target.value.trim().toLowerCase(); page = 1; draw(); } });
   const fsel = opts.filter ? h('select', { onchange: (e) => { flt = e.target.value; page = 1; draw(); } }, opts.filter.map(([v, l]) => h('option', { value: v }, l))) : null;
@@ -764,14 +777,22 @@ async function viewPulls() {
   const r = await api('/api/pulls?limit=100'); const last = r.last; const pr = (await api('/api/pull-requests').catch(() => ({}))).last;
   const prTxt = !pr ? '' : pr.status === 'pending' ? 'طلب السحب اتبعت (' + pr.at.slice(11, 16) + ' UTC) وبانتظار الـpuller...' : pr.status === 'done' ? 'آخر طلب سحب اتنفذ' : pr.status === 'expired' ? 'آخر طلب سحب انتهى من غير ما الـpuller يرد' : 'آخر طلب سحب فشل' + (pr.note ? ': ' + pr.note : '');
   const nowBtn = h('button', { class: 'btn primary', disabled: !!pr && pr.status === 'pending', onclick: async () => { nowBtn.disabled = true; try { await api('/api/pull-requests', { method: 'POST', body: {} }); toast('اتبعت طلب السحب'); await render(); } catch (e) { nowBtn.disabled = false; alert(e.message); } } }, 'اسحب دلوقتي');
-  if (pr && pr.status === 'pending') { const t = setTimeout(() => { if (state.tab === 'pulls') render(); }, 8000); }
+  const prSpan = h('span', { class: 'meta' }, prTxt);
+  if (pr && pr.status === 'pending') {
+    const tick = () => api('/api/pull-requests').catch(() => ({})).then((n) => {
+      const q = n && n.last; if (!q) return;
+      prSpan.textContent = q.status === 'pending' ? 'طلب السحب اتبعت (' + String(q.at || '').slice(11, 16) + ' UTC) وبانتظار الـpuller...' : q.status === 'done' ? 'آخر طلب سحب اتنفذ' : q.status === 'expired' ? 'آخر طلب سحب انتهى من غير ما الـpuller يرد' : 'آخر طلب سحب فشل' + (q.note ? ': ' + q.note : '');
+      if (q.status === 'pending') xlAuto(tick, 8000);
+    });
+    xlAuto(tick, 8000);
+  }
 
   const ago = last ? Math.max(0, Math.round((Date.now() - new Date(String(last.at).replace(' ', 'T') + 'Z').getTime()) / 60000)) : null;
   const agoTxt = ago == null ? '' : ago < 60 ? 'من ' + ago + ' دقيقة' : ago < 1440 ? 'من ' + Math.round(ago / 60) + ' ساعة' : 'من ' + Math.round(ago / 1440) + ' يوم';
   const stTxt = (x) => x.status === 'ok' ? 'تم' : x.status === 'rejected' ? 'مرفوض' + (x.note ? ': ' + x.note : '') : x.status;
   const rows = r.list.map((x) => h('tr', { class: x.status === 'ok' ? '' : 'st-field' }, h('td', { dir: 'ltr' }, x.at_cairo), h('td', { dir: 'ltr' }, x.date || ''), h('td', { dir: 'ltr' }, x.source || ''), h('td', { class: 'num' }, fmt(x.rows)), h('td', { class: 'num' }, fmt(x.meters)), h('td', { class: 'num' }, x.added ? '+' + fmt(x.added) : '0'), h('td', { class: 'num' }, x.removed ? '-' + fmt(x.removed) : '0'), h('td', {}, stTxt(x))));
   return h('div', {},
-    h('div', { class: 'hero' }, h('h1', {}, 'سجل السحب'), h('div', { class: 'toolbar', style: 'justify-content:center' }, nowBtn, prTxt ? h('span', { class: 'meta' }, prTxt) : null), h('div', { class: 'sub' }, last ? ['آخر سحب: ', h('bdi', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) ', agoTxt] : 'لسه مفيش سحب مسجّل')),
+    h('div', { class: 'hero' }, h('h1', {}, 'سجل السحب'), h('div', { class: 'toolbar', style: 'justify-content:center' }, nowBtn, prTxt ? prSpan : null), h('div', { class: 'sub' }, last ? ['آخر سحب: ', h('bdi', { dir: 'ltr' }, last.at_cairo), ' (توقيت القاهرة) ', agoTxt] : 'لسه مفيش سحب مسجّل')),
     h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, r.list.length ? h('div', { class: 'tscroll' }, h('table', { class: 'tbl hist' }, h('thead', {}, h('tr', {}, ['وقت السحب (القاهرة)', 'تاريخ التقرير', 'المصدر', 'شحنات', 'عدادات', 'جديد', 'اختفى', 'الحالة'].map((t) => h('th', {}, t)))), h('tbody', {}, rows))) : h('p', {}, 'مفيش سحوبات.'))));
 }
 async function viewUsers() {
@@ -866,8 +887,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const legacy = state.tab === 'legacy' || state.tab === 'legacy-dash' || state.tab === 'legacy-modems' || state.tab === 'legacy-meters';
-  const cur = legacy ? '' : (state.project || 'water');
+  const cur = state.project || 'water';
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const open = projOpen();
@@ -880,654 +900,10 @@ function projNav() {
     item('all', 'الإجمالي', 'كل المشاريع'),
     h('div', { class: 'psep' }),
     ...PROJECTS.map((p) => item(p.key, p.name, p.kind === 'water' ? 'مياه' : 'كهرباء')));
-  // Legacy Modem is its own expandable section below PROJECTS (owner request 2026-12-06): it holds sub-pages,
-  // Daily Report is the first, and more sections will be added under it.
-  const legOpen = () => { try { return localStorage.getItem('xl-leg-open') !== '0'; } catch { return true; } };
-  const lo = legOpen();
-  const legHead = h('button', { class: 'phead', type: 'button', 'aria-expanded': String(lo), 'aria-controls': 'leglist', onclick: (e) => {
-    const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
-    const el = document.getElementById('leglist'); if (el) el.hidden = now;
-    try { localStorage.setItem('xl-leg-open', now ? '0' : '1'); } catch {}
-  } }, h('span', {}, 'Legacy Modem'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
-  const legItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
-    h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
-  const legList = h('div', { class: 'plist', id: 'leglist', hidden: !lo },
-    [// owner request 2026-12-08: the Dashboard tab is gone from Legacy Modem; the counts it carried are
-     // taken from somewhere else, so the section keeps Daily Report, Modems and Meters only
-      (state.me && state.me.role === 'admin') ? legItem('legacy-survey', 'Gateway survey') : null,
-      canSection('modems') ? legItem('legacy-modems', 'Modems') : null,
-      canSection('meters') ? legItem('legacy-meters', 'Meters') : null,
-      canSection('daily') ? legItem('legacy', 'Daily Report') : null].filter(Boolean));
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
-    ...(canProjects() ? [head, list, h('div', { class: 'psep' })] : []),
-    legHead, legList);
+    ...(canProjects() ? [head, list] : []));
 }
-/* ---------- legacy modem ---------- */
-const LEGACY_SHEETS = [
-  { key: 'modified', name: 'Modified Modems' },
-  { key: 'new', name: 'New Modems' },
-  { key: 'meter', name: 'Meter Details' },
-  { key: 'customer', name: 'Customer Publish' },
-  { key: 'api_pending', name: 'Create Meter Request' },
-];
-const kbTxt = (n) => (!n ? '' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-/* one build day per folder on the server; the page shows one chosen day, default = newest */
-const DAY_WD = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-const lDayNum = (d) => { const p = String(d || '').split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(d || ''); };
-const lDayLabel = (d) => { const x = new Date(String(d) + 'T12:00:00'); return lDayNum(d) + (isNaN(x.getTime()) ? '' : ' · ' + DAY_WD[x.getDay()]); };
-const reqTxt = (r) => {
-  if (!r) return '';
-  const s = { pending: 'طلب بناء في الانتظار', done: 'آخر طلب بناء اتنفذ', failed: 'آخر طلب بناء فشل' }[r.status] || 'آخر طلب بناء انتهت مهلته';
-  const when = String(r.done_at || r.at || '').slice(0, 16);
-  return h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, s, when ? ' · ' : '', when ? h('bdi', { dir: 'ltr' }, when) : null, r.status === 'failed' && r.note ? ' · ' + r.note : null);
-};
-/* ---------- legacy modem: the two survey list pages (modems, meters) ---------- */
-const lfTime = (v) => { const t = String(v || ''); const m = t.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/); return m ? m[2] + ' ' + m[1] : ''; };
-const lfCsv = (name, head, rows) => {
-  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const body = [head.map(q).join(','), ...rows.map((r) => r.map(q).join(','))].join('\r\n');
-  const blob = new Blob(['\ufeff' + body], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
-};
-const lfChips = (items, cur, pick) => h('div', { class: 'lchips' }, items.map(([k, label, n]) => h('button', { type: 'button', class: 'lchip' + (cur === k ? ' on' : ''), onclick: () => pick(k) },
-  h('span', {}, label), n == null ? null : h('b', {}, fmt(n)))));
-const lfPill = (st, L) => st === 'online' ? h('span', { class: 'lpill on' }, L('أونلاين', 'Online')) : st === 'offline' ? h('span', { class: 'lpill off' }, L('أوفلاين', 'Offline')) : h('span', { class: 'lpill unk' }, L('لسه مش معروف', 'not known yet'));
-// the final readout names no free-text detail, so a fault reads as what it is: the meter did not answer the survey
-// the reason column carries the device's own words: a timeout is named as a timeout after the 3 tries the job makes,
-// any other wording (handshake, decode) is shown exactly as the device sent it
-const lfProb = (p, L, r) => {
-  const res = String((r && r.result) || '').toLowerCase();
-  const det = String((r && r.detail) || '').trim();
-  if (p === 'gateway_no_reply' || p === 'modem_offline') return 'No meter';
-  // the device's own words are shown as stored; a bare status word still reads as a meter timeout
-  if (det && !/^(timeout|no reply|no response|timeout after 3 tries)$/i.test(det)) return det;
-  // a stored reason sentence (the device's own words, or "not read yet") is shown as it is
-  if (p && /\s/.test(p) && !/^(meter timeout|no meter)$/i.test(p)) return p;
-  if (res === 'timeout' || p === 'meter_no_reply_3' || p === 'survey_no_reply') return 'Meter timeout';
-  if (/handshake/i.test(det)) return 'Handshake';
-  return 'Meter timeout';
-};
-// a building cell: the sheet's name, the number, then the unit that rides with it
-const lfBld = (r, L, withUnit) => {
-  const b = String((r && r.building) || '').trim(); const u = withUnit === false ? '' : String((r && r.unit) || '').trim();
-  const bnode = b ? h('span', {}, b, r.more_buildings ? h('span', { class: 'muted' }, ' +' + r.more_buildings) : null)
-    : h('span', { class: 'muted' }, L('غير مذكور', 'not listed'));
-  return h('span', {}, bnode, u ? h('span', { class: 'lunit', dir: 'ltr' }, ' · ' + u) : null);
-};
-// digits from either keyboard, so an Arabic-Indic number finds the same record
-const lfNorm = (v) => String(v == null ? '' : v).toLowerCase()
-  .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
-  .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
-  .replace(/\s+/g, ' ').trim();
-const lfSearchBar = (val, onType, onGo, onClear, ph, L) => h('div', { class: 'lsearchbar' },
-  h('input', { class: 'lsearch', type: 'search', value: val || '', placeholder: ph, oninput: (e) => onType(e.target.value), onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); onGo(); } } }),
-  h('button', { class: 'btn sm primary', type: 'button', onclick: onGo }, L('بحث', 'Search')),
-  onClear ? h('button', { class: 'btn sm', type: 'button', onclick: onClear }, L('مسح', 'Clear')) : null);
-const lfKV = (pairs) => h('div', { class: 'lkv' }, pairs.filter((p) => p && p[1] != null && p[1] !== '').map(([k, v]) => h('div', { class: 'lkvrow' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v))));
-const lfDetailCard = (title, sub, body, L) => h('div', { class: 'card w-full' },
-  h('div', { class: 'cardhead' }, h('h3', {}, title), sub ? h('span', { class: 'meta', dir: 'ltr' }, sub) : null),
-  h('div', { class: 'cardbody' }, body));
-const lfHitsTable = (rows, cols, L) => h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
-  h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))),
-  h('tbody', {}, rows.map((r) => h('tr', {},
-    h('td', { dir: 'ltr' }, r.gwid), h('td', {}, lfBld(r, L)), h('td', { dir: 'ltr' }, r.serial || ''),
-    h('td', {}, lfPill(r.status, L)))))));
-// one fetch per survey, reused while the page stays on the same data
-let LF_METERS_CACHE = null; let LF_MODEMS_CACHE = null;
-const lfSearch = (val, onType, ph) => h('input', { class: 'lsearch', type: 'search', value: val || '', placeholder: ph, oninput: (e) => onType(e.target.value) });
-/* one block = a table with a row per state (count, meters, share) and the pie beside it, exactly like the problem-serials page.
-   Both the dashboard's totals and the two section pages use these, so a block looks the same wherever it lives. */
-const lfPieBox = (rows, L) => {
-  if (!rows || !rows.every((r) => r.value != null)) return h('div', { class: 'dashpie' },
-    h('div', { class: 'dashpie-empty' }, h('div', { class: 'ring' }), h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny);text-align:center' }, L('النسبة هتترسم أول ما الأرقام توصل', 'The share draws as soon as the numbers arrive'))));
-  const out = chartPie({ rows, config: { type: 'pie', width: 'full' } });
-  return h('div', { class: 'dashpie' }, out.body.lastChild);
-};
-const lfBlockPair = (rows, withMeters, denom, note, L) => {
-  const slices = rows.filter((r) => !r.noslice);
-  const tot = denom || slices.reduce((a, r) => a + (Number(r.value) || 0), 0) || 1;
-  const cols = withMeters ? [L('الحالة', 'State'), L('العدد', 'Count'), L('عدادات', 'Meters'), L('النسبة', 'Share')]
-    : [L('الحالة', 'State'), L('العدد', 'Count'), L('النسبة', 'Share')];
-  const body = rows.map((r) => h('tr', { class: r.warm ? 'st-bad' : '' },
-    h('td', {}, r.label), h('td', { class: 'num' }, fmt(r.value)),
-    withMeters ? h('td', { class: 'num' }, r.meters == null ? L('مش معروف', 'unknown') : fmt(r.meters)) : null,
-    h('td', { class: 'num' }, ((Number(r.value) / tot) * 100).toFixed(1) + '%')));
-  const table = h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' }, h('thead', {}, h('tr', {}, cols.map((c) => h('th', {}, c)))), h('tbody', {}, body)));
-  const pie = lfPieBox(slices.map((r) => ({ label: r.label, value: r.value })), L);
-  return h('div', { class: 'legpair' }, h('div', {}, table, note ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-start' }, note) : null), h('div', { class: 'legpieside' }, pie));
-};
-const lfSurveyMeta = (S, L) => {
-  if (!S || !S.at) return L ? L('مفيش مسح لسه', 'no survey yet') : '';
-  const [dd, tt] = String(S.at).split('T'); const [y, m, da] = dd.split('-');
-  return (L ? L('مسح ', 'survey ') : 'survey ') + `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`;
-};
-/* the Modems block, whole: table, pie, legend, and the 127 note under the table */
-const lfModemsCard = (d, L) => {
-  const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
-  return h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('المودمات', 'Modems')), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' }, !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : lfBlockPair([
-      { label: L('أونلاين', 'Online'), value: S.online, meters: d.modems ? d.modems.meters_online : null },
-      { label: L('أوفلاين', 'Offline'), value: S.offline, meters: d.modems ? d.modems.meters_offline : null }], true, S.total,
-      h('div', { style: 'display:flex;gap:var(--s-2) var(--s-4);flex-wrap:wrap;align-items:center' },
-        (d.modems && d.modems.fleet_total != null) ? h('span', { class: 'meta' },
-          L('الأسطول', 'fleet') + ' ' + fmt(d.modems.fleet_total) + ' · ' + L('اتمسحوا', 'scanned') + ' ' + fmt(d.modems.surveyed != null ? d.modems.surveyed : S.total)) : null,
-        h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmFilter = 'noml'; state.lmTake = 50; state.tab = 'legacy-modems'; state.tabAnim = false; render(); } },
-          L('منهم أونلاين ومالوش عدادات', 'of them, online with no meter list') + ' · ' + ((d.modems && d.modems.unknown_meters != null) ? fmt(d.modems.unknown_meters) : '—'))), L)));
-};
-/* the Meters block, whole: table, pie, legend, the meters-with-a-problem table, and the online/offline detail */
-const lfMetersCard = (d, open, onPage, L) => {
-  const S = d && d.survey; const svMeta = lfSurveyMeta(S, L);
-  const probs = (d && d.meter_problems) || [];
-  const probShown = probs;
-  // the header counts every meter that did not answer, straight from the list the table shows
-  const probTotal = d && d.meter_problem_total != null ? d.meter_problem_total : probs.length;
-  const neverN = S && S.meters_never_read != null ? Number(S.meters_never_read) : null;
-  const probTable = h('div', { style: 'margin-top:var(--s-4)' },
-    h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('تفاصيل العدادات اللي فيها مشكلة', 'Meters with a problem') + ' · ' + fmt(probTotal),
-      neverN != null ? h('span', { class: 'muted', style: 'font-weight:400;margin-inline-start:var(--s-3)' }, L('لسه ماتقروش', 'Never read') + ' · ' + fmt(neverN)) : null),
-    probs.length ? h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
-      h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('تاريخ آخر قراءة', 'Last reading')))),
-      h('tbody', {}, probShown.map((r) => h('tr', {},
-        h('td', { dir: 'ltr' }, r.gwid),
-        h('td', {}, lfBld(r, L)),
-        h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
-        h('td', { class: 'lprob' }, lfProb(r.problem, L, r)), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))))
-      : h('p', { class: 'notice' }, L('مفيش عدادات فيها مشكلة في المسح الحالي.', 'No meters with a problem in the current survey.')),
-    (probs.length > probShown.length && !onPage) ? h('div', { style: 'margin-top:var(--s-2);display:flex;justify-content:flex-end' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltFilter = 'problem'; state.ltTake = 50; state.tab = 'legacy-meters'; state.tabAnim = false; render(); } },
-        L('شوف الـ' + fmt(probs.length) + ' كلهم في صفحة العدادات', 'See all ' + fmt(probs.length) + ' on the meters page'))) : null);
-  const card = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('العدادات', 'Meters')), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' },
-      // two states only, as the owner asked: a meter answers, or it is a problem. No online/offline split for meters.
-      !S ? h('p', { class: 'notice' }, L('مفيش مسح لسه', 'no survey yet')) : (S.meters_problem != null && S.meters_never_read != null
-        ? lfBlockPair([{ label: L('أونلاين', 'Online meters'), value: S.meters_online },
-          { label: L('فيها مشكلة', 'Meters with a problem'), value: S.meters_problem, warm: true },
-          { label: L('لسه ماتقروش', 'Never read'), value: S.meters_never_read, warm: true }], false, S.meters, null, L)
-        : lfBlockPair([{ label: L('أونلاين', 'Online meters'), value: S.meters_online },
-          { label: L('فيها مشكلة', 'Meters with a problem'), value: Math.max(0, (Number(S.meters) || 0) - (Number(S.meters_online) || 0) - (neverN || 0)), warm: true }], false, S.meters, null, L)),
-      probTable,
-      h('div', { style: 'margin-top:var(--s-3)' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ldashOpen = open === 'meterdetail' ? '' : 'meterdetail'; state.tabAnim = false; render(); } }, open === 'meterdetail' ? L('إخفاء التفاصيل', 'Hide details') : L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online/offline detail')))));
-  const detCard = open !== 'meterdetail' ? null : h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('تفاصيل العدادات أونلاين/أوفلاين', 'Meters online / offline')), h('span', { class: 'meta' }, svMeta)),
-    h('div', { class: 'cardbody' }, S && S.meters_online != null && S.meters_offline != null
-      ? h('div', { class: 'dashkpis' },
-          h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, L('أونلاين', 'Online')), h('div', { class: 'v' }, fmt(S.meters_online))),
-          h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, L('أوفلاين', 'Offline')), h('div', { class: 'v' }, fmt(S.meters_offline))))
-      : h('p', { class: 'notice' }, L('فحص العدادات على مستوى العداد لسه شغال، فلما يوصل بندخل أرقام أونلاين/أوفلاين هنا. لحد ساعتها الحقلين دول «لسه مش معروف» مش صفر.', 'The meter-level pass is still running; when its results arrive the online/offline numbers land here. Until then both fields read "not known yet", not zero.'))));
-  return [card, detCard];
-};
-
-async function viewLegacyModems() {
-  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
-  const d = await api('/api/legacy/modems?all=1').catch((e) => ({ error: e.message }));
-  const dd = await api('/api/legacy/dash?all=1').catch(() => ({}));
-  const rows = d.modems || [];
-  if (d.error) return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems'))), h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, d.error)))];
-  const q = String(state.lmSearch || '').trim().toLowerCase(); const f = state.lmFilter || 'all';
-  const hit = (r) => (f === 'online' ? r.status === 'online' && !r.no_meter_list : f === 'offline' ? r.status === 'offline' : f === 'noml' ? !!r.no_meter_list : f === 'meters' ? (r.meters || 0) > 0 : f === 'review' ? !!r.review : true);
-  const text = (r) => [r.gwid, r.building, r.note, r.serials].join(' ').toLowerCase();
-  const list = rows.filter((r) => hit(r) && (!q || text(r).includes(q)));
-  const take = state.lmTake || 50; const shown = list.slice(0, take);
-  const bld = (r) => lfBld(r, L, false);
-  const tbl = h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
-    h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('الحالة', 'Status')), h('th', {}, L('عدد العدادات', 'Meters')), h('th', {}, L('المراجعة', 'Review')))),
-    h('tbody', {}, shown.map((r) => h('tr', {},
-      h('td', { dir: 'ltr' }, r.gwid), h('td', {}, bld(r)), h('td', {}, r.no_meter_list ? h('span', { class: 'lpill unk' }, L('أونلاين ومالوش عدادات', 'Online, no meter list')) : lfPill(r.status, L)),
-      h('td', { class: 'num' }, r.meters == null ? h('span', { class: 'muted' }, L('لسه مش معروف', 'not known yet')) : fmt(r.meters)),
-      h('td', {}, r.review ? h('span', { class: 'lpill rev' }, L('يحتاج مراجعة', 'Needs review')) : h('span', { class: 'lpill ok' }, L('سليم', 'OK'))))))));
-  // the chips count what the survey counted, so they agree with the block above them; the rows they filter are the list itself
-  const sv2 = dd && dd.survey ? dd.survey : null;
-  const nomlN = dd && dd.modems && dd.modems.unknown_meters != null ? dd.modems.unknown_meters : rows.filter((r) => !!r.no_meter_list).length;
-  const counts = sv2 && sv2.total != null
-    ? { all: sv2.total, online: Math.max(0, (Number(sv2.online) || 0) - nomlN), offline: Number(sv2.offline) || 0, noml: nomlN,
-        meters: Math.max(0, (Number(sv2.online) || 0) - nomlN), review: dd.modems && dd.modems.problems != null ? dd.modems.problems : rows.filter((r) => !!r.review).length }
-    : { all: rows.length, online: rows.filter((r) => r.status === 'online' && !r.no_meter_list).length, offline: rows.filter((r) => r.status === 'offline').length,
-        noml: rows.filter((r) => !!r.no_meter_list).length, meters: rows.filter((r) => (r.meters || 0) > 0).length, review: rows.filter((r) => !!r.review).length };
-  const totModems = dd && dd.survey && dd.survey.total != null ? dd.survey.total : rows.length;
-  const goQ = () => { state.lmQ = state.lmSearch || ''; state.lmTake = 50; state.tabAnim = false; render(); };
-  const clrQ = () => { state.lmSearch = ''; state.lmQ = ''; state.lmTake = 50; state.tabAnim = false; render(); };
-  const nq = lfNorm(state.lmQ);
-  const exactM = nq ? rows.find((r) => lfNorm(r.gwid) === nq) : null;
-  const partM = nq ? rows.filter((r) => lfNorm(r.gwid).includes(nq) || lfNorm(r.serials).includes(nq)) : [];
-  const target = exactM || (partM.length === 1 ? partM[0] : null);
-  let det = null;
-  if (nq) {
-    if (target) {
-      if (!LF_METERS_CACHE || LF_METERS_CACHE.at !== d.at) { const mm = await api('/api/legacy/meters?all=1').catch(() => ({ meters: [] })); LF_METERS_CACHE = { at: d.at, rows: mm.meters || [] }; }
-      const mine = LF_METERS_CACHE.rows.filter((x) => String(x.gwid) === String(target.gwid));
-      det = lfDetailCard(L('نتيجة البحث', 'Search result'), target.gwid, h('div', {},
-        lfKV([[L('رقم المودم', 'Modem'), h('b', { dir: 'ltr' }, target.gwid)],
-          [L('الحالة', 'Status'), target.no_meter_list ? h('span', { class: 'lpill unk' }, L('أونلاين ومالوش عدادات', 'Online, no meter list')) : lfPill(target.status, L)],
-          [L('عدد العدادات', 'Meters'), target.meters == null ? L('لسه مش معروف', 'not known yet') : fmt(target.meters)],
-          [L('عدادات فيها مشكلة', 'Meters with a problem'), fmt(target.problems || 0)],
-          [L('المراجعة', 'Review'), target.review ? h('span', { class: 'lpill rev' }, L('يحتاج مراجعة', 'Needs review')) : h('span', { class: 'lpill ok' }, L('سليم', 'OK'))],
-          [L('العمارة', 'Building'), target.building ? lfBld(target, L, false) : null],
-          [L('ملاحظة', 'Note'), target.note || null],
-          [L('وقت المسح', 'Survey time'), lfTime(target.at) || null]]),
-        h('div', { style: 'margin-top:var(--s-3)' },
-          h('h4', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('عدادات المودم', 'Meters on this modem') + ' · ' + fmt(mine.length)),
-          mine.length ? lfHitsTable(mine, [L('المودم', 'Modem'), L('العمارة', 'Building'), L('العداد', 'Meter'), L('الحالة', 'Status')], L)
-            : h('p', { class: 'muted' }, L('مفيش عدادات متسجلة للمودم ده في المسح.', 'No meters recorded for this modem in the survey.')))), L);
-    } else if (partM.length) {
-      det = lfDetailCard(L('نتايج البحث', 'Search results'), fmt(partM.length), h('div', {},
-        h('p', { class: 'muted' }, L('مفيش تطابق كامل بالرقم ده، دي أقرب النتايج (أول 20).', 'No exact match for that number; closest results (first 20).')),
-        lfHitsTable(partM.slice(0, 20), [L('المودم', 'Modem'), L('العمارة', 'Building'), L('عدادات', 'Meters'), L('الحالة', 'Status')], L)), L);
-    } else {
-      det = lfDetailCard(L('نتيجة البحث', 'Search result'), state.lmQ, h('p', { class: 'notice' }, L('مفيش مودم بالرقم ده.', 'No modem with that number.')), L);
-    }
-  }
-  return [h('div', { class: 'hero' }, h('h1', {}, L('كل الموديمات', 'All modems') + ' · ' + fmt(totModems)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : ''),
-    lfSearchBar(state.lmSearch, (v) => { state.lmSearch = v; state.lmTake = 50; state.tabAnim = false; render(); }, goQ, (state.lmSearch || state.lmQ) ? clrQ : null, L('رقم المودم أو العداد', 'Modem or meter number'), L)),
-    det,
-    lfModemsCard(dd, L),
-    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
-      lfChips([['all', L('الكل', 'All'), counts.all], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['noml', L('أونلاين ومالوش عدادات', 'Online, no meter list'), counts.noml], ['meters', L('فيها عدادات', 'Has meters'), counts.meters], ['review', L('تحتاج مراجعة', 'Needs review'), counts.review]],
-        f, (k) => { state.lmFilter = k; state.lmTake = 50; state.tabAnim = false; render(); }),
-      tbl,
-      h('div', { class: 'ltools' },
-        list.length > shown.length ? h('button', { class: 'btn sm', type: 'button', onclick: () => { state.lmTake = take + 100; state.tabAnim = false; render(); } }, L('اعرض المزيد', 'Show more')) : null,
-        h('button', { class: 'btn sm', type: 'button', onclick: () => lfCsv('legacy-modems.csv', [L('المودم', 'Modem'), L('العمارة', 'Building'), L('الحالة', 'Status'), L('عدد العدادات', 'Meters'), L('المراجعة', 'Review')],
-          list.map((r) => [r.gwid, r.building || L('غير مذكور', 'not listed'), r.no_meter_list ? L('أونلاين ومالوش عدادات', 'Online, no meter list') : r.status === 'online' ? L('أونلاين', 'Online') : r.status === 'offline' ? L('أوفلاين', 'Offline') : L('لسه مش معروف', 'not known yet'), r.meters == null ? '' : r.meters, r.review ? L('يحتاج مراجعة', 'Needs review') : L('سليم', 'OK')])) }, L('تصدير Excel', 'Export to Excel')))))];
-}
-async function viewLegacyMeters() {
-  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
-  const d = await api('/api/legacy/meters?all=1').catch((e) => ({ error: e.message }));
-  const dd = await api('/api/legacy/dash?all=1').catch(() => ({}));
-  const rows = d.meters || [];
-  if (d.error) return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters'))), h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, d.error)))];
-  const q = String(state.ltSearch || '').trim().toLowerCase(); const f = state.ltFilter || 'all';
-  const hit = (r) => (f === 'online' ? r.status === 'online' : f === 'offline' ? (r.status === 'offline' && r.kind !== 'never_read') : f === 'never' ? r.kind === 'never_read' : f === 'problem' ? r.kind === 'meter' : true);
-  const text = (r) => [r.gwid, r.building, r.serial, r.model, r.problem].join(' ').toLowerCase();
-  const list = rows.filter((r) => hit(r) && (!q || text(r).includes(q)));
-  const take = state.ltTake || 50; const shown = list.slice(0, take);
-  const bld = (r) => lfBld(r, L);
-  const tbl = h('div', { class: 'tscroll lscroll' }, h('table', { class: 'tbl llist' },
-    h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Modem')), h('th', {}, L('العمارة', 'Building')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الموديل', 'Model')), h('th', {}, L('الحالة', 'Status')), h('th', {}, L('المشكلة', 'Problem')), h('th', {}, L('الوقت', 'Time')))),
-    h('tbody', {}, shown.map((r) => h('tr', {},
-      h('td', { dir: 'ltr' }, r.gwid), h('td', {}, bld(r)), h('td', { dir: 'ltr' }, r.serial), h('td', { dir: 'ltr' }, r.model || '—'),
-      h('td', {}, lfPill(r.status, L)), h('td', { class: r.problem ? 'lprob' : 'muted' }, r.problem ? lfProb(r.problem, L, r) : '—'), h('td', { class: 'num', dir: 'ltr' }, lfTime(r.at) || '—'))))));
-  const hasStatus = rows.some((r) => r.status === 'online' || r.status === 'offline');
-  const counts = { online: hasStatus ? rows.filter((r) => r.status === 'online').length : null,
-    offline: hasStatus ? rows.filter((r) => r.status === 'offline' && r.kind !== 'never_read').length : null,
-    never: rows.filter((r) => r.kind === 'never_read').length, problem: rows.filter((r) => r.kind === 'meter').length };
-  const totMeters = dd && dd.survey && dd.survey.meters != null ? dd.survey.meters : rows.length;
-  const goQ = () => { state.ltQ = state.ltSearch || ''; state.ltTake = 50; state.tabAnim = false; render(); };
-  const clrQ = () => { state.ltSearch = ''; state.ltQ = ''; state.ltTake = 50; state.tabAnim = false; render(); };
-  const nq = lfNorm(state.ltQ);
-  const exactT = nq ? rows.find((r) => lfNorm(r.serial) === nq) : null;
-  const partT = nq ? rows.filter((r) => lfNorm(r.serial).includes(nq) || lfNorm(r.gwid).includes(nq)) : [];
-  const target = exactT || (partT.length === 1 ? partT[0] : null);
-  let det = null;
-  if (nq) {
-    if (target) {
-      if (!LF_MODEMS_CACHE || LF_MODEMS_CACHE.at !== d.at) { const mm = await api('/api/legacy/modems?all=1').catch(() => ({ modems: [] })); LF_MODEMS_CACHE = { at: d.at, rows: mm.modems || [] }; }
-      const md = LF_MODEMS_CACHE.rows.find((x) => String(x.gwid) === String(target.gwid)) || null;
-      det = lfDetailCard(L('نتيجة البحث', 'Search result'), target.serial, h('div', {},
-        lfKV([[L('رقم العداد', 'Meter'), h('b', { dir: 'ltr' }, target.serial)],
-          [L('المودم', 'Modem'), h('span', { dir: 'ltr' }, target.gwid || '—')],
-          [L('حالة المودم', 'Modem state'), md ? (md.no_meter_list ? h('span', { class: 'lpill unk' }, L('أونلاين ومالوش عدادات', 'Online, no meter list')) : lfPill(md.status, L)) : null],
-          [L('عدادات المودم', 'Meters on the modem'), md && md.meters != null ? fmt(md.meters) : null],
-          [L('الموديل', 'Model'), target.model ? h('span', { dir: 'ltr' }, target.model) : null],
-          [L('الحالة', 'Status'), lfPill(target.status, L)],
-          [L('المشكلة', 'Problem'), target.problem ? h('span', { class: 'lprob' }, lfProb(target.problem, L, target)) : L('مفيش', 'none')],
-          [L('العمارة', 'Building'), target.building || target.unit ? lfBld(target, L) : null],
-          [L('وقت المسح', 'Survey time'), lfTime(target.at) || null]]),
-        h('div', { style: 'margin-top:var(--s-3);display:flex;gap:var(--s-2);flex-wrap:wrap' },
-          h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltSearch = target.gwid; state.ltQ = target.gwid; state.ltFilter = 'all'; state.ltTake = 50; state.tabAnim = false; render(); } }, L('كل عدادات المودم ده', 'All meters on this modem')))), L);
-    } else if (partT.length) {
-      det = lfDetailCard(L('نتايج البحث', 'Search results'), fmt(partT.length), h('div', {},
-        h('p', { class: 'muted' }, L('مفيش تطابق كامل بالرقم ده، دي أقرب النتايج (أول 20).', 'No exact match for that number; closest results (first 20).')),
-        lfHitsTable(partT.slice(0, 20), [L('المودم', 'Modem'), L('العمارة', 'Building'), L('العداد', 'Meter'), L('الحالة', 'Status')], L)), L);
-    } else {
-      det = lfDetailCard(L('نتيجة البحث', 'Search result'), state.ltQ, h('p', { class: 'notice' }, L('مفيش عداد بالرقم ده.', 'No meter with that number.')), L);
-    }
-  }
-  return [h('div', { class: 'hero' }, h('h1', {}, L('كل العدادات', 'All meters') + ' · ' + fmt(totMeters)), h('div', { class: 'sub' }, d.at ? L('مسح ', 'survey ') + String(d.at).replace('T', ' ').slice(0, 16) : ''),
-    lfSearchBar(state.ltSearch, (v) => { state.ltSearch = v; state.ltTake = 50; state.tabAnim = false; render(); }, goQ, (state.ltSearch || state.ltQ) ? clrQ : null, L('رقم العداد أو المودم', 'Meter or modem number'), L)),
-    det,
-    ...lfMetersCard(dd, state.ldashOpen, true, L),
-    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' },
-      lfChips([['all', L('الكل', 'All'), rows.length], ['online', L('أونلاين', 'Online'), counts.online], ['offline', L('أوفلاين', 'Offline'), counts.offline], ['never', L('لسه ماتقروش', 'Never read'), counts.never], ['problem', L('فيها مشكلة', 'Has a problem'), counts.problem]],
-        f, (k) => { state.ltFilter = k; state.ltTake = 50; state.tabAnim = false; render(); }),
-      tbl,
-      h('div', { class: 'ltools' },
-        list.length > shown.length ? h('button', { class: 'btn sm', type: 'button', onclick: () => { state.ltTake = take + 100; state.tabAnim = false; render(); } }, L('اعرض المزيد', 'Show more')) : null,
-        h('button', { class: 'btn sm', type: 'button', onclick: () => lfCsv('legacy-meters.csv', [L('المودم', 'Modem'), L('العمارة', 'Building'), L('العداد', 'Meter'), L('الموديل', 'Model'), L('الحالة', 'Status'), L('المشكلة', 'Problem'), L('الوقت', 'Time')],
-          list.map((r) => [r.gwid, r.building || L('غير مذكور', 'not listed'), r.serial, r.model, r.status === 'online' ? L('أونلاين', 'Online') : r.status === 'offline' ? L('أوفلاين', 'Offline') : L('لسه مش معروف', 'not known yet'), r.problem ? lfProb(r.problem, L, r) : '', lfTime(r.at)])) }, L('تصدير Excel', 'Export to Excel')))))];
-}
-/* dashboard under Legacy Modem: totals are real, the online/offline split waits for its source (clear placeholder, no made-up numbers) */
-const dashPh = (what) => h('span', { class: 'muted' }, '—');
-/* Gateway survey: his own tool, here. A list of gateways read by N separate workers, ten by default, each its
-   own connection; read only. The list comes from what he types in the numbers box, split across the workers. */
-const svParse = (text) => {
-  const out = []; const seen = new Set();
-  for (const part of String(text || '').replace(/\s+/g, '').split(',')) {
-    if (!part) continue;
-    const m = part.match(/^(\d+)-(\d+)$/);
-    if (m) {
-      const a = Number(m[1]); const b = Number(m[2]);
-      for (let n = Math.min(a, b); n <= Math.max(a, b); n++) if (!seen.has(n)) { seen.add(n); out.push(n); }
-      continue;
-    }
-    if (/^\d+$/.test(part) && !seen.has(Number(part))) { seen.add(Number(part)); out.push(Number(part)); }
-  }
-  return out;
-};
-const svId = (n, suffix) => 'XL' + String(n).padStart(5, '0') + '_' + suffix;
-const PARTIAL_MAX_TRIES = 10; // a partial is retried until every meter answers, at most ten tries in one run
-const RETRY_OFFLINE_TRIES = 3; // an offline gateway gets three more tries, then it is settled as offline
-const SV_PILL = (status, L) => {
-  const map = {
-    online: ['ok', L('أونلاين', 'Online')], partial: ['rev', L('جزئي', 'Partial')],
-    offline: ['unk', L('أوفلاين', 'Offline')], gateway_error: ['bad', L('خطأ مودم', 'Gateway error')],
-    unknown_gw: ['bad', L('رقم مش معروف', 'Unknown GW ID')], not_checked: ['', L('مش اتفحص', 'Not checked')],
-  };
-  const [cls, label] = map[status] || ['', status];
-  return h('span', { class: 'lpill ' + cls }, label);
-};
-async function viewLegacySurvey() {
-  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
-  const isAdmin = !!(state.me && state.me.role === 'admin');
-  const head = h('div', { class: 'hero' }, h('h1', {}, 'Gateway survey'),
-    h('div', { class: 'sub' }, L('يفحص قائمة موديمات واحد ورا التاني: الفيرموير، IMEI، ICCID، الإشارة، وقت التشغيل، وقراءة من كل عداد متسجل، ويتصدّر Excel بوقت القراءة. قراءة فقط، مفيش أي تغيير على الموديمات.',
-      'Check a list of gateways one by one for firmware, IMEI, ICCID, signal, uptime, and a reading from every configured meter, exported to Excel with the time of the reading. Read only, nothing on the gateways is changed.')));
-  if (!isAdmin) return [head, h('div', { class: 'card' }, h('div', { class: 'cardbody' }, h('p', { class: 'notice' }, L('الصفحة دي للأدمن بس.', 'this page is admin only.'))))];
-  const f = state.sv || (state.sv = { numbers: '1-5', suffix: '4GR4', workers: 10, timeout: 30, attempts: 1, meter_timeout: 30, meter_attempts: 1 });
-  const d = await api('/api/survey/state').catch(() => ({}));
-  const running = !!(d && d.running);
-  state.svRunning = running;
-  const ids = svParse(f.numbers).map((n) => svId(n, f.suffix || '4GR4'));
-  const field = (label, key, helper, type) => h('label', { style: 'display:flex;flex-direction:column;gap:4px;min-width:150px' },
-    h('span', { style: 'font-size:var(--fs-small);font-weight:600' }, label),
-    h('input', { class: 'inp', type: type || 'text', value: f[key], disabled: running ? true : null,
-      oninput: (e) => { f[key] = type === 'number' ? Number(e.currentTarget.value) : e.currentTarget.value; if (key === 'numbers' || key === 'suffix') render(); } }),
-    helper ? h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, helper) : null);
-  const go = async (url, body) => {
-    const r = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
-      .then(async (x) => ({ ok: x.ok, j: await x.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} }));
-    state.svMsg = r.ok ? '' : (r.j.message || r.j.error || L('حصل خطأ', 'something went wrong'));
-    render();
-    if (r.ok) {
-      // in place, never a page reload: the same view is redrawn and the scroll position put back where he left it
-      const poll = () => setTimeout(async () => {
-        const y = window.scrollY;
-        await render();
-        try { window.scrollTo(0, y); } catch (e) {}
-        if (state.svBusy && state.svRunning) poll(); else state.svBusy = false;
-      }, 2000);
-      state.svBusy = true;
-      poll();
-    }
-  };
-  const form = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('الموديمات اللي هتتفحص', 'Gateways to check')), h('span', { class: 'meta' }, running ? L('شغال', 'running') : '')),
-    h('div', { class: 'cardbody' },
-      h('div', { style: 'display:flex;gap:var(--s-3);flex-wrap:wrap' },
-        field(L('أرقام الموديمات', 'Gateway numbers'), 'numbers', L('أرقام مفردة ومدى، بفواصل', 'Single numbers and ranges, separated by commas')),
-        field(L('لاحقة الموديل', 'Model suffix'), 'suffix', L('الجزء اللي بعد الشرطة، مثال 4GR4 أو RS44', 'The part after the underscore, e.g. 4GR4 or RS44')),
-        h('label', { style: 'display:flex;flex-direction:column;gap:4px;min-width:150px' },
-          h('span', { style: 'font-size:var(--fs-small);font-weight:600' }, L('عدد الوركرز', 'Workers')),
-          h('input', { class: 'inp', type: 'number', value: f.workers, disabled: running ? true : null,
-            oninput: (e) => {
-              const raw = Number(e.currentTarget.value) || 0;
-              if (raw > 25) { f.workers = 25; state.svMsg = L('السيرفر ده بيشيل حوالي 25 وركر: حد الكونتينر 954 ميجا، والوركر حوالي 20 ميجا، وعملية السيرفر نفسها 67 ميجا. الرقم اتحط 25 — الـ50 محتاجة سيرفر أكبر.', 'this box holds about 25 workers: the container ceiling is 954 MB, a worker is about 20 MB, and the server process itself is 67 MB. The number was set to 25 — 50 needs a bigger box.'); }
-              else { f.workers = Math.max(1, raw); state.svMsg = ''; }
-              render();
-            } }),
-          h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('كل وركر اتصاله لوحده — من 1 لـ 25 (حد السيرفر)', 'each worker its own connection — 1 to 25 (this box)'))),
-        field(L('مهلة رد المودم (ث)', 'Gateway reply timeout (s)'), 'timeout', null, 'number'),
-        field(L('محاولات لكل مودم', 'Attempts per gateway'), 'attempts', null, 'number'),
-        field(L('مهلة رد العداد (ث)', 'Meter reply timeout (s)'), 'meter_timeout', null, 'number'),
-        field(L('محاولات لكل عداد', 'Attempts per meter'), 'meter_attempts', null, 'number')),
-      h('p', { style: 'margin:var(--s-3) 0 0;font-size:var(--fs-small)' }, ids.length
-        ? L('المعاينة: ', 'preview: ') + fmt(ids.length) + ' ' + L('موديم', 'gateways') + ' · ' + ids[0] + ' ... ' + ids[ids.length - 1]
-        : L('اكتب أرقام أو مدى زي 1-500', 'type numbers or a range like 1-500')),
-      (() => {
-        const w = Math.max(1, Math.min(25, Number(f.workers) || 10));
-        const perGw = (Number(f.timeout) || 30) * (Number(f.attempts) || 1);
-        const mainMin = Math.round((ids.length / w) * perGw / 60);
-        const partialMin = Math.round(PARTIAL_MAX_TRIES * perGw / 60);
-        const offlineMin = Math.round(RETRY_OFFLINE_TRIES * perGw / 60);
-        // a small run is under a minute, not zero minutes: say that rather than round it away
-        const mins = (m) => (m < 1 ? L('أقل من دقيقة', 'less than a minute') : fmt(m) + ' ' + L('دقيقة', 'minutes'));
-        return h('div', { style: 'margin:var(--s-1) 0 0' },
-          h('p', { class: 'muted', style: 'margin:0;font-size:var(--fs-tiny)' },
-            L('كل وركر عملية لوحده بحوالي 20 ميجا: ', 'each worker is its own process at about 20 MB: ')
-            + w + ' × 20 MB ≈ ' + fmt(w * 20) + L(' MB من 954 MB (حد الكونتينر) + 67 MB للسيرفر نفسه · ', ' MB of the 954 MB container ceiling, plus 67 MB for the server itself · ') + (mainMin < 1 ? L('أسوأ حالة للمرور الأول ', 'worst case for the first pass ') : L('أسوأ حالة للمرور الأول حوالي ', 'worst case for the first pass about '))
-            + mins(mainMin)),
-          h('p', { class: 'muted', style: 'margin:2px 0 0;font-size:var(--fs-tiny)' },
-            L('وبعدها لوحده من غير أي ضغطة: الجزئي بيتعاد لحد 10 محاولات (+', 'then on its own, nobody presses anything: a partial is retried up to 10 tries (+')
-            + mins(partialMin) + L(' لكل موديم جزئي) والأوفلاين 3 محاولات زيادة (+', ' per partial gateway) and an offline gets 3 more tries (+')
-            + mins(offlineMin) + L(' لكل أوفلاين)', ' per offline gateway)')));
-      })(),
-      state.svMsg ? h('p', { class: 'notice' }, state.svMsg) : null,
-      h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;margin-top:var(--s-3)' },
-        h('button', { class: 'btn sm primary', type: 'button', disabled: running || !ids.length ? true : null,
-          onclick: () => go('/api/survey/start', f) }, L('ابدأ', 'Start')),
-        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { paused: !(d && d.paused) }) },
-          (d && d.paused) ? L('استمر', 'Resume') : L('وقفة', 'Pause')),
-        h('button', { class: 'btn sm', type: 'button', disabled: running ? null : true, onclick: () => go('/api/survey/control', { stop: true }) }, L('توقف', 'Stop')),
-        (d && (d.gateways || []).some((g) => g.status !== 'online')) ? h('button', { class: 'btn sm', type: 'button', disabled: running ? true : null,
-          onclick: () => {
-            const nums = (d.gateways || []).filter((g) => g.status !== 'online')
-              .map((g) => Number(String(g.gwid).replace(/^XL0*/, '').split('_')[0])).filter((n) => n > 0);
-            f.numbers = nums.join(',');
-            state.svMsg = '';
-            go('/api/survey/start', f);
-          } }, L('إعادة فحص المشاكل', 'Re-check problems')) : null)));
-  if (!d || !d.available) return [head, form];
-  const c = d.counts || {}; const m = d.meters || {};
-  const pill = (label, value, cls) => h('span', { class: 'lpill ' + (cls || '') }, label + ' ' + fmt(value || 0));
-  const total = Number(d.total) || 0; const done = Number(d.done) || 0;
-  const bar = h('div', { style: 'height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin:var(--s-2) 0' },
-    h('div', { style: 'height:100%;width:' + (total ? Math.round((done / total) * 100) : 0) + '%;background:var(--accent)' }));
-  const flt = state.svFilter || 'all';
-  const rows = (d.gateways || []).filter((g) => {
-    const reads = g.reads || [];
-    if (flt === 'all') return true;
-    if (flt === 'problems') return g.status !== 'online';
-    if (flt === 'meter_timeout') return reads.some((r) => r.result === 'timeout');
-    if (flt === 'meter_error') return reads.some((r) => r.result !== 'answered' || r.fault);
-    return g.status === flt;
-  });
-  const body = rows.map((g) => {
-    const reads = g.reads || [];
-    return h('tr', {},
-      h('td', { dir: 'ltr' }, g.gwid),
-      h('td', { dir: 'ltr', style: 'font-size:var(--fs-small)' }, reads.length
-        ? reads.map((r) => 'reading meter ' + r.serial + ' (' + r.index + '/' + r.of + ')').join(' · ')
-        : (g.detail || '')),
-      h('td', {}, SV_PILL(g.status, L), (g.tries && g.tries > 1) ? h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, ' · ' + L('محاولة ', 'try ') + fmt(g.tries)) : null));
-  });
-  const chips = [['all', L('الكل', 'All')], ['problems', L('المشاكل بس', 'Problems only')], ['offline', L('أوفلاين', 'Offline')],
-    ['partial', L('جزئي', 'Partial')], ['gateway_error', L('خطأ مودم', 'Gateway error')], ['meter_timeout', L('مهلة عداد', 'Meter timeout')],
-    ['meter_error', L('خطأ عداد', 'Meter error')], ['unknown_gw', L('رقم مش معروف', 'Unknown GW ID')], ['not_checked', L('مش اتفحص', 'Not checked')]];
-  const run = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('بيتفحص ', 'Checking ') + fmt(total) + ' ' + L('موديم', 'gateways')),
-      h('span', { class: 'meta' }, L('بدأ ', 'Started ') + String(d.started_at || '') + ' · ' + fmt(d.elapsed || 0) + 's')),
-    h('div', { class: 'cardbody' },
-      h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap' },
-        pill(L('أونلاين', 'online'), c.online, 'ok'), pill(L('جزئي', 'partial'), c.partial, 'rev'),
-        pill(L('أوفلاين', 'offline'), c.offline, 'unk'), pill(L('مش اتفحص', 'not checked'), Math.max(0, total - done), ''),
-        h('span', { class: 'muted', style: 'font-size:var(--fs-small)' }, L('اتفحص ', 'checked ') + fmt(done) + L(' من ', ' of ') + fmt(total) + ' · ' + L('فاضل ', 'left ') + fmt(Math.max(0, total - done))),
-        h('span', { class: 'muted' }, '·'), pill(L('عدادات ردت', 'meters answered'), m.answered, 'ok'),
-        pill(L('مهلة', 'timeout'), m.timeout, 'unk'), pill(L('خطأ', 'error'), m.error, 'bad')),
-      bar,
-      d.worker_state && d.worker_state.length ? h('p', { class: 'muted', style: 'font-size:var(--fs-tiny)' },
-        d.worker_state.map((w) => {
-          const pg = w.progress || {};
-          let tail = '';
-          if (w.alive && pg.gwid) tail = ' · ' + pg.gwid + (pg.at === 'meter' ? L(' (عداد ', ' (meter ') + fmt(pg.meter) + '/' + fmt(pg.of) + ')' : L(' (بيسأل)', ' (asking)'));
-          if (!w.alive && w.exit != null && w.exit !== 0) tail = L(' · وقف (exit ', ' · stopped (exit ') + w.exit + ')';
-          return L('وركر ', 'worker ') + w.worker + ': ' + fmt(w.done) + '/' + fmt(w.ids) + tail;
-        }).join(' · ')) : null,
-      d.stalled ? h('p', { class: 'notice', style: 'margin:var(--s-1) 0 0' },
-        L('الجولة دي اتقطعت في النص (السيرفر اتعمله restart) — الوركرز مش واقفة، اضغط ابدأ تاني.', 'this run was cut off (the server restarted) — the workers are not stuck; start it again.')) : null,
-      d.stage === 'retry' ? h('p', { style: 'margin:var(--s-1) 0 0;font-size:var(--fs-small);font-weight:600' },
-        L('المرحلة 2 — إعادة محاولة رقم ', 'stage two — retry round ') + fmt(d.stage_round || 0) + ' · ' + fmt(d.stage_trying || 0) + ' ' + L('موديم بيتعاد', 'gateways being retried')) : null,
-      h('div', { class: 'toolbar', style: 'flex-wrap:wrap;gap:var(--s-2);margin:var(--s-2) 0' },
-        chips.map(([k, label]) => h('button', { class: 'btn sm' + (flt === k ? ' on' : ''), type: 'button', onclick: () => { state.svFilter = k; render(); } }, label)),
-        h('a', { class: 'btn sm', href: '/api/survey/export.xlsx' }, L('تصدير Excel', 'Export to Excel')),
-        h('button', { class: 'btn sm', type: 'button', disabled: running ? true : null, onclick: () => go('/api/survey/clear') }, L('مسح', 'Clear'))),
-      h('div', { class: 'tscroll' }, h('table', { class: 'tbl llist' },
-        h('thead', {}, h('tr', {}, h('th', {}, L('المودم', 'Gateway')), h('th', {}, L('العداد', 'Meter')), h('th', {}, L('الحالة', 'Status')))),
-        h('tbody', {}, body))))); 
-  const problems = (d.gateways || []).filter((g) => g.status !== 'online');
-  const side = h('div', { class: 'card' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('الموديمات والعدادات', 'Gateways and meters'))),
-    h('div', { class: 'cardbody' },
-      problems.length ? h('div', {}, problems.slice(0, 40).map((g) => h('div', { style: 'display:flex;justify-content:space-between;gap:var(--s-2);font-size:var(--fs-small)' },
-        h('span', { dir: 'ltr' }, g.gwid), SV_PILL(g.status, L)))) : h('p', { class: 'muted' }, L('مفيش مشاكل', 'No problems'))));
-  return [head, form, run, side];
-}
-async function viewLegacyDash() {
-  // order fixed by the owner: header totals, then the Modems block, then the Meters block with its problem detail
-  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
-  const d = await api('/api/legacy/dash?all=1').catch((e) => ({ error: e.message }));
-  const isAdmin = !!(state.me && state.me.role === 'admin');
-  const night = await api('/api/night/status').catch(() => null);
-  window.__nightRunning = !!(night && night.running);
-  const err = d.error || (!d.available ? L('مفيش ملفات مرفوعة بعد', 'No files uploaded yet') : '');
-  const S = d.survey || null;
-  const open = state.ldashOpen || '';
-  const unknown = () => h('span', { class: 'muted', style: 'font-size:var(--fs-small);font-weight:600' }, L('لسه مش معروف', 'not known yet'));
-  const num = (v) => (v === null || v === undefined ? unknown() : fmt(v));
-  const at = S && S.at ? (() => { const [dd, tt] = String(S.at).split('T'); const [y, m, da] = dd.split('-'); return `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`; })() : '';
-  const svMeta = S ? L('مسح ', 'survey ') + at : L('مفيش مسح لسه', 'no survey yet');
-  const tile = (label, value, note) => h('div', { class: 'dashkpi' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
-  const mtile = (label, value, note, extra) => h('div', { class: 'dashkpi card-blue' + (extra ? ' ' + extra : '') }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, value), note ? h('div', { class: 'n' }, note) : null);
-  const F = d.fleet || null;
-  const fAt = F && F.at ? (() => { const [dd, tt] = String(F.at).split('T'); const [y, m, da] = dd.split('-'); return `${da}/${m}/${y} · ${String(tt || '').slice(0, 5)}`; })() : '';
-  const topMeta = F ? L('آخر رصد ', 'last survey ') + fAt : svMeta;
-  const top = h('div', { class: 'card w-full' },
-    h('div', { class: 'cardhead' }, h('h3', {}, L('الإجمالي', 'Totals')), h('span', { class: 'meta' }, topMeta)),
-    h('div', { class: 'cardbody' }, err ? h('p', { class: 'notice' }, err)
-      : F ? h('div', { class: 'fleetpairs' },
-        lfBlockPair([{ label: L('إجمالي المودمات', 'Total modems'), value: F.modems_total, noslice: true },
-          { label: L('أونلاين', 'Online'), value: F.modems_online },
-          { label: L('أوفلاين', 'Offline'), value: F.modems_offline, warm: true }], false, null, null, L),
-        lfBlockPair([{ label: L('إجمالي العدادات', 'Total meters'), value: F.meters_total, noslice: true },
-          { label: L('أونلاين', 'Online'), value: F.meters_online },
-          { label: L('مشكلة', 'Problem'), value: F.meters_problem, warm: true },
-          { label: L('لسه ماتقروش', 'Never read'), value: F.meters_never_read, warm: true }], false, null, null, L))
-      : lfBlockPair([{ label: L('إجمالي المودمات', 'Total modems'), value: S ? S.total : 0 },
-        { label: L('إجمالي العدادات', 'Total meters'), value: S ? (S.meters || 0) : 0 }], false, null, null, L)));
-  const nightCard = (() => {
-    if (!night) return null;
-    const run = night.running ? { mode: night.mode, started_at: night.started_at } : null;
-    const last = [night.survey, night.nightly, night.daily, night.full].filter(Boolean).sort((a, b) => String(b.started_at || '').localeCompare(String(a.started_at || '')))[0] || null;
-    const modeName = (m) => m === 'nightly' ? L('إعادة المحاولة الليلية', 'nightly retry') : m === 'survey' ? L('مسح البروكر', 'broker survey') : m === 'full' ? L('كامل', 'full') : L('يومي', 'daily');
-    let ro = null; try { ro = last && last.mode !== 'survey' && last.mode !== 'nightly' && last.readout ? JSON.parse(last.readout) : null; } catch {}
-    const startBtn = (mode, label, cls) => h('button', { class: 'btn sm' + (cls ? ' ' + cls : ''), type: 'button', disabled: !!night.running || !night.python,
-      onclick: async (e) => {
-        const b = e.currentTarget; b.disabled = true; b.textContent = L('بيبدأ…', 'starting…');
-        const r = await fetch('/api/night/run', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) })
-          .then(async (x) => ({ ok: x.ok, j: await x.json().catch(() => ({})) })).catch(() => ({ ok: false, j: {} }));
-        if (!r.ok) { state.nightMsg = r.j.message || r.j.error || L('حصل خطأ', 'something went wrong'); render(); return; }
-        state.nightMsg = ''; const poll = () => setTimeout(async () => { render(); if (window.__nightRunning) poll(); }, 5000); poll();
-      } }, label);
-    return h('div', { class: 'card w-full' },
-      h('div', { class: 'cardhead' }, h('h3', {}, L('مسح الليل', 'Night survey')), h('span', { class: 'meta' }, L('مسح كامل كل ٤٨ ساعة ١١:٠٠ م · إعادة محاولة كل يوم ٩:٠٠ م (القاهرة)', 'full survey every 48 h at 23:00 · nightly retry every day at 21:00 (Cairo)'))),
-      h('div', { class: 'cardbody' },
-        !night.python ? h('p', { class: 'notice' }, L('بايثون مش موجود في الصورة، فالمسح مش هيشتغل.', 'python3 is not in the image, so the job cannot run.')) : null,
-        run ? h('p', { class: 'notice' }, L('في مسح شغال دلوقتي (', 'a run is in progress (') + modeName(run.mode) + ') · ' + String(run.started_at || '').replace('T', ' ').slice(0, 16))
-          : (last ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' },
-              (last.status === 'done' ? L('آخر مسح ناجح: ', 'last successful run: ') : last.status === 'interrupted' ? L('آخر مسح اتقطع (السيرفر اتعمله restart): ', 'last run was interrupted (the server restarted): ') : L('آخر مسح فشل: ', 'last run failed: '))
-              + modeName(last.mode) + ' · ' + String(last.finished_at || last.started_at || '').slice(0, 16)
-              + (last.note ? ' · ' + last.note : '')) : h('p', { class: 'muted', style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('مفيش مسح اتشغل لسه.', 'no run yet.'))),
-        ro ? h('p', { style: 'margin:0 0 var(--s-2);font-size:var(--fs-small)' }, L('أرقام آخر مسح: ', 'last run numbers: ') + fmt(ro.modems_online) + '/' + fmt(ro.modems_total) + ' ' + L('مودم أونلاين', 'modems online') + ' · ' + L('عدادات ', 'meters ') + fmt(ro.meters_online) + '/' + fmt(ro.meters_total) + ' · ' + L('أوفلاين ', 'offline ') + fmt(ro.meters_offline) + ' · ' + L('فيها مشكلة ', 'with a problem ') + fmt(ro.meters_offline_meter_side)) : null,
-        state.nightMsg ? h('p', { class: 'notice' }, state.nightMsg) : null,
-        isAdmin
-          ? h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap;align-items:center' },
-              startBtn('survey', L('مسح البروكر: المودمات والعدادات', 'Broker survey: modems and meters'), 'primary'),
-              startBtn('nightly', L('إعادة المحاولة (الجديد والأوفلاين والمشاكل)', 'Retry (new, offline, problems)'), ''),
-              startBtn('daily', L('شغّل دلوقتي', 'Run now'), 'on'),
-              startBtn('full', L('المسح الكامل (تقيل)', 'Full sweep (heavy)'), ''),
-              h('span', { class: 'muted', style: 'font-size:var(--fs-tiny)' }, L('الكامل مش مجدول، بيدوس عليه حد بس.', 'the full sweep is never scheduled, only pressed by hand.')))
-          : h('span', { class: 'muted', style: 'font-size:var(--fs-small)' }, L('أزرار المسح للأدمن بس.', 'the sweep buttons are admin only.'))));
-  })();
-  return [h('div', { class: 'hero' }, h('h1', {}, 'Dashboard'), h('div', { class: 'sub' }, 'Legacy Modem · ' + L('الإجمالي الكامل', 'full total') + (S ? ' · ' + svMeta : ''))),
-    top, nightCard];
-}
-async function viewLegacy() {
-  const m = await api('/api/legacy/meta' + (state.ldate ? '?date=' + encodeURIComponent(state.ldate) : ''));
-  const files = m.files || {}; const built = String(m.built_at || '');
-  const days = m.days || []; const day = String(m.date || '');
-  // "الكل" = the full totals, no date filter; otherwise the chosen day, or the chosen period
-  const allMode = state.ldate === 'all';
-  if (day && !allMode) state.ldate = day;
-  const both = !!(state.lfrom && state.lto); const per = both ? { from: state.lfrom, to: state.lto } : null;
-  const badRange = both && state.lfrom > state.lto;
-  const scope = allMode ? { all: true } : (per || (day ? { from: day, to: day } : null));
-  const pq = allMode ? '&all=1' : (scope && !badRange ? '&from=' + scope.from + '&to=' + scope.to : '');
-  const ri = (scope && !badRange && m.available) ? await api('/api/legacy/range-info?' + (allMode ? 'all=1' : 'from=' + scope.from + '&to=' + scope.to) + (day ? '&date=' + day : '')).catch((e) => ({ error: e.message })) : null;
-  const bt = built ? new Date(built.replace(' ', 'T')) : null;
-  const ageH = bt && !isNaN(bt.getTime()) ? (Date.now() - bt.getTime()) / 36e5 : null;
-  const admin = !!(state.me && state.me.role === 'admin');
-  const dq = day ? '&date=' + encodeURIComponent(day) : '';
-  const askBtn = h('button', { class: 'btn primary', type: 'button', onclick: async (e) => {
-    const b = e.currentTarget; const t0 = b.textContent; b.disabled = true; b.textContent = 'بتبعت…';
-    try { const r = await api('/api/legacy-rebuild', { method: 'POST' }); toast(r.already ? 'فيه طلب بناء في الانتظار بالفعل' : 'اتبعت طلب البناء'); await render(); }
-    catch (x) { b.disabled = false; b.textContent = t0; toast(x.message || 'حصل خطأ'); }
-  } }, 'اطلب بناء جديد');
-  const askRow = h('div', { class: 'toolbar', style: 'margin:0' },
-    h('span', { class: 'lbl' }, 'البناء اليومي ٥:٤٥ مساءً (توقيت القاهرة)'),
-    h('span', { class: 'spacer' }),
-    m.last_request ? reqTxt(m.last_request) : null,
-    admin ? askBtn : h('span', { class: 'muted' }, 'طلب البناء للأدمن بس'));
-  const setR = (k, v) => { state[k] = v || ''; state.tabAnim = false; render(); };
-  const ctl = h('div', { class: 'toolbar daynav legacyday' },
-    days.length ? [h('span', { class: 'lbl' }, 'تاريخ البناء'),
-      h('select', { 'aria-label': 'تاريخ البناء', onchange: (e) => { state.ldate = e.target.value; state.tabAnim = false; render(); } },
-        [h('option', { value: 'all', selected: allMode }, 'الكل (الإجمالي)')].concat(days.map((d) => h('option', { value: d, selected: !allMode && d === day }, lDayLabel(d)))))] : null,
-    h('span', { class: 'lbl' }, 'الفترة'),
-    h('input', { type: 'date', 'aria-label': 'من تاريخ', value: state.lfrom, onchange: (e) => setR('lfrom', e.target.value) }),
-    h('span', { class: 'lbl' }, 'إلى'),
-    h('input', { type: 'date', 'aria-label': 'إلى تاريخ', value: state.lto, onchange: (e) => setR('lto', e.target.value) }),
-    (state.lfrom || state.lto) ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => { state.lfrom = ''; state.lto = ''; state.tabAnim = false; render(); } }, 'مسح الفترة') : null);
-  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Daily Report'),
-    h('div', { class: 'sub' }, built ? ['آخر بناء: ', h('bdi', { dir: 'ltr' }, built.slice(0, 16).replace('T', ' '))] : 'لسه مفيش نسخة مرفوعة'),
-    per ? h('div', { class: 'sub' }, 'فترة: ', h('bdi', { dir: 'ltr' }, lDayNum(per.from)), ' - ', h('bdi', { dir: 'ltr' }, lDayNum(per.to)), day ? [' · ', 'من نسخة ', h('bdi', { dir: 'ltr' }, lDayNum(day))] : null) : null);
-  if (!m.available) {
-    const notice = days.length ? h('p', { class: 'notice' }, 'اليوم ده مش مرفوع. اختار يوم تاني من القائمة.') : h('p', { class: 'notice' }, 'لسه مفيش نسخة مرفوعة. أول ما البايبلاين يرفع الملفات هتظهر هنا.');
-    return [hero, ctl, notice, h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
-  }
-  const stale = ageH != null && ageH > 36;
-  const rerr = badRange ? 'الفترة غلط: "من" لازم تبقى قبل "إلى".' : (ri && ri.error ? ri.error : '');
-  const wb = (allMode || per) ? h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, allMode ? 'ملف كل الأيام الكامل' : 'ملف الفترة الكامل'),
-    h('span', { class: 'meta' }, allMode ? 'الإجمالي' : lDayNum(per.from) + ' - ' + lDayNum(per.to))),
-    h('div', { class: 'cardbody' }, rerr ? h('span', { class: 'btn primary block', 'aria-disabled': 'true' }, 'تنزيل ملف الفترة (Excel)') : h('a', { class: 'btn primary block', href: allMode ? ((files.workbook_all ? '/api/legacy/download?file=workbook_all' + dq : '/api/legacy/range?all=1' + dq)) : '/api/legacy/range?from=' + per.from + '&to=' + per.to + dq, download: '' }, allMode ? 'تنزيل ملف كل الأيام (Excel)' : 'تنزيل ملف الفترة (Excel)'),
-      h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, allMode ? 'الأربع شيتات بالإجمالي الكامل.' : 'الأربع شيتات مفلترين على نفس الفترة، وأي صف متكرر في أكتر من يوم بيتحسب مرة واحدة.')))
-    : h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'ملف المودمات الكامل'), h('span', { class: 'meta' }, kbTxt(files.workbook))),
-      h('div', { class: 'cardbody' }, h('a', { class: 'btn primary block', href: '/api/legacy/download?file=workbook' + dq, download: '' }, 'تنزيل الوركبوك (Excel)'),
-        m.note ? h('p', { class: 'muted', style: 'margin-top:var(--s-2);font-size:var(--fs-tiny)' }, m.note) : null));
-  const cards = LEGACY_SHEETS.map((s, i) => {
-    const sz = files[s.key] || 0;
-    const info = ri && !rerr && ri.sheets ? ri.sheets[s.key] : null;
-    // the pipeline uploads one set of files per build day, so the rows of the chosen day or period are the files' own rows;
-    // sheets that also carry a date column are filtered on it
-    const n = info ? Number(info.rows) || 0 : null;
-    const sub = info ? (allMode ? (info.full ? 'النسخة الكاملة' : 'كل الأيام') : (info.dateCol ? 'مفلتر على ' + info.dateCol : 'صفوف ملفات اليوم/الفترة')) : '';
-    const href = '/api/legacy/download?file=' + s.key + dq + pq;
-    return h('div', { class: 'card w-quarter', style: `--i:${i}` },
-      h('div', { class: 'cardhead' }, h('h3', {}, s.name), h('span', { class: 'meta' }, n == null ? '—' : fmt(n) + ' صف')),
-      h('div', { class: 'cardbody' }, sz ? h('div', { style: 'display:flex;gap:var(--s-2);flex-wrap:wrap' },
-        h('a', { class: 'btn sm', href: href + '&format=xlsx', download: '' }, 'تنزيل Excel'),
-        h('a', { class: 'btn sm', href, download: '' }, 'تنزيل CSV')) : h('span', { class: 'muted' }, 'مش مرفوع'),
-        sub ? h('p', { class: 'muted', style: 'margin:var(--s-2) 0 0;font-size:var(--fs-tiny)' }, sub) : null));
-  });
-  return [hero, ctl,
-    stale && !per ? h('p', { class: 'notice' }, h('span', { class: 'badge warn' }, 'قديمة'), 'آخر بناء بقاله أكتر من ٣٦ ساعة. اطلب بناء جديد لو محتاج النسخة الأخيرة.') : null,
-    rerr ? h('p', { class: 'notice' }, rerr) : null,
-    wb, h('div', { class: 'grid' }, ...cards),
-    h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, askRow))];
-}
-/* ---------- uploaded meter/problem lists inside a project (additive: no project number comes from here) ---------- */
-/* Meter numbers in تاج and the zeros project are shown without their leading zeros; the stored value never changes,
-   and a serial that carries letters (SEE0002253722) is never touched. Display only. */
+/* project upload card + serial display (kept: the projects screens use them) */
 const NOZ_PROJ = new Set(['taj', 'sherouk']);
 const serialDisp = (pk, s) => { const v = String(s == null ? '' : s).trim(); return NOZ_PROJ.has(pk) && /^\d+$/.test(v) ? v.replace(/^0+(?=\d)/, '') : v; };
 const zeroFreeText = (pk, s) => { const v = String(s == null ? '' : s); return NOZ_PROJ.has(pk) ? v.replace(/(^|\D)0+(\d{7,})(?!\d)/g, '$1$2') : v; };

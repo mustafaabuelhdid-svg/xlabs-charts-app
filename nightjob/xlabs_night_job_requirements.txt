@@ -1,2 +1,0 @@
-# one dependency; the script itself is standard library only otherwise
-paho-mqtt>=2.0

@@ -739,9 +739,6 @@ const nightTick = () => {
     if (r.error) console.error('scheduled ' + due.mode + ' did not start:', r.error, r.note || '');
   } catch (e) { console.error('nightTick:', e.message); }
 };
-setTimeout(() => { nightReady(); nightMarkStale(); nightTick(); const iv = setInterval(nightTick, 60_000); if (iv.unref) iv.unref();
-  // the lock's heartbeat: while this process runs the job, the row stays live; when it stops, the row goes stale
-  const hb = setInterval(() => { try { if (nightState.running && nightState.runId) db.prepare("UPDATE night_runs SET heartbeat=CURRENT_TIMESTAMP WHERE id=? AND status='running'").run(nightState.runId); } catch {} }, 45_000); if (hb.unref) hb.unref(); }, 4000);
 
 const MODEM_BLD = new Map();
 const legacySheetStamp = (days, key) => days.map((d) => { try { const st = fs.statSync(path.join(legacyDir(d), LEGACY_FILES[key])); return st.size + ':' + st.mtimeMs; } catch { return '-'; } }).join(',');
@@ -2135,6 +2132,8 @@ async function handleCore(req, res) {
     deployed_at: process.env.RAILWAY_DEPLOYMENT_ID || null });
   if (p.startsWith('/api/')) {
     if (method !== 'GET' && !sameOrigin(req) && !req.headers.authorization) return json(res, 403, { error: 'bad origin' });
+    // Legacy Modem was removed (owner decision 2026-12-09). Its API answers 410 and never touches data again.
+    if (/^\/api\/(legacy|legacy-upload|legacy-survey|survey|night|ingest|ingest-details|ingest-visits|pull-requests)(\/|$)/.test(p)) return json(res, 410, { error: 'legacy removed' });
     try {
       // machine ingest: Bearer INGEST_TOKEN
       if (p === '/api/ingest' && method === 'POST') {
@@ -2190,6 +2189,7 @@ async function handleCore(req, res) {
         const body = await readBody(req, 12_000_000); const rows = Array.isArray(body) ? body : body.rows; const proj = Array.isArray(body) || !body.project ? 'water' : String(body.project).trim().toLowerCase(); const psrc = proj === 'water' ? 'erp-puller' : 'erp-puller:' + proj.slice(0, 20);
         const COLS = ['Sr', 'ID', 'Docstatus', 'Meter Recharged', 'Recharge Amount', 'Meter Serial Number', 'Customer Units', 'Transaction Date Time'];
         const reject = (why) => { db.prepare('INSERT INTO pulls(date,rows,meters,added,removed,source,status,note) VALUES(?,?,?,?,?,?,?,?)').run(cairoDay(), Array.isArray(rows) ? rows.length : 0, 0, 0, 0, psrc, 'rejected', why.slice(0, 200)); return json(res, 422, { ok: false, rejected: true, reason: why }); };
+        if (proj === 'water') return json(res, 410, { error: 'water is the legacy section and was removed' });
         if (proj !== 'water' && !PROJ_KEYS.includes(proj)) return reject('unknown project ' + proj.slice(0, 30) + ' (use ' + ['water', ...PROJ_KEYS].join('/') + ')');
         if (!Array.isArray(rows) || !rows.length || rows.length > 60000) return reject('need rows[] (1..60000)');
         const keys = Object.keys(rows[0] || {}); const bodyCols = Array.isArray(body.columns) ? body.columns : keys;
@@ -2253,6 +2253,7 @@ async function handleCore(req, res) {
         if (!ingestAuthorized(req)) { attempts.get(ip)?.push(Date.now()) ?? attempts.set(ip, [Date.now()]); return json(res, 401, { error: 'unauthorized' }); }
         const body = await readBody(req, 4_000_000); const rows = Array.isArray(body) ? body : body.rows;
         const proj = Array.isArray(body) ? '' : String(body.project || '').trim().toLowerCase();
+        if (proj === 'water') return json(res, 410, { error: 'water is the legacy section and was removed' });
         if (!PROJ_KEYS.includes(proj)) return json(res, 400, { error: 'project must be one of ' + PROJ_KEYS.join('/') });
         if (!Array.isArray(rows) || !rows.length || rows.length > 20000) return json(res, 400, { error: 'need rows[] (1..20000) of {serial, problem, unit?}' });
         const seen = new Set(); const clean = [];
@@ -3816,6 +3817,26 @@ async function handleCore(req, res) {
       }
       if (p === '/api/db/backup-status' && method === 'GET') { const r = db.prepare("SELECT v FROM settings WHERE k='last_backup'").get(); return json(res, 200, { schema: db.prepare('SELECT MAX(version) v FROM schema_version').get().v, last: r ? JSON.parse(r.v) : null, files: fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).sort() : [] }); }
       if (p === '/api/db/backup-now' && method === 'POST') { try { return json(res, 200, runBackup()); } catch (e) { console.error('backup failed', e.message); return json(res, 500, { error: 'backup failed' }); } }
+      // legacy wipe: the Legacy Modem data only (its modems and meters, the readings, the daily pull results and the
+      // problem rows tied to them). Users, settings, config, the fleet id list and every project table stay untouched.
+      // Without confirm it only reports the counts (dry run). It takes a fresh verified backup right before deleting.
+      if (p === '/api/admin/legacy-wipe' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 2000);
+        const TABLES = ['shipments', 'visits', 'water_problems', 'problem_map', 'shipment_status', 'reports', 'pulls'];
+        const countOf = () => Object.fromEntries(TABLES.map((t) => { try { return [t, db.prepare('SELECT COUNT(*) n FROM "' + t + '"').get().n]; } catch { return [t, null]; } }));
+        const before = countOf();
+        if (!b || b.confirm !== 'wipe-legacy') return json(res, 200, { dry: true, tables: TABLES, before });
+        let backup = null;
+        try { backup = runBackup(); } catch (e) { return json(res, 500, { error: 'backup failed, nothing deleted', message: e.message, before }); }
+        if (!backup || !backup.ok) return json(res, 500, { error: 'backup self-test failed, nothing deleted', backup, before });
+        db.exec('BEGIN');
+        try { for (const t of TABLES) db.exec('DELETE FROM "' + t + '"'); db.exec('COMMIT'); }
+        catch (e) { db.exec('ROLLBACK'); return json(res, 500, { error: 'wipe failed and rolled back', message: e.message, before }); }
+        const after = countOf();
+        audit((currentUser(req) || {}).email || 'admin', 'legacy-wipe', 'db', TABLES.join(','), before, after);
+        return json(res, 200, { ok: true, backup: { day: backup.day, bytes: backup.bytes, integrity: backup.integrity, mismatched: backup.mismatched }, before, after });
+      }
       if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
       if (p === '/api/meter-history' && method === 'GET') {
         const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!sr) return json(res, 400, { error: 'رقم العداد مطلوب' });
