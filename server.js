@@ -3837,6 +3837,36 @@ async function handleCore(req, res) {
         audit((currentUser(req) || {}).email || 'admin', 'legacy-wipe', 'db', TABLES.join(','), before, after);
         return json(res, 200, { ok: true, backup: { day: backup.day, bytes: backup.bytes, integrity: backup.integrity, mismatched: backup.mismatched }, before, after });
       }
+      // put the seven project tables back from a verified backup that still holds rows, table by table, in one
+      // transaction. The legacy fleet/night tables are never touched and stay empty. The source file is copied first.
+      if (p === '/api/admin/project-restore' && method === 'POST') {
+        if ((currentUser(req) || {}).role !== 'admin') return json(res, 403, { error: 'admin only' });
+        const b = await readBody(req, 2000);
+        const TABLES = ['shipments', 'visits', 'water_problems', 'problem_map', 'shipment_status', 'reports', 'pulls'];
+        const countOf = () => Object.fromEntries(TABLES.map((t) => { try { return [t, db.prepare('SELECT COUNT(*) n FROM main."' + t + '"').get().n]; } catch { return [t, null]; } }));
+        const before = countOf();
+        const files = fs.existsSync(BACKUP_DIR) ? fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.db')).map((f) => path.join(BACKUP_DIR, f)).sort((x, y) => fs.statSync(y).mtimeMs - fs.statSync(x).mtimeMs) : [];
+        if (!files.length) return json(res, 500, { error: 'no backup file', before });
+        let src = null, srcCount = 0;
+        for (const f of files) {
+          try { db.prepare('ATTACH DATABASE ? AS probe').run(f); const n = db.prepare('SELECT COUNT(*) n FROM probe.shipments').get().n; db.exec('DETACH DATABASE probe'); if (n > 0) { src = f; srcCount = n; break; } }
+          catch (e) { try { db.exec('DETACH DATABASE probe'); } catch {} }
+        }
+        if (!src) return json(res, 500, { error: 'no backup holds project rows', files, before });
+        if (!b || b.confirm !== 'restore-projects') return json(res, 200, { dry: true, source: src, source_shipments: srcCount, tables: TABLES, before });
+        const keep = src.replace(/\.db$/, '') + '.kept-' + Date.now() + '.db';
+        try { fs.copyFileSync(src, keep); } catch (e) { return json(res, 500, { error: 'could not copy the backup, nothing changed', message: e.message }); }
+        db.prepare('ATTACH DATABASE ? AS bak').run(src);
+        try {
+          db.exec('BEGIN');
+          for (const t of TABLES) { db.exec('DELETE FROM main."' + t + '"'); db.exec('INSERT INTO main."' + t + '" SELECT * FROM bak."' + t + '"'); }
+          db.exec('COMMIT');
+        } catch (e) { try { db.exec('ROLLBACK'); } catch {} try { db.exec('DETACH DATABASE bak'); } catch {} return json(res, 500, { error: 'restore failed and rolled back', message: e.message, before }); }
+        try { db.exec('DETACH DATABASE bak'); } catch {}
+        const after = countOf();
+        audit((currentUser(req) || {}).email || 'admin', 'project-restore', 'db', path.basename(src), before, after);
+        return json(res, 200, { ok: true, source: src, copy: keep, before, after });
+      }
       if (p === '/api/db/backup' && method === 'GET') { const buf = cleanBackup(); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="xlabs-charts-${cairoDay()}.db"`, 'Cache-Control': 'no-store' }); return res.end(buf); }
       if (p === '/api/meter-history' && method === 'GET') {
         const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!sr) return json(res, 400, { error: 'رقم العداد مطلوب' });
