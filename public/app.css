@@ -755,3 +755,16 @@ html[lang="ar"] .hero h1,html[lang="ar"] form.login .hint{letter-spacing:0}
 .mscroll{max-height:340px;overflow:auto;border:1px solid var(--c-line);border-radius:var(--r-md,12px);background:var(--c-surface)}
 .mscroll thead th{position:sticky;top:0;z-index:1}
 .mscroll td.bad{color:var(--c-danger);font-weight:700}
+
+/* Charts tab: the donut on one side and its numbers beside it in the same card (owner request 2026-12-09) */
+.piesplit{display:flex;align-items:center;gap:var(--s-6);flex-wrap:wrap}
+.piesplit .piehold{flex:0 0 240px;max-width:240px;display:flex;align-items:center;justify-content:center}
+.piesplit .cstats{flex:1 1 320px;min-width:280px;max-width:520px;display:flex;flex-direction:column;gap:var(--s-2)}
+.cstat{display:flex;align-items:center;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-radius:var(--r-sm);background:var(--c-btn-hover);border:1px solid var(--c-line)}
+.cstat .k{display:flex;align-items:center;gap:var(--s-2);color:var(--c-ink-soft);font-size:var(--fs-small);font-weight:600;min-width:0}
+.cstat .k i{width:9px;height:9px;border-radius:50%;flex:0 0 auto}
+.cstat .v{margin-inline-start:auto;display:flex;align-items:baseline;gap:var(--s-3);font-variant-numeric:tabular-nums}
+.cstat .v b{color:var(--c-ink);font-weight:700}
+.cstat .v s{text-decoration:none;color:var(--c-ink-muted);font-size:var(--fs-tiny);min-width:56px;text-align:end}
+.cstat.total{background:transparent;border-style:dashed}
+@media (max-width:720px){.piesplit .piehold{flex:1 1 100%;max-width:100%}.piesplit .cstats{flex:1 1 100%}}

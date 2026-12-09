@@ -495,7 +495,7 @@ function renderForceChange() {
 const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['pulls', 'Pull log', 'سجل السحب'],
   ['modem', 'Modem report', 'تقرير المودم'],
   ['users', 'Users', 'المستخدمين'], ['db', 'Database', 'قاعدة البيانات']];
-const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db', scan: 'scan', modem: 'modem' };
+const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db', scan: 'scan', charts: 'scan', modem: 'modem' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
 // projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
@@ -546,7 +546,7 @@ async function render() {
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, scan: viewScan, modem: viewModem }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, scan: viewScan, charts: viewCharts, modem: viewModem }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -888,7 +888,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const scan = state.tab === 'scan' || state.tab === 'modem';
+  const scan = state.tab === 'scan' || state.tab === 'charts' || state.tab === 'modem';
   const cur = scan ? '' : (state.project || 'water');
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
@@ -915,7 +915,8 @@ function projNav() {
   const scanItem = (tab, label, sub) => h('button', { class: 'pitem' + (state.tab === tab ? ' on' : ''), type: 'button', 'aria-current': state.tab === tab ? 'page' : null, onclick: () => { state.tab = tab; state.tabAnim = true; render(); } },
     h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const scanList = h('div', { class: 'plist', id: 'scanlist', hidden: !so },
-    [(state.me && state.me.role === 'admin') ? scanItem('scan', 'Survey', 'Read meters from the broker') : null].filter(Boolean));
+    [(state.me && state.me.role === 'admin') ? scanItem('scan', 'Survey', 'Read meters from the broker') : null,
+      (state.me && state.me.role === 'admin') ? scanItem('charts', 'Charts', 'Modems and meters at a glance') : null].filter(Boolean));
   // The modem report is its own section, under the projects and under Modems, and only an account granted the 'modem'
   // section sees it (owner 2026-12-09: separate section, its own data, nothing of the projects or the survey touched).
   const modemOpen = () => { try { return localStorage.getItem('xl-modem-open') !== '0'; } catch { return true; } };
@@ -1230,6 +1231,151 @@ async function viewModem() {
   return h('div', {}, hero, refCard, runCard);
 }
 
+/* Two filled pies for the last run: the modems read against the modem total, the meters against the meter total.
+   Owner request 2026-12-09: filled pie, blue gradient slices, thin white separators, and every slice labelled on the
+   chart itself with its name, its percentage and its count in brackets. The slices wait a beat and then sweep and
+   gather into place, and the same happens again on every refresh. */
+let pie2uid = 0;
+function shadeHex(hex, k) {
+  const n = parseInt(String(hex).slice(1), 16);
+  const f = (v) => Math.max(0, Math.min(255, Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k)));
+  const r = f((n >> 16) & 255), g = f((n >> 8) & 255), b = f(n & 255);
+  return '#' + ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0');
+}
+function twoPie(title, sub) {
+  const id = 'pie2-' + (++pie2uid);
+  const S = 260, CX = 130, CY = 130, R = 122;
+  const s = svg('svg', { viewBox: `-42 -42 ${S + 84} ${S + 84}`, class: 'pie', role: 'img', style: 'width:100%;max-height:300px' });
+  const defs = svg('defs'); s.append(defs);
+  const gSlices = svg('g', { class: 'pie2slices' });
+  const gLabels = svg('g', { class: 'pie2labels' });
+  s.append(gSlices, gLabels);
+  const stats = h('div', { class: 'cstats' });
+  const card = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, title), h('span', { class: 'meta' }, sub)),
+    h('div', { class: 'cardbody' }, h('div', { class: 'piesplit' }, h('div', { class: 'piehold' }, s), stats)));
+  const ease = (k) => 1 - Math.pow(1 - k, 3);
+  let token = 0;
+  // Owner request 2026-12-09: the pieces start apart and scattered, then each one gathers into place on its own,
+  // about a second and a half after the one before it. The same happens again on every refresh.
+  const GAP = 1500, BEAT = 170, DUR = 520;
+  function animate(pieces) {
+    const my = ++token;
+    const at = (pc, k) => {
+      const e = ease(k), out = 34 * (1 - e), rot = -13 * (1 - e) * pc.dir, sc = 0.74 + 0.26 * e;
+      const ox = Math.cos(pc.mid) * out, oy = Math.sin(pc.mid) * out;
+      pc.el.setAttribute('transform', `translate(${(CX + ox).toFixed(2)} ${(CY + oy).toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sc.toFixed(3)}) translate(${-CX} ${-CY})`);
+      pc.el.style.opacity = String((0.75 + 0.25 * e).toFixed(2));
+      if (pc.lab) pc.lab.style.opacity = String(Math.max(0, (e - 0.55) / 0.45).toFixed(2));
+    };
+    const land = () => pieces.forEach((pc) => { pc.el.removeAttribute('transform'); pc.el.style.opacity = '1'; if (pc.lab) pc.lab.style.opacity = '1'; });
+    if (reduced) { land(); return; }
+    pieces.forEach((pc) => at(pc, 0));
+    const t0 = performance.now() + BEAT;
+    const loop = () => {
+      if (my !== token) return;
+      const now = performance.now();
+      let done = true;
+      pieces.forEach((pc, i) => {
+        const t = now - (t0 + i * GAP);
+        if (t < 0) { at(pc, 0); done = false; return; }
+        const k = Math.min(1, t / DUR);
+        at(pc, k);
+        if (k < 1) done = false;
+      });
+      if (!done) requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+    // a background tab throttles animation frames: land on the final state anyway, so the pie is never left mid-way
+    setTimeout(() => { if (my === token) land(); }, BEAT + (pieces.length - 1) * GAP + DUR + 400);
+  }
+  let lastKey = null;
+  function set(parts, caption) {
+    const total = parts.reduce((a, p) => a + Number(p.value || 0), 0);
+    // Owner decision 2026-12-09: gather only when the numbers actually changed, so a live run does not leave it
+    // permanently mid-motion. Same numbers on a refresh: the chart is left exactly as it stands.
+    const key = total + '|' + parts.map((p) => `${p.label}:${Number(p.value || 0)}`).join('|');
+    if (key === lastKey) return;
+    lastKey = key;
+    defs.replaceChildren(); gSlices.replaceChildren(); gLabels.replaceChildren();
+    if (!total) {
+      gSlices.append(svg('circle', { cx: CX, cy: CY, r: R, fill: 'var(--c-btn-hover)', stroke: 'var(--c-line)', 'stroke-width': '1.5' }));
+    }
+    const pieces = [];
+    let ang = -Math.PI / 2;
+    parts.forEach((p, i) => {
+      const frac = total ? Number(p.value || 0) / total : 0;
+      if (frac <= 0) return;
+      const a0 = ang, a1 = ang + frac * Math.PI * 2; ang = a1;
+      const base = PALETTE[(i * 2) % PALETTE.length] || BLUE[i % BLUE.length];
+      const gid = `${id}-${i}`;
+      const grad = svg('linearGradient', { id: gid, x1: '10%', y1: '0%', x2: '90%', y2: '100%' });
+      grad.append(svg('stop', { offset: '0', 'stop-color': shadeHex(base, 0.16) }), svg('stop', { offset: '1', 'stop-color': shadeHex(base, -0.22) }));
+      defs.append(grad);
+      const x0 = CX + R * Math.cos(a0), y0 = CY + R * Math.sin(a0), x1 = CX + R * Math.cos(a1), y1 = CY + R * Math.sin(a1);
+      const d = frac > 0.9995
+        ? `M ${CX} ${CY - R} A ${R} ${R} 0 1 1 ${CX - 0.01} ${CY - R} Z`
+        : `M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${frac > 0.5 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`;
+      const path = svg('path', { d, fill: `url(#${gid})`, stroke: '#fff', 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
+      path.append(Object.assign(svg('title'), { textContent: `${p.label}: ${fmt(p.value)} (${pct(frac)})` }));
+      gSlices.append(path);
+      const mid = (a0 + a1) / 2;
+      let lab = null;
+      // the label sits on the slice itself: the name, then the percentage and the count in brackets
+      if (frac >= 0.1) {
+        const rr = R * 0.63;
+        const lx = CX + rr * Math.cos(mid), ly = CY + rr * Math.sin(mid);
+        const lines = twoLines(String(p.label), 14);
+        const t = svg('text', { x: lx.toFixed(1), y: (ly - lines.length * 6).toFixed(1), 'text-anchor': 'middle', 'font-size': '12', 'font-weight': '800', style: 'fill:#fff' });
+        lines.forEach((ln, k) => t.append(Object.assign(svg('tspan', { x: lx.toFixed(1), dy: k ? 15 : 0 }), { textContent: ln })));
+        t.append(Object.assign(svg('tspan', { x: lx.toFixed(1), dy: 16, 'font-size': '11.5', 'font-weight': '700', style: 'fill:#dbe9fb' }), { textContent: `${pct(frac)} (${fmt(p.value)})` }));
+        gLabels.append(t); lab = t;
+      }
+      pieces.push({ el: path, lab, mid, dir: i % 2 ? 1 : -1 });
+    });
+    stats.replaceChildren(
+      h('div', { class: 'cstat total' }, h('span', { class: 'k' }, 'Total'), h('span', { class: 'v' }, h('b', {}, fmt(total)), h('s', {}, '100.0%'))),
+      ...parts.map((p, i) => {
+        const frac = total ? Number(p.value || 0) / total : 0;
+        const col = PALETTE[(i * 2) % PALETTE.length] || BLUE[0];
+        return h('div', { class: 'cstat' },
+          h('span', { class: 'k' }, h('i', { style: `background:${col}` }), p.label),
+          h('span', { class: 'v' }, h('b', {}, fmt(p.value)), h('s', {}, pct(frac))));
+      }));
+    animate(pieces);
+  }
+  return { card, set };
+}
+async function viewCharts() {
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'Charts'),
+    h('div', { class: 'sub' }, 'The last run at a glance: the modems against the modem total, the meters against the meter total'));
+  const when = h('div', { class: 'meta', dir: 'auto', style: 'text-align:center;margin-bottom:12px' }, 'Loading...');
+  const modems = twoPie('Modems', 'online / offline');
+  const meters = twoPie('Meters', 'answered / not answered');
+  const note = h('p', { class: 'notice', style: 'display:none' }, '');
+  const apply = (st) => {
+    const mt = Number(st.total) || 0, mo = Number(st.ok) || 0;
+    const et = Number(st.meters_total) || 0, eo = Number(st.meters_ok) || 0;
+    modems.set([{ label: 'Online', value: mo, color: PALETTE[1] }, { label: 'Offline', value: Math.max(0, mt - mo), color: PALETTE[0] }], 'modems');
+    meters.set([{ label: 'Answered', value: eo, color: PALETTE[1] }, { label: 'Not answered', value: Math.max(0, et - eo), color: PALETTE[0] }], 'meters');
+    const run = st.run_id ? ('Run ' + st.run_id) : 'No run yet';
+    const state1 = st.error ? ' · error: ' + st.error : (st.finished ? ' · finished' : ' · running now');
+    when.textContent = run + state1 + (st.started_at ? ' · started ' + String(st.started_at).replace('T', ' ').slice(0, 16) + ' UTC' : '');
+    const empty = !(st.total || st.meters_total);
+    note.textContent = empty ? 'No run numbers yet: start a run on the Survey page and these two pies fill from it.' : '';
+    note.style.display = empty ? '' : 'none';
+  };
+  let first;
+  try { first = await api('/api/scan/state?lean=1'); } catch (e) { return [hero, h('p', { class: 'err' }, e.message)]; }
+  apply(first.state || {});
+  const poll = async () => {
+    let j; try { j = await api('/api/scan/state?lean=1'); } catch { return; }
+    apply(j.state || {});
+    xlAuto(poll, j.running ? 2000 : 15000);
+  };
+  xlAuto(poll, 3000);
+  return [hero, when, h('div', { class: 'grid' }, modems.card, meters.card), note];
+}
 async function viewScan() {
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Survey'),
     h('div', { class: 'sub' }, 'Modems by number or by sheet: each modem is read on its own, in order, with three attempts at most'));
