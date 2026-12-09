@@ -4180,11 +4180,11 @@ async function handleCore(req, res) {
         if (p === '/api/modem' && method === 'GET') return json(res, 200, { legacy: modemInfo(MODEM_LEGACY), meter: modemInfo(MODEM_METER), latest: modemInfo(MODEM_LATEST), previous: modemInfo(MODEM_PREV), running: !!(modemJobGlobal && !modemJobGlobal.done) });
         if (p === '/api/modem/upload' && method === 'POST') {
           const kind = String(url.searchParams.get('kind') || '');
-          if (!['legacy', 'meter', 'previous'].includes(kind)) return json(res, 400, { error: 'نوع ملف غلط' });
+          if (!['legacy', 'meter', 'previous', 'latest'].includes(kind)) return json(res, 400, { error: 'نوع ملف غلط' });
           const b = await readBody(req, 20_000_000); const buf = Buffer.from(String((b && b.b64) || '').replace(/^data:[^,]*,/, ''), 'base64');
           if (!buf.length) return json(res, 400, { error: 'الملف فاضي' });
           if (buf.slice(0, 2).toString('hex') !== '504b') return json(res, 400, { error: 'الملف لازم يكون Excel (xlsx)' });
-          const dest = kind === 'legacy' ? MODEM_LEGACY : kind === 'meter' ? MODEM_METER : MODEM_PREV;
+          const dest = kind === 'legacy' ? MODEM_LEGACY : kind === 'meter' ? MODEM_METER : kind === 'latest' ? MODEM_LATEST : MODEM_PREV;
           fs.writeFileSync(dest, buf); audit(user.email, 'modem-upload', 'modem', kind, null, { bytes: buf.length, name: String((b && b.name) || '').slice(0, 120) });
           return json(res, 200, { ok: true, kind, info: modemInfo(dest) });
         }
