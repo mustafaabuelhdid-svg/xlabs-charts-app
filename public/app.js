@@ -493,8 +493,9 @@ function renderForceChange() {
 }
 
 const SECTIONS = [['dash', 'Dashboard', 'لوحة التحكم'], ['pulls', 'Pull log', 'سجل السحب'],
+  ['modem', 'Modem report', 'تقرير المودم'],
   ['users', 'Users', 'المستخدمين'], ['db', 'Database', 'قاعدة البيانات']];
-const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db', scan: 'scan' };
+const TAB_SECTION = { dash: 'dash', pulls: 'pulls', users: 'users', db: 'db', scan: 'scan', modem: 'modem' };
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const canSection = (k) => { const me = state.me; if (!me) return false; if (me.role === 'admin') return true; return permsOf(me).includes(k); };
 // projects: ONE toggle per user (1 = every project, 0 = no project at all). Separate from the sections; admin always has all.
@@ -545,7 +546,7 @@ async function render() {
   const view = blocked
     ? async () => [h('div', { class: 'card w-full' }, h('div', { class: 'cardhead' }, h('h3', {}, 'مفيش صلاحية')), h('div', { class: 'cardbody' }, h('p', {}, 'القسم ده مش مفتوح لحسابك. كلّم الأدمن.')))]
     : (noProj && PROJ_TABS.includes(state.tab)) ? noProjView
-    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, scan: viewScan }[state.tab] || viewDash;
+    : (state.project && state.project !== 'water' && state.tab === 'dash') ? viewProject : { dash: viewDash, meters: sc('meters', viewMeters), visits: sc('visits', viewVisits), history: sc('history', viewHistory), users: viewUsers, pulls: viewPulls, db: viewDb, scan: viewScan, modem: viewModem }[state.tab] || viewDash;
   try {
     if (state.me && !$app.querySelector('.topbar')) { $app.replaceChildren(...shell(skeleton())); state.entered = true; }
     else $app.classList.add('busy');
@@ -887,7 +888,7 @@ const PROJECTS = [
 const KPI_TITLES = ['إجمالي الشحنات', 'إجمالي العدادات لهذه الشحنات', 'إجمالي العدادات التي بها مشاكل', 'إجمالي الشحنات لهذه العدادات'];
 const projOpen = () => { try { return localStorage.getItem('xl-proj-open') !== '0'; } catch { return true; } };
 function projNav() {
-  const scan = state.tab === 'scan';
+  const scan = state.tab === 'scan' || state.tab === 'modem';
   const cur = scan ? '' : (state.project || 'water');
   const pick = (k) => { state.project = k; state.dates[k === 'all' ? 'water' : k] = ''; if (!['dash', 'meters', 'visits', 'history'].includes(state.tab) || (k === 'all' && !['dash', 'meters'].includes(state.tab))) state.tab = 'dash'; state.tabAnim = true; render(); };
   const item = (k, label, sub) => h('button', { class: 'pitem' + (cur === k ? ' on' : ''), type: 'button', 'aria-current': cur === k ? 'page' : null, onclick: () => pick(k) }, h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
@@ -915,10 +916,21 @@ function projNav() {
     h('span', { class: 'pname' }, label), sub ? h('span', { class: 'psub' }, sub) : null);
   const scanList = h('div', { class: 'plist', id: 'scanlist', hidden: !so },
     [(state.me && state.me.role === 'admin') ? scanItem('scan', 'Survey', 'Read meters from the broker') : null].filter(Boolean));
+  // The modem report is its own section, under the projects and under Modems, and only an account granted the 'modem'
+  // section sees it (owner 2026-12-09: separate section, its own data, nothing of the projects or the survey touched).
+  const modemOpen = () => { try { return localStorage.getItem('xl-modem-open') !== '0'; } catch { return true; } };
+  const mo = modemOpen();
+  const modemHead = h('button', { class: 'phead', type: 'button', 'aria-expanded': String(mo), 'aria-controls': 'modemlist', onclick: (e) => {
+    const b = e.currentTarget; const now = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!now));
+    const el = document.getElementById('modemlist'); if (el) el.hidden = now;
+    try { localStorage.setItem('xl-modem-open', now ? '0' : '1'); } catch {}
+  } }, h('span', {}, 'Modem'), h('i', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
+  const modemList = h('div', { class: 'plist', id: 'modemlist', hidden: !mo }, scanItem('modem', 'Report', 'Meter details from the chat export'));
   const isAdmin = !!(state.me && state.me.role === 'admin');
   return h('aside', { class: 'projnav', 'aria-label': 'المشاريع' },
     ...(canProjects() ? [head, list, h('div', { class: 'psep' })] : []),
-    ...(isAdmin ? [scanHead, scanList] : []));
+    ...(isAdmin ? [scanHead, scanList] : []),
+    ...(canSection('modem') ? [h('div', { class: 'psep' }), modemHead, modemList] : []));
 }
 /* project upload card + serial display (kept: the projects screens use them) */
 const NOZ_PROJ = new Set(['taj', 'sherouk']);
@@ -1145,6 +1157,78 @@ async function viewProjTab(kind, pk) {
    The results appear as they arrive and the page is patched in place: nothing is rebuilt under the reader. */
 const SCAN_LABEL = { online: 'OK', no_meters: 'Online, no meters', failed: 'Failed', offline: 'No reply', gateway_error: 'Bad reply', unknown_gw: 'Unknown modem', pending: 'Waiting', running: 'Running', stopped: 'Stopped' };
 const scanLabel = (s) => SCAN_LABEL[s] || s;
+
+/* Modem report: the meter-chat processor, moved over from its own Streamlit app as it was. Same inputs, same
+   sheets, same three saved files; only the frame around it is the charts app, and the page sits behind its login. */
+async function viewModem() {
+  let st = {};
+  try { st = await api('/api/modem'); } catch (e) { return h('div', { class: 'card w-full' }, h('div', { class: 'cardbody' }, h('p', { class: 'err' }, e.message))); }
+  const b64Of = (f) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result)); fr.onerror = rej; fr.readAsDataURL(f); });
+  const hero = h('div', { class: 'hero' }, h('h1', {}, 'تقرير المودم'),
+    h('div', { class: 'sub' }, 'ارفع تصدير الشات، وهيتجهز تقرير العدادات والتحديثات والنشر تلقائيًا. شيتا Update Daily Report و customer PUBLISH تراكميان وبيحتفظوا بالسجلات السابقة.'));
+  const refLine = h('div', { class: 'meta', dir: 'auto' }, '');
+  const refPaint = (s) => {
+    const one = (x, n) => (x ? n + ': محفوظ · ' + fmt(Math.round(x.bytes / 1024)) + ' كيلو · ' + x.at + ' UTC' : n + ': مش مرفوع');
+    refLine.textContent = [one(s.legacy, 'ملف legacy'), one(s.meter, 'ملف Meter.xlsx'), one(s.latest, 'آخر تقرير محفوظ')].join('   ·   ');
+  };
+  refPaint(st);
+  const legacyIn = h('input', { type: 'file', accept: '.xlsx', class: 'inp' });
+  const meterIn = h('input', { type: 'file', accept: '.xlsx', class: 'inp' });
+  const uploadBtn = (kind, input, label) => h('button', { class: 'btn sm', onclick: async (ev) => {
+    const f = input.files && input.files[0]; if (!f) { alert('اختار الملف الأول'); return; }
+    const b = ev.currentTarget; b.disabled = true;
+    try { await api('/api/modem/upload?kind=' + kind, { method: 'POST', body: { b64: await b64Of(f), name: f.name } }); st = await api('/api/modem'); refPaint(st); toast(label + ' اتحفظ'); }
+    catch (x) { alert(x.message); } finally { b.disabled = false; }
+  } }, 'ارفع');
+  const refCard = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, 'ملفات المرجع المحفوظة')),
+    h('div', { class: 'cardbody' },
+      h('p', { class: 'meta' }, 'ارفع ملفي المرجع أول مرة. التطبيق بيحتفظ بيهم للاستخدام في التشغيلات الجاية.'),
+      refLine,
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'ملف legacy'), legacyIn, uploadBtn('legacy', legacyIn, 'ملف legacy')),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'ملف Meter.xlsx'), meterIn, uploadBtn('meter', meterIn, 'ملف Meter.xlsx'))));
+  const chatIn = h('input', { type: 'file', accept: '.txt,text/plain', class: 'inp' });
+  const prevIn = h('input', { type: 'file', accept: '.xlsx', class: 'inp' });
+  const useLatest = h('input', { type: 'checkbox', checked: !!st.latest, disabled: !st.latest });
+  const chips = h('div', { class: 'chips' });
+  const out = h('div', { class: 'meta', dir: 'auto' }, st.latest ? 'آخر تقرير محفوظ: ' + st.latest.at + ' UTC' : 'مفيش تقرير محفوظ بعد، أول تشغيل هيعمل تقرير جديد.');
+  const dl = h('div', { class: 'toolbar', style: 'justify-content:flex-start;display:none' }, h('a', { class: 'btn primary sm', href: '/api/modem/download', download: '' }, 'تحميل ملف Excel'));
+  prevIn.addEventListener('change', () => { const has = !!(prevIn.files && prevIn.files[0]); useLatest.disabled = !st.latest || has; if (has) useLatest.checked = false; });
+  const runBtn = h('button', { class: 'btn primary', onclick: () => runNow() }, 'جهّز التقارير');
+  async function runNow() {
+    const f = chatIn.files && chatIn.files[0]; if (!f) { alert('ارفع تصدير الشات الأول'); return; }
+    runBtn.disabled = true; out.textContent = 'بجهز الشيتات…';
+    try {
+      let use_previous = false; const p = prevIn.files && prevIn.files[0];
+      if (p) { await api('/api/modem/upload?kind=previous', { method: 'POST', body: { b64: await b64Of(p), name: p.name } }); use_previous = true; }
+      const r = await api('/api/modem/run', { method: 'POST', body: { chat: await f.text(), use_previous, use_latest: useLatest.checked } });
+      let job = null;
+      for (let i = 0; i < 450; i++) {
+        await new Promise((res) => setTimeout(res, 2000));
+        const s2 = await api('/api/modem/status'); job = s2.job;
+        if (job && job.done) break;
+        out.textContent = 'بجهز الشيتات… (' + i * 2 + ' ثانية)';
+      }
+      if (!job || !job.done) throw new Error('خد وقت أطول من المتوقع');
+      if (!job.ok) throw new Error(job.error || 'فشل التشغيل');
+      const s = job.summary || {};
+      chips.replaceChildren(...[['صفوف العدادات', s.meters], ['إضافات اليوم', s.new], ['مطابقات ID', s.matched_ids]].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, v == null ? '—' : fmt(v)), h('span', {}, k))));
+      out.textContent = 'التقارير جاهزة. موديمات legacy جديدة: ' + (s.legacy_models == null ? '—' : fmt(s.legacy_models)) + ' · صفوف legacy جديدة: ' + (s.legacy_rows == null ? '—' : fmt(s.legacy_rows)) + ' · ID بلا مطابقة: ' + (s.missing_ids == null ? '—' : fmt(s.missing_ids)) + (job.previous ? ' · اتحدّث فوق ' + job.previous : ' · تقرير جديد من الصفر');
+      dl.style.display = ''; st = await api('/api/modem'); refPaint(st); toast('التقارير جاهزة');
+    } catch (x) { out.textContent = 'ماقدرتش أجهز الملف: ' + x.message; }
+    finally { runBtn.disabled = false; }
+  }
+  const runCard = h('div', { class: 'card w-full' },
+    h('div', { class: 'cardhead' }, h('h3', {}, 'تشغيل شات جديد')),
+    h('div', { class: 'cardbody' },
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'تصدير الشات (.txt)'), chatIn),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start;flex-wrap:wrap' }, h('span', { class: 'lbl' }, 'تقرير سابق (اختياري)'), prevIn),
+      h('label', { class: 'field', style: 'display:inline-flex;align-items:center;gap:6px' }, useLatest, ' استخدم آخر تقرير محفوظ للتحديث التراكمي'),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, runBtn, dl),
+      chips, out,
+      h('p', { class: 'meta' }, 'إذا عدّلت مودمًا في شيت Needs Review، ارفع نسخة التقرير المعدّلة في خانة التقرير السابق في التشغيل اللي بعده.')));
+  return h('div', {}, hero, refCard, runCard);
+}
 
 async function viewScan() {
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Survey'),

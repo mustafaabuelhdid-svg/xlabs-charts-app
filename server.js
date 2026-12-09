@@ -1195,7 +1195,7 @@ addCol("ALTER TABLE users ADD COLUMN perms TEXT NOT NULL DEFAULT ''");
 addCol('ALTER TABLE users ADD COLUMN projects INTEGER NOT NULL DEFAULT 1');
 const hasPerm = (u, k) => !!u && (u.role === 'admin' || String(u.perms || '').split(',').includes(k));
 // per-section visibility: Dashboard, Daily Report, Modems, Meters, Pull log, Users, Database. Admin always has all.
-const SECTIONS = ['dash', 'daily', 'modems', 'meters', 'pulls', 'users', 'db'];
+const SECTIONS = ['dash', 'daily', 'modems', 'meters', 'pulls', 'users', 'db', 'modem']; // 'modem' = the meter report page, granted per person like the rest
 const permsOf = (u) => { const p = String((u && u.perms) || '').split(',').map((x) => x.trim()).filter(Boolean); return p.length ? p : ['dash']; };
 const hasSection = (u, k) => !!u && (u.role === 'admin' || permsOf(u).includes(k));
 // per-user project visibility: ONE toggle for projects as a whole. 1 = every project, 0 = no project at all.
@@ -1333,7 +1333,7 @@ const SECTION_ROUTES = [
   ['/api/legacy/dash', 'dash'], ['/api/legacy/modems', 'modems'], ['/api/legacy/meters', 'meters'],
   ['/api/legacy/meta', 'daily'], ['/api/legacy/range-info', 'daily'], ['/api/legacy/range', 'daily'],
   ['/api/legacy/download', 'daily'], ['/api/pulls', 'pulls'], ['/api/pull-requests', 'pulls'],
-  ['/api/users', 'users'], ['/api/ingest-key', 'users'], ['/api/db/', 'db']];
+  ['/api/users', 'users'], ['/api/ingest-key', 'users'], ['/api/db/', 'db'], ['/api/modem', 'modem']];
 const sectionOfPath = (p) => { for (const [pre, sec] of SECTION_ROUTES) if (p === pre || p.startsWith(pre)) return sec; return ''; };
 const PROJ_KEYS = ['station', 'sherouk', 'narges', 'taj']; // electricity projects; 'water' (default) is the original flow
 function projTotals(project) {
@@ -4164,6 +4164,73 @@ async function handleCore(req, res) {
         }
         return json(res, 200, { date: d, problem: pr, count: rows.length, meters: new Set(rows.map((r) => r.serial).filter(Boolean)).size, available: total > 0, rows });
       }
+      // ---------- modem report: the meter-chat processor moved over from the Streamlit app, unchanged ----------
+      // The processor file itself is copied as it was; it runs with the same five arguments the Streamlit page used and
+      // keeps its own state in the same three workbooks (legacy reference, Meter reference, last report). Its saved
+      // data lives under DATA_DIR so it survives a redeploy, and the page is gated by the per-person 'modem' section.
+      const MODEM_DIR = path.join(DATA_DIR, 'modem'); fs.mkdirSync(MODEM_DIR, { recursive: true });
+      const MODEM_LEGACY = path.join(MODEM_DIR, 'legacy_reference.xlsx');
+      const MODEM_METER = path.join(MODEM_DIR, 'meter_reference.xlsx');
+      const MODEM_LATEST = path.join(MODEM_DIR, 'latest_report.xlsx');
+      const MODEM_PREV = path.join(MODEM_DIR, 'previous_upload.xlsx');
+      const MODEM_WORK = path.join(MODEM_DIR, 'work'); fs.mkdirSync(MODEM_WORK, { recursive: true });
+      const modemInfo = (f) => { try { const s = fs.statSync(f); return { bytes: s.size, at: new Date(s.mtimeMs).toISOString().slice(0, 16).replace('T', ' ') }; } catch { return null; } };
+      if (p.startsWith('/api/modem')) {
+        if (!hasSection(user, 'modem')) return json(res, 403, { error: 'الصفحة دي مش مفتوحة لحسابك. كلّم الأدمن.' });
+        if (p === '/api/modem' && method === 'GET') return json(res, 200, { legacy: modemInfo(MODEM_LEGACY), meter: modemInfo(MODEM_METER), latest: modemInfo(MODEM_LATEST), previous: modemInfo(MODEM_PREV), running: !!(modemJobGlobal && !modemJobGlobal.done) });
+        if (p === '/api/modem/upload' && method === 'POST') {
+          const kind = String(url.searchParams.get('kind') || '');
+          if (!['legacy', 'meter', 'previous'].includes(kind)) return json(res, 400, { error: 'نوع ملف غلط' });
+          const b = await readBody(req, 20_000_000); const buf = Buffer.from(String((b && b.b64) || '').replace(/^data:[^,]*,/, ''), 'base64');
+          if (!buf.length) return json(res, 400, { error: 'الملف فاضي' });
+          if (buf.slice(0, 2).toString('hex') !== '504b') return json(res, 400, { error: 'الملف لازم يكون Excel (xlsx)' });
+          const dest = kind === 'legacy' ? MODEM_LEGACY : kind === 'meter' ? MODEM_METER : MODEM_PREV;
+          fs.writeFileSync(dest, buf); audit(user.email, 'modem-upload', 'modem', kind, null, { bytes: buf.length, name: String((b && b.name) || '').slice(0, 120) });
+          return json(res, 200, { ok: true, kind, info: modemInfo(dest) });
+        }
+        if (p === '/api/modem/run' && method === 'POST') {
+          if (modemJobGlobal && !modemJobGlobal.done) return json(res, 429, { error: 'في تشغيل شغال دلوقتي، استنى يخلص' });
+          const b = await readBody(req, 40_000_000); const chatText = String((b && b.chat) || '');
+          if (!chatText.trim()) return json(res, 400, { error: 'ارفع تصدير الشات الأول' });
+          if (!fs.existsSync(MODEM_LEGACY) || !fs.existsSync(MODEM_METER)) return json(res, 400, { error: 'ارفع ملفات المرجع الأول (legacy و Meter)' });
+          const usePrevious = !!(b && b.use_previous) && fs.existsSync(MODEM_PREV);
+          const useLatest = !(b && b.use_latest === false) && fs.existsSync(MODEM_LATEST);
+          const previous = usePrevious ? MODEM_PREV : (useLatest ? MODEM_LATEST : null);
+          const stamp = Date.now(); const inPath = path.join(MODEM_WORK, 'chat-' + stamp + '.txt'); const outPath = path.join(MODEM_WORK, 'Meter_Details_' + stamp + '.xlsx');
+          fs.writeFileSync(inPath, chatText);
+          const args = [path.join(__dirname, 'modem', 'modem_text_processor.py'), '--input', inPath, '--legacy', MODEM_LEGACY, '--meter', MODEM_METER, '--output', outPath];
+          if (previous) args.push('--previous', previous);
+          // Runs in the background: the processor takes a while on the 60k-row reference and the app must keep serving.
+          modemJobGlobal = { started: new Date().toISOString().slice(0, 19).replace('T', ' '), done: false, ok: false, summary: null, error: null, previous: previous ? path.basename(previous) : null };
+          const child = spawn('python3', args, { cwd: path.join(__dirname, 'modem'), env: Object.assign({}, process.env, { PYTHONIOENCODING: 'utf-8' }) });
+          let outBuf = '', errBuf = '';
+          child.stdout.on('data', (d) => { outBuf += d; if (outBuf.length > 4_000_000) outBuf = outBuf.slice(-2_000_000); });
+          child.stderr.on('data', (d) => { errBuf += d; if (errBuf.length > 200_000) errBuf = errBuf.slice(-100_000); });
+          const killT = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 900_000);
+          child.on('error', (e) => { clearTimeout(killT); modemJobGlobal.done = true; modemJobGlobal.error = 'تعذر تشغيل المعالج: ' + e.message; });
+          child.on('close', (code) => {
+            clearTimeout(killT);
+            try {
+              if (code !== 0 || !fs.existsSync(outPath)) { modemJobGlobal.done = true; modemJobGlobal.error = 'المعالج رجع خطأ'; modemJobGlobal.detail = String(errBuf || outBuf || '').slice(-800); return; }
+              fs.copyFileSync(outPath, MODEM_LATEST);
+              const pick = (re) => { const m = re.exec(String(outBuf || '')); return m ? Number(m[1]) : null; };
+              modemJobGlobal.summary = { meters: pick(/^Meter rows: (\d+)/m), new: pick(/^New daily meter rows: (\d+)/m), legacy_models: pick(/^New legacy models: (\d+)/m), legacy_rows: pick(/^New legacy meter rows: (\d+)/m), matched_ids: pick(/^Update Daily Report ID matches: (\d+)/m), missing_ids: pick(/^Update Daily Report IDs missing: (\d+)/m) };
+              modemJobGlobal.ok = true; modemJobGlobal.done = true; modemJobGlobal.at = modemInfo(MODEM_LATEST) && modemInfo(MODEM_LATEST).at;
+              audit(user.email, 'modem-run', 'modem', path.basename(outPath), null, Object.assign({ previous: modemJobGlobal.previous }, modemJobGlobal.summary));
+            } catch (e) { modemJobGlobal.done = true; modemJobGlobal.error = 'تعذر حفظ التقرير: ' + e.message; }
+            finally { try { fs.unlinkSync(inPath); } catch {} }
+          });
+          return json(res, 202, { started: true, previous: modemJobGlobal.previous });
+        }
+        if (p === '/api/modem/status' && method === 'GET') return json(res, 200, { job: modemJobGlobal, latest: modemInfo(MODEM_LATEST), running: !!(modemJobGlobal && !modemJobGlobal.done) });
+        if (p === '/api/modem/download' && method === 'GET') {
+          if (!fs.existsSync(MODEM_LATEST)) return json(res, 404, { error: 'مفيش تقرير جاهز بعد' });
+          const buf = fs.readFileSync(MODEM_LATEST); const info = modemInfo(MODEM_LATEST) || {};
+          res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="Meter_Details_' + String(info.at || '').slice(0, 10) + '.xlsx"', 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
+          return res.end(buf);
+        }
+        return json(res, 404, { error: 'not found' });
+      }
       // ----- admin only below -----
       if (user.role !== 'admin' && !(p.startsWith('/api/db/') && hasPerm(user, 'db'))) return json(res, 403, { error: 'admin only' });
       if (p === '/api/pull-requests' && method === 'GET') { db.exec("UPDATE pull_requests SET status='expired', done_at=CURRENT_TIMESTAMP WHERE status='pending' AND at < datetime('now','-30 minutes')"); return json(res, 200, { last: db.prepare('SELECT id, at, by_user, status, done_at, note FROM pull_requests ORDER BY id DESC LIMIT 1').get() || null }); }
@@ -4342,6 +4409,8 @@ function securityHeaders(req, res) {
   res.setHeader('Content-Security-Policy', CSP); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
   if (isHttps(req)) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
 }
+// the modem report run lives for the whole process, so a page reload still sees the run it started
+let modemJobGlobal = null;
 const server = http.createServer((req, res) => { securityHeaders(req, res); handle(req, res).catch((e) => { console.error(e); if (!res.headersSent) json(res, 500, { error: 'server error' }); }); }).listen(PORT, () => console.log('listening on', PORT));
 
 // Graceful shutdown: stop taking requests, let running ones finish, close the database cleanly (Railway sends SIGTERM on every deploy).
