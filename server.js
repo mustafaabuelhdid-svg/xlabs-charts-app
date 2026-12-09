@@ -2802,9 +2802,24 @@ async function handleCore(req, res) {
         const fp = path.join(dir, which + '.csv');
         if (!fs.existsSync(fp)) return json(res, 404, { error: 'No export yet' });
         let csv = fs.readFileSync(fp, 'utf8');
+        // a counter tile on the Survey page downloads just its own rows, same columns as the full sheet
+        const subset = String(url.searchParams.get('subset') || '');
+        const SUBSETS = { modems: { total: null, done: (st) => st !== 'Waiting' && st !== 'Running', ok: (st) => st === 'OK', failed: (st) => ['Failed', 'No reply', 'Bad reply', 'Unknown modem'].includes(st) },
+          meters: { total: null, answered: (st) => st === 'answered', not_answered: (st) => st === 'no answer' } };
+        let subName = '';
+        if (subset) {
+          const defs = SUBSETS[which === 'meters' ? 'meters' : 'modems'];
+          if (!Object.prototype.hasOwnProperty.call(defs, subset)) return json(res, 400, { error: 'Unknown subset' });
+          subName = subset.replace(/_/g, '-');
+          if (defs[subset]) {
+            const rows0 = csvRows(csv.replace(/^\ufeff/, '')); const si = rows0.length ? rows0[0].indexOf('Status') : -1;
+            if (si < 0) return json(res, 500, { error: 'Status column not found' });
+            csv = '\ufeff' + [rows0[0]].concat(rows0.slice(1).filter((r) => defs[subset](r[si]))).map((r) => r.map(csvCell).join(',')).join('\r\n');
+          }
+        }
         if (which === 'meters') { const loc = locLoad(); if (loc) csv = locApplyCsv(csv, loc); }
         else { const loc = locLoad(); const mp = path.join(dir, 'meters.csv'); if (loc && fs.existsSync(mp)) csv = locApplyModemsCsv(csv, fs.readFileSync(mp, 'utf8'), loc); }
-        const base = which === 'meters' ? 'survey-meters' : 'survey-modems';
+        const base = (which === 'meters' ? 'survey-meters' : 'survey-modems') + (subName ? '-' + subName : '');
         if (String(url.searchParams.get('format') || '') === 'xlsx') {
           res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Content-Disposition': 'attachment; filename="' + base + '.xlsx"', 'Cache-Control': 'no-store' });

@@ -1215,7 +1215,13 @@ async function viewScan() {
       ['Failed', st ? st.failed : 0], ['Seconds', st ? Math.round(st.elapsed || 0) : 0], ['Workers', st ? st.workers : Number(wrkIn.value) || 10],
       ...(st && st.phase ? [['Phase', st.phase + '/' + (st.phases || 1)]] : []),
       ...(st ? [['Meters', st.meters_total || 0], ['Meters answered', st.meters_ok || 0], ['Meters not answered', st.meters_failed || 0]] : []),
-    ].map(([k, v]) => h('div', { class: 'chip' }, h('b', { class: 'num' }, typeof v === 'number' ? fmt(v) : String(v)), h('span', {}, k))));
+    ].map(([k, v]) => {
+      // these tiles download their own rows as an Excel sheet, same columns as the full export
+      const dl = { 'Total': '', 'Done': '?subset=done', 'OK': '?subset=ok', 'Failed': '?subset=failed', 'Meters': '?file=meters&subset=total', 'Meters answered': '?file=meters&subset=answered', 'Meters not answered': '?file=meters&subset=not_answered' }[k];
+      const href = dl === undefined ? null : (k === 'Total' ? '/api/scan/export?subset=total&format=xlsx' : '/api/scan/export' + dl + '&format=xlsx');
+      const kids = [h('b', { class: 'num' }, typeof v === 'number' ? fmt(v) : String(v)), h('span', {}, k)];
+      return href && st ? h('a', { class: 'chip', href, download: '', title: 'Download these rows as Excel', style: 'cursor:pointer;text-decoration:none;color:inherit' }, ...kids) : h('div', { class: 'chip' }, ...kids);
+    }));
     // the meters that did not answer, grouped by the reason the modem gave, the way the modem failures are listed
     const mrs = (st && st.meter_reasons) ? Object.entries(st.meter_reasons).sort((x, y) => y[1] - x[1]) : [];
     mreasons.textContent = mrs.length ? ('Meters not answered: ' + mrs.map(([k, v]) => k + ' × ' + fmt(v)).join(' · ')) : '';
