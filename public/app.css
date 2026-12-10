@@ -444,6 +444,15 @@ svg.trend text{font-size:11px;fill:var(--c-ink-muted)}
 .toolbar input[type=search]{min-width:220px;flex:1}
 
 .seg{display:flex;gap:var(--s-2);justify-content:center;flex-wrap:wrap;margin:0 0 var(--s-4)}
+/* Owner placement 2026-12-10: the project's day card shares the row with the Success / In Progress / Failed switcher,
+   switcher on the left at its natural size, the card filling the rest, both tops aligned. Nothing else on the page moves. */
+.dayrow{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-4);align-items:start;margin:0 0 var(--s-4)}
+.dayrow>.seg{margin:0;justify-content:flex-start;flex-wrap:nowrap}
+.dayrow>.daycard{min-width:0}
+.dayrow .daycard>.meta{margin:0 0 var(--s-3)}
+/* the card column is narrower than the page, so its two donuts go one under the other, each with its numbers beside it */
+.dayrow .daycard>.grid{grid-template-columns:1fr}
+@media (max-width:900px){.dayrow{grid-template-columns:1fr}.dayrow>.seg{justify-content:center;flex-wrap:wrap}}
 
 /* login orbit (same effect as the portal login) */
 .login{position:relative}

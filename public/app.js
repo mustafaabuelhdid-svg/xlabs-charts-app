@@ -999,9 +999,12 @@ async function uploadCard(pk) {
 }
 async function viewElecDash(pk, p) {
   const out = await viewElecDashBase(pk, p);
-  // the day card sits right under the status switcher, above the KPI grid (owner's placement, 2026-12-10)
+  // the day card sits in the same row as the status switcher, to its right, tops aligned (owner's placement, 2026-12-10)
   const day = await projDayCard(pk).catch(() => null);
-  if (day && Array.isArray(out)) { const i = out.findIndex((x) => x && x.classList && x.classList.contains('seg') && x.getAttribute('role') === 'tablist'); out.splice(i < 0 ? out.length : i + 1, 0, day); }
+  if (day && Array.isArray(out)) {
+    const i = out.findIndex((x) => x && x.classList && x.classList.contains('seg') && x.getAttribute('role') === 'tablist');
+    if (i < 0) out.push(day); else out.splice(i, 1, h('div', { class: 'dayrow' }, out[i], day));
+  }
   try { return [...(Array.isArray(out) ? out : [out]), await uploadCard(pk)]; } catch { return out; }
 }
 async function viewElecDashBase(pk, p) {
