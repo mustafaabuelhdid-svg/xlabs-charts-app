@@ -438,7 +438,7 @@ const theme = {
 const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
   return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
-const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '', lfrom: '', lto: '', chartsProj: 'taj' };
+const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '', lfrom: '', lto: '' };
 /* One chosen day per project ('' = that project's latest pull day). A view only ever reads/writes its own project's day. */
 const pjKey = () => (state.project && state.project !== 'all' ? state.project : 'water');
 const pdate = (k) => (state.dates[k || pjKey()] || '');
@@ -999,6 +999,9 @@ async function uploadCard(pk) {
 }
 async function viewElecDash(pk, p) {
   const out = await viewElecDashBase(pk, p);
+  // the day card sits right under the status switcher, above the KPI grid (owner's placement, 2026-12-10)
+  const day = await projDayCard(pk).catch(() => null);
+  if (day && Array.isArray(out)) { const i = out.findIndex((x) => x && x.classList && x.classList.contains('seg') && x.getAttribute('role') === 'tablist'); out.splice(i < 0 ? out.length : i + 1, 0, day); }
   try { return [...(Array.isArray(out) ? out : [out]), await uploadCard(pk)]; } catch { return out; }
 }
 async function viewElecDashBase(pk, p) {
@@ -1414,49 +1417,79 @@ async function viewCharts() {
     xlAuto(poll, j.running ? 2000 : 15000);
   };
   xlAuto(poll, 3000);
-  return [hero, when, h('div', { class: 'grid' }, modems.card, meters.card), note, ...projDayCard()];
+  return [hero, when, h('div', { class: 'grid' }, modems.card, meters.card), note];
 }
-// Owner decision 2026-12-10: each project's own day numbers as two Charts pies, here in the Charts tab only.
-// No project page is touched: every number comes from the read-only /api/proj-status-counter route. Each pie has three
-// slices (success / failed / no status) and its total is the all-in number for the day, not the Failed-tab subtotal.
-function projDayCard() {
+// Owner placement 2026-12-10: this card belongs inside each electricity project's page, full width, directly under
+// the status switcher (Success / In Progress / Failed) and above the KPI grid. It reads the day the page is showing,
+// from the same read-only /api/proj-status-counter route the page already uses, so the two can never disagree.
+async function projDayCard(pk) {
   const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
-  const sel = h('select', { 'aria-label': L('المشروع', 'Project'), onchange: (e) => { state.chartsProj = e.target.value; load(); } },
-    PROJECTS.filter((p) => p.kind === 'electric').map((p) => h('option', { value: p.key, selected: p.key === (state.chartsProj || 'taj') }, p.name)));
   const when = h('div', { class: 'meta', dir: 'auto', style: 'text-align:center;margin:12px 0' }, L('بيقرأ...', 'Loading...'));
-  const meters = twoPie(L('عدادات اليوم', 'Meters today'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
+  const meters = twoPie(L('العدادات', 'Meters'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
   // Owner wording 2026-12-10: this count is called Recharge, not Shipments. Same rows, same source, same number.
-  const ships = twoPie(L('إعادة الشحن اليوم', 'Recharge today'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
-  // side by side on a wide screen (the app's own .w-half), one above the other on a phone; inside each card the
-  // numbers stay beside the donut, so the pie gets the narrower hold of a half-width card
+  const ships = twoPie(L('إعادة الشحن', 'Recharge'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
+  // inside each card the numbers stay beside the donut, so the pie gets the narrower hold of a half-width card
   [meters, ships].forEach((p) => {
     p.card.classList.remove('w-full'); p.card.classList.add('w-half');
     const sp = p.card.querySelector('.piesplit'); const ph = sp && sp.querySelector('.piehold'); const cs = sp && sp.querySelector('.cstats');
     if (ph) { ph.style.flex = '0 0 200px'; ph.style.maxWidth = '200px'; }
     if (cs) { cs.style.flex = '1 1 235px'; cs.style.minWidth = '235px'; }
   });
+  let curDay = '';
+  // A row that carries a scope is a download: the sheet holds one row per recharge behind that number.
+  function tagRows(card, scopes, unit) {
+    const cs = card.querySelector('.cstats'); if (!cs) return;
+    [...cs.children].filter((r) => r.classList.contains('cstat')).forEach((r, i) => {
+      const sc = scopes[i] || '';
+      if (sc) { r.dataset.scope = sc; r.dataset.unit = unit; r.style.cursor = 'pointer'; r.title = L('نزّل شيت الشحنات ورا الرقم ده', 'Download the recharges behind this number'); }
+    });
+  }
+  function wireDownload(card) {
+    card.addEventListener('click', (ev) => {
+      const r = ev.target.closest && ev.target.closest('.cstat'); if (!r || !r.dataset.scope) return;
+      const a = document.createElement('a');
+      a.href = '/api/proj-day-sheet?project=' + encodeURIComponent(pk) + '&date=' + encodeURIComponent(curDay) + '&scope=' + encodeURIComponent(r.dataset.scope) + '&unit=' + encodeURIComponent(r.dataset.unit || 'recharges');
+      a.download = ''; document.body.append(a); a.click(); a.remove();
+    });
+  }
+  wireDownload(meters.card); wireDownload(ships.card);
   async function load() {
-    const pk = state.chartsProj || 'taj';
-    let j; try { j = await api('/api/proj-status-counter?project=' + pk); } catch (e) { when.textContent = e.message || 'error'; return; }
+    let j; try { j = await api('/api/proj-status-counter?project=' + pk + (pdate(pk) ? '&date=' + encodeURIComponent(pdate(pk)) : '')); } catch (e) { when.textContent = e.message || 'error'; return; }
     const G = j.groups || {}; const n = (g, f) => Number(((G[g] || {})[f]) || 0);
     // One request returns success, failed and no status together, so every slice of a pie is read at the same moment and
     // the three of them are the total on screen. Owner order 2026-12-10: Success, Failed, No status.
     const slices = (f) => [{ label: L('تم الحل', 'Success'), value: n('success', f) }, { label: L('لم يُحل', 'Failed'), value: n('field', f) }, { label: L('بدون حالة', 'No status'), value: n('progress', f) }];
     meters.set(slices('meters'), 'meters');
     ships.set(slices('shipments'), 'shipments');
-    // Owner request 2026-12-10: the Recharge list carries a Remaining row right under Total = Failed + No status.
-    // A plain row in the same list, not a slice: the donut stays three slices. Both numbers come from the same response.
-    const remV = n('field', 'shipments') + n('progress', 'shipments'), remT = n('success', 'shipments') + remV;
-    const cs = ships.card.querySelector('.cstats'); let row = cs && cs.querySelector('[data-rem]');
-    if (cs && !row) { row = h('div', { class: 'cstat', 'data-rem': '1' }, h('span', { class: 'k' }, L('المتبقية', 'Remaining')), h('span', { class: 'v' }, h('b', {}, ''), h('s', {}, ''))); const tr = cs.querySelector('.cstat.total'); if (tr) tr.insertAdjacentElement('afterend', row); else cs.append(row); }
-    if (row) { row.querySelector('b').textContent = fmt(remV); row.querySelector('s').textContent = pct(remT ? remV / remT : 0); }
+    // Owner request 2026-12-10: two extra rows in the Recharge list, both read from this same response.
+    // Remaining = failed + no status recharges; Total meters = the failed + no-status meters we are still on.
+    // Plain rows in the same list, not slices: the donut stays three slices.
+    const cs = ships.card.querySelector('.cstats');
+    const totS = n('success', 'shipments') + n('field', 'shipments') + n('progress', 'shipments');
+    const mkRow = (k, label, val) => {
+      let r = cs.querySelector('[data-row="' + k + '"]');
+      if (!r) { r = h('div', { class: 'cstat', 'data-row': k }, h('span', { class: 'k' }, label), h('span', { class: 'v' }, h('b', {}, ''), h('s', {}, ''))); const tr = cs.querySelector('.cstat.total'); if (tr) tr.insertAdjacentElement('afterend', r); else cs.append(r); }
+      r.querySelector('b').textContent = fmt(val); r.querySelector('s').textContent = pct(totS ? val / totS : 0); return r;
+    };
+    if (cs) {
+      const remRow = mkRow('remaining', L('المتبقية', 'Remaining'), n('field', 'shipments') + n('progress', 'shipments'));
+      const tmRow = mkRow('total-meters', L('إجمالي العدادات', 'Total meters'), n('field', 'meters') + n('progress', 'meters'));
+      remRow.insertAdjacentElement('afterend', tmRow); // Remaining, then Total meters, both right under Total
+      // Owner request 2026-12-10: how many different meters are behind the day's recharges, as its own figure in this card.
+      let mline = cs.querySelector('[data-mline]');
+      if (!mline) { mline = h('div', { class: 'meta', 'data-mline': '1', style: 'margin-top:10px;text-align:center;line-height:1.5' }, ''); cs.append(mline); }
+      mline.textContent = L('عدادات مميزة ورا شحنات اليوم: ', 'Distinct meters behind the recharges: ') + fmt(n('success', 'meters') + n('field', 'meters') + n('progress', 'meters'));
+    }
+    curDay = String(j.date || '');
+    // every number row on both cards is clickable and downloads the recharges behind it
+    tagRows(meters.card, ['total', 'success', 'field', 'progress'], 'meters');
+    tagRows(ships.card, ['total', 'remaining', 'remaining', 'success', 'field', 'progress'], 'recharges');
     const at = String(j.last_tx || '');
     when.textContent = (j.date || '') + (at ? ' · ' + L('آخر عملية شحن ', 'last recharge ') + at.slice(11, 16) : '');
     if (at) when.title = at;
   }
   load();
-  return [h('div', { class: 'toolbar', style: 'justify-content:center;margin-top:24px' }, h('span', { class: 'lbl' }, L('أرقام المشروع', 'Project numbers')), sel), when,
-    h('div', { class: 'grid' }, meters.card, ships.card)];
+  return h('div', { class: 'daycard', 'data-daycard': pk }, when, h('div', { class: 'grid' }, meters.card, ships.card));
 }
 async function viewScan() {
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Survey'),

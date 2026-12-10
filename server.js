@@ -3975,6 +3975,27 @@ async function handleCore(req, res) {
         for (const g of Object.keys(acc)) out.groups[g].types = [...acc[g].values()].sort((a, b) => b.meters - a.meters);
         return json(res, 200, out);
       }
+      // One project, one day: the recharge rows behind a number on the Charts card, as a sheet. Read-only.
+      // scope picks the meter group; unit only names the file (the rows are always recharges, one row per recharge).
+      if (p === '/api/proj-day-sheet' && method === 'GET') {
+        const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
+        const L = projMeterLists(pr, url.searchParams.get('date')); if (!L.day) return json(res, 404, { error: 'مفيش بيانات للمشروع ده' });
+        const scope = String(url.searchParams.get('scope') || 'total');
+        const GROUPS = { total: ['success', 'field', 'progress'], remaining: ['field', 'progress'], success: ['success'], field: ['field'], progress: ['progress'] };
+        if (!GROUPS[scope]) return json(res, 400, { error: 'scope غلط' });
+        const unit = url.searchParams.get('unit') === 'meters' ? 'meters' : 'recharges';
+        const NM = { station: 'Gardenia Station', sherouk: 'West Sherouk City', narges: 'Narges & Yasmin', taj: 'Taj City' };
+        const key = (x) => x.serial || ('u:' + (x.unit || ''));
+        const byKey = new Map(L.meters.map((m) => [key(m), m])); const keep = new Set(L.meters.filter((m) => GROUPS[scope].includes(m.group)).map(key));
+        const GL = { success: 'Success', field: 'Failed', progress: 'No status' };
+        const cols = ['ID', 'Meter Serial Number', 'Customer Units', 'Meter', 'Project', 'Day', 'Transaction Time', 'Status', 'Problem', 'Solved by', 'Recharge Amount', 'Docstatus', 'Meter Recharged'];
+        const rows = db.prepare('SELECT id, serial, unit, amount, docstatus, recharged, tx, meter FROM proj_rows WHERE project=? AND day=? ORDER BY tx, serial, id').all(pr, L.day).filter((r) => keep.has(key(r)))
+          .map((r) => { const m = byKey.get(key(r)) || {}; return { 'ID': r.id, 'Meter Serial Number': r.serial || '', 'Customer Units': r.unit || '', 'Meter': r.meter || '', 'Project': NM[pr] || pr, 'Day': L.day, 'Transaction Time': r.tx || '', 'Status': GL[m.group] || '', 'Problem': m.group === 'success' ? '' : (m.reason || ''), 'Solved by': m.group === 'success' ? (m.solved_reason || '') : '', 'Recharge Amount': r.amount == null ? '' : r.amount, 'Docstatus': r.docstatus == null ? '' : r.docstatus, 'Meter Recharged': r.recharged || '' }; });
+        const label = { total: 'total', remaining: 'remaining', success: 'success', field: 'failed', progress: 'no-status' }[scope];
+        const fname = pr + '-' + unit + '-' + label + '-' + String(L.day).replace(/[^0-9-]/g, '') + '.xlsx';
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': 'attachment; filename="' + fname + '"', 'Cache-Control': 'no-store' });
+        return res.end(xlsxBuffer([{ name: label.slice(0, 31), cols, rows }]));
+      }
       if (p === '/api/proj-pending' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
         const L = projMeterLists(pr, url.searchParams.get('date')); const rows = L.meters.filter((m) => m.group === 'progress'); return json(res, 200, { date: L.day || '', meters: rows.length, shipments: rows.reduce((a, x) => a + x.shipments, 0), rows: (() => { const ids = new Map(), dts = new Map(); for (const r of db.prepare('SELECT serial, unit, id, tx FROM proj_rows WHERE project=? AND day=? ORDER BY tx').all(pr, L.day)) { const k = r.serial || ('u:' + (r.unit || '')); (ids.get(k) || ids.set(k, []).get(k)).push(r.id); (dts.get(k) || dts.set(k, []).get(k)).push(r.tx || ''); } return rows.map((m) => { const k = m.serial || ('u:' + m.unit); return { serial: m.serial, unit: m.unit, shipments: m.shipments, amount: m.amount, ids: ids.get(k) || [], dates: dts.get(k) || [] }; }); })() });
