@@ -3966,7 +3966,10 @@ async function handleCore(req, res) {
       }
       if (p === '/api/proj-status-counter' && method === 'GET') {
         const pr = String(url.searchParams.get('project') || ''); if (!ELEC_REASONS[pr]) return json(res, 400, { error: 'مشروع غلط' });
-        const L = projMeterLists(pr, url.searchParams.get('date')); const out = { date: L.day || '', groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
+        const L = projMeterLists(pr, url.searchParams.get('date'));
+        // read-only: the last shipment time already stored for that project's day, so the Charts card can show a real clock time
+        const lastTx = L.day ? ((db.prepare('SELECT MAX(tx) m FROM proj_rows WHERE project=? AND day=?').get(pr, L.day) || {}).m || '') : '';
+        const out = { date: L.day || '', last_tx: lastTx, groups: { success: { meters: 0, shipments: 0, types: [] }, field: { meters: 0, shipments: 0, types: [] }, progress: { meters: 0, shipments: 0, types: [] } } };
         const acc = { success: new Map(), field: new Map(), progress: new Map() };
         for (const m of L.meters) { const g = m.group; const key = g === 'success' ? (m.solved_reason || 'غير محدد') : g === 'field' ? (m.reason || 'غير محدد') : 'بدون حالة'; const G = out.groups[g]; G.meters++; G.shipments += m.shipments; const e = acc[g].get(key) || { label: key, meters: 0, shipments: 0 }; e.meters++; e.shipments += m.shipments; acc[g].set(key, e); }
         for (const g of Object.keys(acc)) out.groups[g].types = [...acc[g].values()].sort((a, b) => b.meters - a.meters);

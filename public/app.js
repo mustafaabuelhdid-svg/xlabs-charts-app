@@ -438,7 +438,7 @@ const theme = {
 const themeIcon = (dark) => { const k = { viewBox: '0 0 24 24', width: 18, height: 18, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
   return dark ? svg('svg', k, svg('circle', { cx: 12, cy: 12, r: 4 }), svg('path', { d: 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' })) : svg('svg', k, svg('path', { d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' })); }; // moon in light mode, sun in dark mode (SVG, no font glyph)
 const themeBtn = () => h('button', { class: 'btn icon ghost', title: 'Dark / light mode', 'aria-label': 'Toggle theme', onclick: (e) => { const b = e.currentTarget; if (!reduced) b.animate({ transform: ['rotate(0)', 'rotate(360deg)'] }, { duration: 500, easing: 'cubic-bezier(.2,.8,.2,1)' }); theme.set(theme.get() === 'dark' ? 'light' : 'dark'); b.replaceChildren(themeIcon(theme.get() === 'dark')); } }, themeIcon(theme.get() === 'dark'));
-const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '', lfrom: '', lto: '' };
+const state = { me: null, tab: 'dash', date: null, dates: {}, project: 'all', ldate: '', lfrom: '', lto: '', chartsProj: 'taj' };
 /* One chosen day per project ('' = that project's latest pull day). A view only ever reads/writes its own project's day. */
 const pjKey = () => (state.project && state.project !== 'all' ? state.project : 'water');
 const pdate = (k) => (state.dates[k || pjKey()] || '');
@@ -1414,7 +1414,49 @@ async function viewCharts() {
     xlAuto(poll, j.running ? 2000 : 15000);
   };
   xlAuto(poll, 3000);
-  return [hero, when, h('div', { class: 'grid' }, modems.card, meters.card), note];
+  return [hero, when, h('div', { class: 'grid' }, modems.card, meters.card), note, ...projDayCard()];
+}
+// Owner decision 2026-12-10: each project's own day numbers as two Charts pies, here in the Charts tab only.
+// No project page is touched: every number comes from the read-only /api/proj-status-counter route. Each pie has three
+// slices (success / failed / no status) and its total is the all-in number for the day, not the Failed-tab subtotal.
+function projDayCard() {
+  const L = (ar, en) => (window.xlLang.get() === 'en' ? en : ar);
+  const sel = h('select', { 'aria-label': L('المشروع', 'Project'), onchange: (e) => { state.chartsProj = e.target.value; load(); } },
+    PROJECTS.filter((p) => p.kind === 'electric').map((p) => h('option', { value: p.key, selected: p.key === (state.chartsProj || 'taj') }, p.name)));
+  const when = h('div', { class: 'meta', dir: 'auto', style: 'text-align:center;margin:12px 0' }, L('بيقرأ...', 'Loading...'));
+  const meters = twoPie(L('عدادات اليوم', 'Meters today'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
+  // Owner wording 2026-12-10: this count is called Recharge, not Shipments. Same rows, same source, same number.
+  const ships = twoPie(L('إعادة الشحن اليوم', 'Recharge today'), L('نجاح / فشل / بدون حالة', 'success / failed / no status'));
+  // side by side on a wide screen (the app's own .w-half), one above the other on a phone; inside each card the
+  // numbers stay beside the donut, so the pie gets the narrower hold of a half-width card
+  [meters, ships].forEach((p) => {
+    p.card.classList.remove('w-full'); p.card.classList.add('w-half');
+    const sp = p.card.querySelector('.piesplit'); const ph = sp && sp.querySelector('.piehold'); const cs = sp && sp.querySelector('.cstats');
+    if (ph) { ph.style.flex = '0 0 200px'; ph.style.maxWidth = '200px'; }
+    if (cs) { cs.style.flex = '1 1 235px'; cs.style.minWidth = '235px'; }
+  });
+  async function load() {
+    const pk = state.chartsProj || 'taj';
+    let j; try { j = await api('/api/proj-status-counter?project=' + pk); } catch (e) { when.textContent = e.message || 'error'; return; }
+    const G = j.groups || {}; const n = (g, f) => Number(((G[g] || {})[f]) || 0);
+    // One request returns success, failed and no status together, so every slice of a pie is read at the same moment and
+    // the three of them are the total on screen. Owner order 2026-12-10: Success, Failed, No status.
+    const slices = (f) => [{ label: L('تم الحل', 'Success'), value: n('success', f) }, { label: L('لم يُحل', 'Failed'), value: n('field', f) }, { label: L('بدون حالة', 'No status'), value: n('progress', f) }];
+    meters.set(slices('meters'), 'meters');
+    ships.set(slices('shipments'), 'shipments');
+    // Owner request 2026-12-10: the Recharge list carries a Remaining row right under Total = Failed + No status.
+    // A plain row in the same list, not a slice: the donut stays three slices. Both numbers come from the same response.
+    const remV = n('field', 'shipments') + n('progress', 'shipments'), remT = n('success', 'shipments') + remV;
+    const cs = ships.card.querySelector('.cstats'); let row = cs && cs.querySelector('[data-rem]');
+    if (cs && !row) { row = h('div', { class: 'cstat', 'data-rem': '1' }, h('span', { class: 'k' }, L('المتبقية', 'Remaining')), h('span', { class: 'v' }, h('b', {}, ''), h('s', {}, ''))); const tr = cs.querySelector('.cstat.total'); if (tr) tr.insertAdjacentElement('afterend', row); else cs.append(row); }
+    if (row) { row.querySelector('b').textContent = fmt(remV); row.querySelector('s').textContent = pct(remT ? remV / remT : 0); }
+    const at = String(j.last_tx || '');
+    when.textContent = (j.date || '') + (at ? ' · ' + L('آخر عملية شحن ', 'last recharge ') + at.slice(11, 16) : '');
+    if (at) when.title = at;
+  }
+  load();
+  return [h('div', { class: 'toolbar', style: 'justify-content:center;margin-top:24px' }, h('span', { class: 'lbl' }, L('أرقام المشروع', 'Project numbers')), sel), when,
+    h('div', { class: 'grid' }, meters.card, ships.card)];
 }
 async function viewScan() {
   const hero = h('div', { class: 'hero' }, h('h1', {}, 'Survey'),
