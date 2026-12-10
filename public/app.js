@@ -1437,11 +1437,11 @@ async function projDayCard(pk) {
   });
   let curDay = '';
   // A row that carries a scope is a download: the sheet holds one row per recharge behind that number.
-  function tagRows(card, scopes, unit) {
+  function tagRows(card, unit, scopeFor) {
     const cs = card.querySelector('.cstats'); if (!cs) return;
     [...cs.children].filter((r) => r.classList.contains('cstat')).forEach((r, i) => {
-      const sc = scopes[i] || '';
-      if (sc) { r.dataset.scope = sc; r.dataset.unit = unit; r.style.cursor = 'pointer'; r.title = L('نزّل شيت الشحنات ورا الرقم ده', 'Download the recharges behind this number'); }
+      const sc = scopeFor(r, i); if (!sc) return;
+      r.dataset.scope = sc; r.dataset.unit = unit; r.style.cursor = 'pointer'; r.title = L('نزّل شيت الشحنات ورا الرقم ده', 'Download the recharges behind this number');
     });
   }
   function wireDownload(card) {
@@ -1468,22 +1468,26 @@ async function projDayCard(pk) {
     const totS = n('success', 'shipments') + n('field', 'shipments') + n('progress', 'shipments');
     const mkRow = (k, label, val) => {
       let r = cs.querySelector('[data-row="' + k + '"]');
-      if (!r) { r = h('div', { class: 'cstat', 'data-row': k }, h('span', { class: 'k' }, label), h('span', { class: 'v' }, h('b', {}, ''), h('s', {}, ''))); const tr = cs.querySelector('.cstat.total'); if (tr) tr.insertAdjacentElement('afterend', r); else cs.append(r); }
+      if (!r) r = h('div', { class: 'cstat', 'data-row': k }, h('span', { class: 'k' }, label), h('span', { class: 'v' }, h('b', {}, ''), h('s', {}, '')));
       r.querySelector('b').textContent = fmt(val); r.querySelector('s').textContent = pct(totS ? val / totS : 0); return r;
     };
     if (cs) {
       const remRow = mkRow('remaining', L('المتبقية', 'Remaining'), n('field', 'shipments') + n('progress', 'shipments'));
-      const tmRow = mkRow('total-meters', L('إجمالي العدادات', 'Total meters'), n('field', 'meters') + n('progress', 'meters'));
-      remRow.insertAdjacentElement('afterend', tmRow); // Remaining, then Total meters, both right under Total
+      const tmRow = mkRow('total-meters', L('إجمالي العدادات المتبقية', 'Total meters remaining'), n('field', 'meters') + n('progress', 'meters'));
+      cs.append(remRow, tmRow); // owner order 2026-12-10: Remaining then Total meters remaining, both at the bottom after No status
       // Owner request 2026-12-10: how many different meters are behind the day's recharges, as its own figure in this card.
       let mline = cs.querySelector('[data-mline]');
-      if (!mline) { mline = h('div', { class: 'meta', 'data-mline': '1', style: 'margin-top:10px;text-align:center;line-height:1.5' }, ''); cs.append(mline); }
+      if (!mline) mline = h('div', { class: 'meta', 'data-mline': '1', style: 'margin-top:10px;text-align:center;line-height:1.5' }, '');
       mline.textContent = L('عدادات مميزة ورا شحنات اليوم: ', 'Distinct meters behind the recharges: ') + fmt(n('success', 'meters') + n('field', 'meters') + n('progress', 'meters'));
+      cs.append(mline); // stays the last line of the list
     }
     curDay = String(j.date || '');
-    // every number row on both cards is clickable and downloads the recharges behind it
-    tagRows(meters.card, ['total', 'success', 'field', 'progress'], 'meters');
-    tagRows(ships.card, ['total', 'remaining', 'remaining', 'success', 'field', 'progress'], 'recharges');
+    // every number row on both cards is clickable and downloads the recharges behind it. The three pie rows keep
+    // their own order; the two list rows at the bottom are both "still to do", so they share the remaining set.
+    const ps1 = ['total', 'success', 'field', 'progress'];
+    tagRows(meters.card, 'meters', (r, i) => ps1[i] || '');
+    const ps2 = ['total', 'success', 'field', 'progress'];
+    tagRows(ships.card, 'recharges', (r) => (r.dataset.row ? 'remaining' : (ps2.shift() || '')));
     const at = String(j.last_tx || '');
     when.textContent = (j.date || '') + (at ? ' · ' + L('آخر عملية شحن ', 'last recharge ') + at.slice(11, 16) : '');
     if (at) when.title = at;
