@@ -1495,12 +1495,35 @@ function csvRows(txt) {
   if (cell !== '' || row.length) { row.push(cell); out.push(row); }
   return out.filter((r) => r.length && !(r.length === 1 && r[0] === ''));
 }
-function csvXlsxBuffer(txt, sheetName) {
+function csvSheet(txt, sheetName) {
   const rows = csvRows(txt);
-  if (!rows.length) return xlsxBuffer([{ name: sheetName, cols: ['A'], rows: [] }]);
+  if (!rows.length) return { name: sheetName, cols: ['A'], rows: [] };
   const head = rows[0].map((h, i) => { const t = String(h || '').trim(); return t || 'col' + (i + 1); });
   const cols = head.map((h, i) => (head.indexOf(h) === i ? h : h + '_' + (i + 1)));
-  return xlsxBuffer([{ name: sheetName, cols, rows: rows.slice(1).map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] == null ? '' : r[i]]))) }]);
+  return { name: sheetName, cols, rows: rows.slice(1).map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] == null ? '' : r[i]]))) };
+}
+function csvXlsxBuffer(txt, sheetName) { return xlsxBuffer([csvSheet(txt, sheetName)]); }
+// Owner order 2026-12-13: one forced download with the meters that did not answer and the modems that are offline.
+// Both lists come from the same run sheets the Survey page already exports, with the same Building column.
+function scanNoAnswerSheets() {
+  const dir = path.join(DATA_DIR, 'scan');
+  const read = (fp) => (fs.existsSync(fp) ? csvRows(fs.readFileSync(fp, 'utf8').replace(/^\ufeff/, '')) : []);
+  const pick = (rows, test) => {
+    if (!rows.length) return [];
+    const si = rows[0].indexOf('Status');
+    if (si < 0) return [];
+    return [rows[0]].concat(rows.slice(1).filter((r) => test(String(r[si] || '').trim())));
+  };
+  const toCsv = (rows) => '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const loc = locLoad();
+  const metRows = pick(read(path.join(dir, 'meters.csv')), (s) => s === 'no answer');
+  let metCsv = toCsv(metRows);
+  if (loc && metRows.length > 1) metCsv = locApplyCsv(metCsv, loc);
+  const resRows = pick(read(path.join(dir, 'results.csv')), (s) => s === 'No reply');
+  let resCsv = toCsv(resRows);
+  const mp = path.join(dir, 'meters.csv');
+  if (loc && resRows.length > 1 && fs.existsSync(mp)) resCsv = locApplyModemsCsv(resCsv, fs.readFileSync(mp, 'utf8'), loc);
+  return [csvSheet(metCsv, 'Meters not answered'), csvSheet(resCsv, 'Modems offline')];
 }
 function reportCsv(r) {
   const rows = [['Report', r.date], [], ['Totals'], ...Object.entries(r.totals || {}), [], ['Problem', 'Meters', 'Charges'], ...(r.types || []).map((t) => [enProblem(t.raw || t.key), t.meters, t.shipments]), [], ['Building', 'Charges', 'Meters', 'Charges with problems'], ...(r.buildings || []).map((b) => [b.code, b.shipments, b.meters, b.problem]), [], ['Hour', 'Charges', 'Charges with problems'], ...(r.hours || []).map((x) => [x.h, x.shipments, x.problem])];
@@ -2067,7 +2090,7 @@ function cleanBackup() { // a consistent copy of the database WITHOUT users, ses
 }
 
 // ---------- daily automatic backup (on the data volume) with a restore self-test ----------
-const BACKUP_DIR = path.join(DATA_DIR, 'backups'); const BACKUP_KEEP = 7;
+const BACKUP_DIR = path.join(DATA_DIR, 'backups'); const BACKUP_KEEP = 3; // owner order 2026-12-13: keep the last 3, not 7 (the volume kept filling)
 const DL_TICKETS = new Map(); // one-time download tickets for backup files
 function runBackup() {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
@@ -2802,6 +2825,9 @@ async function handleCore(req, res) {
         if (!st || !Array.isArray(st.rows) || !st.rows.length) return json(res, 400, { error: 'There is no finished run to retry' });
         if (st.finished !== true) return json(res, 409, { error: 'The run has not finished yet: wait for it to end, then press Retry' });
         const keep = path.join(dir, 'pre-retry-' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z');
+        // Owner order 2026-12-13: a retry's copy must not pile up on the volume. Only the newest copy is ever kept,
+        // and it is deleted when the retry ends clean; a retry that dies keeps its one copy, since that is the state it left.
+        try { for (const f of fs.readdirSync(dir)) if (/^pre-retry-/.test(f) && path.join(dir, f) !== keep) fs.rmSync(path.join(dir, f), { recursive: true, force: true }); } catch (e) { console.error('old pre-retry copies: ' + e.message); }
         try { fs.mkdirSync(keep, { recursive: true }); for (const f of ['state.json', 'results.csv', 'meters.csv', 'raw.jsonl']) if (fs.existsSync(path.join(dir, f))) fs.copyFileSync(path.join(dir, f), path.join(keep, f)); } catch (e) { return json(res, 500, { error: 'Could not keep a copy of the run first: ' + e.message }); }
         try { fs.unlinkSync(path.join(dir, 'control.json')); } catch {}
         const args = [path.join(__dirname, 'scanjob', 'scan_survey.py'), '--retry', '--workers', String(workers), '--attempts', String(attempts),
@@ -2812,7 +2838,10 @@ async function handleCore(req, res) {
         SCAN.started = new Date().toISOString();
         child.stdout.on('data', (d) => console.log('scan: ' + String(d).trim().slice(0, 400)));
         child.stderr.on('data', (d) => console.error('scan err: ' + String(d).trim().slice(0, 400)));
-        child.on('exit', (code) => { console.log('scan retry exit ' + code); SCAN.child = null; });
+        child.on('exit', (code) => {
+          console.log('scan retry exit ' + code); SCAN.child = null;
+          if (code === 0) { try { fs.rmSync(keep, { recursive: true, force: true }); console.log('pre-retry copy removed: ' + path.basename(keep)); } catch (e) { console.error('pre-retry copy: ' + e.message); } }
+        });
         child.on('error', (e) => { console.error('scan retry spawn failed: ' + e.message); SCAN.child = null; });
         try { audit((currentUser(req) || {}).email || 'admin', 'scan-retry', 'scan', String(st.run_id || ''), null, { workers, attempts, timeout: rTimeout, meter_timeout: rMeterTimeout }); } catch {}
         return json(res, 200, { ok: true, run_id: st.run_id, workers, attempts, timeout: rTimeout, meter_timeout: rMeterTimeout, copy: path.basename(keep) });
@@ -2910,6 +2939,14 @@ async function handleCore(req, res) {
         res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': 'attachment; filename="' + base + '.csv"', 'Cache-Control': 'no-store' });
         return res.end(csv);
+      }
+      // Owner order 2026-12-13: one command, one real file download: the meters that did not answer and the modems that are offline.
+      if (p === '/api/scan/noanswer.xlsx' && method === 'GET') {
+        if (!currentUser(req)) return json(res, 401, { error: 'unauthorized' });
+        const buf = xlsxBuffer(scanNoAnswerSheets());
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'Content-Disposition': 'attachment; filename="meters-not-answered-and-modems-offline.xlsx"', 'Cache-Control': 'no-store' });
+        return res.end(buf);
       }
       if (p === '/api/survey/control' && method === 'POST') {
         if ((currentUser(req)||{}).role !== 'admin') return json(res, 403, { error: 'admin only' });

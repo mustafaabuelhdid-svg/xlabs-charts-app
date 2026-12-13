@@ -1545,6 +1545,7 @@ async function viewScan() {
     h('thead', {}, h('tr', {}, ['#', 'Modem', 'Status', 'Attempts', 'Meters answered', 'Seconds', 'Details'].map((t) => h('th', {}, t)))),
     tbody));
   const empty = h('p', { class: 'notice' }, 'No run yet. Type numbers or pick a sheet, then press Start.');
+  const dlNA = h('a', { class: 'btn sm', href: '/api/scan/noanswer.xlsx', download: '', title: 'Excel: the meters that did not answer and the modems that are offline' }, 'Excel: not answered + offline');
   const dlX = h('a', { class: 'btn sm', href: '/api/scan/export?format=xlsx', download: '' }, 'Modems sheet (Excel)');
   const dlM = h('a', { class: 'btn sm', href: '/api/scan/export?file=meters&format=xlsx', download: '' }, 'Meters sheet (Excel)');
   const dlC = h('a', { class: 'btn sm', href: '/api/scan/export?format=csv', download: '' }, 'CSV');
@@ -1722,7 +1723,7 @@ async function viewScan() {
     h('div', { class: 'cardbody' },
       h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, mNum, mSheet),
       numBox, fileBox,
-      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, h('span', { class: 'lbl' }, 'Attempts'), attIn, startBtn, stopBtn, retryBtn, dlX, dlC, dlM),
+      h('div', { class: 'toolbar', style: 'justify-content:flex-start' }, h('span', { class: 'lbl' }, 'Workers'), wrkIn, h('span', { class: 'lbl' }, 'Attempts'), attIn, startBtn, stopBtn, retryBtn, dlNA, dlX, dlC, dlM),
       retryBox,
       chips, prog, flight, mreasons, locCard, empty, tbl));
 
