@@ -1519,7 +1519,10 @@ function scanNoAnswerSheets() {
   const metRows = pick(read(path.join(dir, 'meters.csv')), (s) => s === 'no answer');
   let metCsv = toCsv(metRows);
   if (loc && metRows.length > 1) metCsv = locApplyCsv(metCsv, loc);
-  const resRows = pick(read(path.join(dir, 'results.csv')), (s) => s === 'No reply');
+  // The modem statuses that mean it did not come back: the same set the Failed tile counts. A live run can end with
+  // no modem in the plain 'No reply' class at all (they land in Failed / Bad reply), and an empty sheet is no use to him.
+  const OFFLINE = new Set(['Failed', 'No reply', 'Bad reply', 'Unknown modem']);
+  const resRows = pick(read(path.join(dir, 'results.csv')), (s) => OFFLINE.has(s));
   let resCsv = toCsv(resRows);
   const mp = path.join(dir, 'meters.csv');
   if (loc && resRows.length > 1 && fs.existsSync(mp)) resCsv = locApplyModemsCsv(resCsv, fs.readFileSync(mp, 'utf8'), loc);
