@@ -1776,6 +1776,8 @@ function undoManual(serial) {
 }
 const ingestAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='ingest_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
 
+// Read-only key for the daily shipments job (owner decision 2026-12-13): a GET feed, nothing here writes.
+const jobAuthorized = (req) => { const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const row = db.prepare("SELECT v FROM settings WHERE k='job_key_hash'").get(); const hv = crypto.createHash('sha256').update(tok).digest('hex'); return !!(tok && row && row.v.length === hv.length && crypto.timingSafeEqual(Buffer.from(hv), Buffer.from(row.v))); };
 // ---------- history (who / when / old / new) ----------
 const meterState = (serial) => { const v = db.prepare('SELECT resolved, reason, note, visited FROM visits WHERE serial=? AND manual=1').get(serial); if (!v) return null; return { state: v.resolved ? 'solved' : 'not_solved', problem_type: v.resolved ? (v.reason || '') : (v.note || ''), solve_date: v.resolved ? (v.visited || '') : '' }; };
 const shipState = (id) => { const d = latestShipDate(); const t = d ? db.prepare('SELECT state, note, closed, resolved_at FROM shipment_status WHERE date=? AND id=?').get(d, id) : null; return t ? { state: t.state, closed: !!t.closed, resolved_at: t.resolved_at || '' } : null; };
@@ -2401,6 +2403,46 @@ async function handleCore(req, res) {
         const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, ''); const want = process.env.INGEST_TOKEN || '';
         if (!want || tok.length !== want.length || !crypto.timingSafeEqual(Buffer.from(tok), Buffer.from(want))) return json(res, 401, { error: 'unauthorized' });
         const body = await readBody(req); const isNew = !db.prepare('SELECT 1 FROM reports WHERE date=?').get(String(body.date || '')); saveReport(body); purgeOld(); return json(res, 200, { ok: true, date: body.date, newDay: isNew });
+      }
+      // Read-only feed for the daily shipments job (17:00): per project, the meter list with its current status and
+      // problem/solved flags, plus that day's counts and the previous day's counts so the job can diff. GET only, key only.
+      if (p === '/api/job/daily' && method === 'GET') {
+        if (!jobAuthorized(req)) return json(res, 401, { error: 'unauthorized' });
+        const qd = String(url.searchParams.get('date') || '').trim();
+        const day = /^\d{4}-\d{2}-\d{2}$/.test(qd) ? qd : cairoDay();
+        const NAMES = { water: 'Gardenia Water', station: 'Gardenia Station', sherouk: 'West Sherouk City', narges: 'Narges & Yasmin', taj: 'Taj City' };
+        const countsOf = (rep) => { const x = rep && rep.totals; return x ? { shipments: x.shipments || 0, meters: x.meters || 0, problem_shipments: x.problemShipments || 0, problem_meters: x.problemMeters || 0, no_status_shipments: x.naShipments || 0, no_status_meters: x.naMeters || 0, amount: Math.round(x.amount || 0) } : null; };
+        const projects = [];
+        for (const pr of Object.keys(ELEC_REASONS)) {
+          const reps = projReports(pr);
+          const L = projMeterLists(pr, day);
+          // the previous day WITH data for this project, not simply yesterday: a quiet day would otherwise diff against nothing
+          const days = reps.map((r) => r.date); const di = days.indexOf(L.day); const pDay = di > 0 ? days[di - 1] : null;
+          projects.push({ key: pr, name: NAMES[pr] || pr, kind: 'electricity', day: L.day || null, counts: countsOf(reps.find((r) => r.date === L.day)), previous_day: pDay, previous_counts: countsOf(reps.find((r) => r.date === pDay)),
+            meters: L.meters.map((m) => ({ serial: m.serial, unit: m.unit, shipments: m.shipments, amount: Math.round(m.amount || 0), status: m.group === 'success' ? 'success' : m.group === 'field' ? 'failed' : 'no_status', problem: m.reason || '', solved_reason: m.solved_reason || '', solved_by: m.by_user || '', updated: m.updated || '' })) });
+        }
+        {
+          const d = db.prepare('SELECT MAX(date) d FROM shipments').get();
+          const wday = /^\d{4}-\d{2}-\d{2}$/.test(qd) && db.prepare('SELECT 1 FROM shipments WHERE date=? LIMIT 1').get(day) ? day : (d && d.d);
+          const repOf = (x) => { try { return JSON.parse((db.prepare('SELECT json FROM reports WHERE date=?').get(x) || {}).json || 'null'); } catch { return null; } };
+          const by = new Map();
+          if (wday) for (const r of db.prepare('SELECT serial, unit, amount, problem FROM shipments WHERE date=?').all(wday)) {
+            const k = r.serial || ('u:' + (r.unit || '')); const e = by.get(k) || { serial: r.serial || '', unit: r.unit || '', shipments: 0, amount: 0, problems: new Set() };
+            e.shipments++; e.amount += Number(r.amount) || 0; if (r.problem) e.problems.add(String(r.problem)); by.set(k, e);
+          }
+          const wp = new Map(db.prepare('SELECT serial, problem, status, updated FROM water_problems').all().map((x) => [String(x.serial), x]));
+          const vs = new Map(db.prepare('SELECT serial, resolved FROM visits').all().map((x) => [String(x.serial), x]));
+          const pw = wday ? (db.prepare('SELECT MAX(date) d FROM shipments WHERE date < ?').get(wday) || {}).d : null;
+          projects.push({ key: 'water', name: NAMES.water, kind: 'water', day: wday || null, counts: countsOf(repOf(wday)), previous_day: pw || null, previous_counts: countsOf(repOf(pw)),
+            meters: [...by.values()].map((e) => { const w = wp.get(String(e.serial)); const v = vs.get(String(e.serial)); const solved = !!(v && v.resolved); const prob = [...e.problems].join(' | ') || (w ? w.problem : '');
+              return { serial: e.serial, unit: e.unit, shipments: e.shipments, amount: Math.round(e.amount), status: prob ? (solved ? 'success' : 'failed') : 'no_status', problem: prob, solved_reason: solved ? 'solved in visits' : '', solved_by: '', updated: (w && w.updated) || '' }; }) });
+        }
+        return json(res, 200, { ok: true, generated_at: new Date().toISOString(), date: day, projects,
+          notes: ['counts are the same numbers the app shows for that day: shipments, distinct meters, problem and no-status figures, and the amount',
+            'electricity: success when the meter problem is marked resolved, failed when it has an open problem, no_status when it has no problem row',
+            'water: solved/failed comes from the visits table and water_problems; water has no per-user solved-by, so solved_by is empty there',
+            'meters lists every meter recharged that day; a meter with no recharge that day is not in the list',
+            'previous_day is the day before that project last day WITH data, so a quiet day still diffs against real numbers'] });
       }
       // machine ingest of per-shipment details (rows never go through Git): Bearer <key created by the admin in the panel>
       if (p === '/api/ingest-details' && method === 'POST') {
@@ -4435,6 +4477,11 @@ async function handleCore(req, res) {
         const sr = normDigits(String(url.searchParams.get('serial') || '')).trim(); if (!sr) return json(res, 400, { error: 'رقم العداد مطلوب' });
         const au = db.prepare("SELECT id, at, actor, action, old, new FROM audit WHERE entity='meter' AND key=? ORDER BY id DESC").all(sr); const rc = db.prepare('SELECT id, tx, amount, recharged, docstatus, first_seen, last_seen, gone FROM recharges WHERE serial=? ORDER BY tx DESC').all(sr);
         const ev = db.prepare('SELECT at, rid, event, old, new FROM recharge_events WHERE serial=? ORDER BY id DESC').all(sr); return json(res, 200, { serial: sr, state: meterState(sr), edits: au, recharges: rc, recharge_events: ev });
+      }
+      if (p === '/api/job-key' && method === 'GET') return json(res, 200, { set: !!db.prepare("SELECT 1 FROM settings WHERE k='job_key_hash'").get() });
+      if (p === '/api/job-key' && method === 'POST') {
+        const key = crypto.randomBytes(24).toString('hex'); db.prepare("INSERT INTO settings(k,v) VALUES('job_key_hash',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(crypto.createHash('sha256').update(key).digest('hex'));
+        return json(res, 200, { key });
       }
       if (p === '/api/ingest-key' && method === 'GET') return json(res, 200, { set: !!db.prepare("SELECT 1 FROM settings WHERE k='ingest_key_hash'").get() });
       if (p === '/api/ingest-key' && method === 'POST') {
